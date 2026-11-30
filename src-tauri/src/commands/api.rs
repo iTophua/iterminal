@@ -80,8 +80,10 @@ pub struct ConnectRequest {
     pub port: Option<u16>,
     pub username: String,
     pub password: Option<String>,
-    /// 首次见到的主机密钥是否自动信任（等同 OpenSSH 的 accept-new）；缺省必须先在应用里确认过
-    #[serde(default)]
+    /// 首次见到的主机密钥是否自动信任（等同 OpenSSH 的 accept-new）；缺省必须先在应用里确认过。
+    /// 字段名用下划线风格（同 key_file 等）；兼容驼峰别名——写错成 acceptHostKey 时 serde 默认是静默忽略，
+    /// 结果是「带了 true 也不生效」，比报错难查得多
+    #[serde(default, alias = "acceptHostKey")]
     pub accept_host_key: bool,
     /// 本机私钥文件路径
     #[serde(default)]
@@ -1090,10 +1092,10 @@ pub struct SaveConnectionRequest {
     pub password: Option<String>,
     pub key_file: Option<String>,
     /// 是否保存后自动连接
-    #[serde(default)]
+    #[serde(default, alias = "autoConnect")]
     pub auto_connect: bool,
     /// 自动连接时，首次见到的主机密钥是否自动信任
-    #[serde(default)]
+    #[serde(default, alias = "acceptHostKey")]
     pub accept_host_key: bool,
     #[serde(default)]
     pub key_passphrase: Option<String>,
@@ -1213,15 +1215,30 @@ None,
 #[derive(Debug, Default, Deserialize)]
 pub struct QuickConnectRequest {
     /// 首次见到的主机密钥是否自动信任
-    #[serde(default)]
+    #[serde(default, alias = "acceptHostKey")]
     pub accept_host_key: bool,
+}
+
+/// 解析 quick connect 的请求体：不传、空、`{}` 都等同全默认值。
+///
+/// 不能用 `Option<Json<_>>` 提取：请求只要带了 `Content-Type: application/json`，axum 就要求请求体是
+/// 合法 JSON，空请求体按解析失败直接拒绝（400 纯文本，进不到处理函数）。MCP 调用方不带
+/// acceptHostKey 时发的正是「有 Content-Type、没请求体」的请求，按名称连接因此整条失效过。
+fn parse_quick_connect_body(body: &[u8]) -> Result<QuickConnectRequest, String> {
+    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(QuickConnectRequest::default());
+    }
+    serde_json::from_slice(body).map_err(|e| format!("请求体格式错误: {e}"))
 }
 
 async fn quick_connect_handler(
     axum::extract::State(state): axum::extract::State<Arc<ApiState>>,
     Path(id): Path<String>,
-    request: Option<Json<QuickConnectRequest>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<ApiResponse<String>>, (StatusCode, Json<ApiResponse<String>>)> {
+    let request = parse_quick_connect_body(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(ApiResponse::error(&e))))?;
+
     let connections = db::get_connections()
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(ApiResponse::error(&e))))?;
 
@@ -1235,12 +1252,7 @@ async fn quick_connect_handler(
     let connection = SSHConnection::from_record(&record);
 
     let details = format!("{}@{}:{}", record.username, record.host, record.port);
-    let policy = host_key_policy(
-        request
-            .as_ref()
-            .map(|request| request.accept_host_key)
-            .unwrap_or(false),
-    );
+    let policy = host_key_policy(request.accept_host_key);
     // 克隆前端需要的信息（emit_connection_opened 用）
     let conn_name = record.name.clone();
     let conn_host = record.host.clone();
@@ -1298,7 +1310,7 @@ pub struct BatchExecRequest {
     pub ids: Vec<String>,
     pub command: String,
     /// 临时建连时，首次见到的主机密钥是否自动信任
-    #[serde(default)]
+    #[serde(default, alias = "acceptHostKey")]
     pub accept_host_key: bool,
 }
 
@@ -2082,5 +2094,56 @@ mod tests {
             path: "/home/user".to_string(),
         };
         assert_eq!(req.path, "/home/user");
+    }
+
+    // 以下几条盯的是 MCP（mcp/src/index.ts）与应用 API 之间的请求体契约：
+    // 字段用下划线风格，驼峰拼写也认。MCP 那边发什么由 mcp/test/contract.test.mjs 把关。
+
+    #[test]
+    fn quick_connect_body_is_optional() {
+        for body in ["", "  \n", "{}"] {
+            let request = parse_quick_connect_body(body.as_bytes()).unwrap();
+            assert!(!request.accept_host_key, "{body:?}");
+        }
+        for body in [r#"{"accept_host_key":true}"#, r#"{"acceptHostKey":true}"#] {
+            let request = parse_quick_connect_body(body.as_bytes()).unwrap();
+            assert!(request.accept_host_key, "{body}");
+        }
+        assert!(parse_quick_connect_body(b"{").is_err());
+    }
+
+    #[test]
+    fn connect_request_reads_accept_host_key_in_both_spellings() {
+        for body in [
+            r#"{"id":"c1","host":"h","port":22,"username":"u","accept_host_key":true}"#,
+            r#"{"id":"c1","host":"h","port":22,"username":"u","acceptHostKey":true}"#,
+        ] {
+            let request: ConnectRequest = serde_json::from_str(body).unwrap();
+            assert!(request.accept_host_key, "{body}");
+        }
+        let request: ConnectRequest =
+            serde_json::from_str(r#"{"id":"c1","host":"h","username":"u"}"#).unwrap();
+        assert!(!request.accept_host_key);
+    }
+
+    #[test]
+    fn save_connection_request_reads_camel_case_aliases() {
+        let request: SaveConnectionRequest = serde_json::from_str(
+            r#"{"name":"n","host":"h","username":"u","autoConnect":true,"acceptHostKey":true}"#,
+        )
+        .unwrap();
+        assert!(request.auto_connect);
+        assert!(request.accept_host_key);
+    }
+
+    #[test]
+    fn batch_exec_request_reads_accept_host_key_in_both_spellings() {
+        for body in [
+            r#"{"ids":["a"],"command":"uptime","accept_host_key":true}"#,
+            r#"{"ids":["a"],"command":"uptime","acceptHostKey":true}"#,
+        ] {
+            let request: BatchExecRequest = serde_json::from_str(body).unwrap();
+            assert!(request.accept_host_key, "{body}");
+        }
     }
 }

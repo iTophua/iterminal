@@ -15,7 +15,8 @@ import { readFileSync, existsSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 
-const API_BASE = "http://127.0.0.1:27149";
+// ITERMINAL_API_BASE 只给契约测试（mcp/test）换成假的应用 API 用；正常随应用固定监听 27149
+const API_BASE = process.env.ITERMINAL_API_BASE || "http://127.0.0.1:27149";
 
 /**
  * 读取 iTerminal API 鉴权 token。
@@ -167,15 +168,18 @@ async function apiCall<T>(
       ? setTimeout(() => controller.abort(), timeoutMs)
       : undefined;
 
+    const hasBody = body !== undefined && body !== null;
     const options: RequestInit = {
       method,
       headers: {
-        "Content-Type": "application/json",
+        // 没有请求体就不声明 Content-Type：应用那边只要看到 application/json 就要求请求体是合法 JSON，
+        // 空请求体会被当成解析失败直接拒绝（400），根本进不到处理函数
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...(apiToken ? { Authorization: `Bearer ${apiToken}` } : {}),
       },
       signal: controller.signal,
     };
-    if (body) {
+    if (hasBody) {
       options.body = JSON.stringify(body);
     }
 
@@ -200,12 +204,16 @@ async function apiCall<T>(
 
     if (!response.ok) {
       // 后端对业务错误统一返回 400/4xx/5xx，具体原因在 body 的 error 字段——透传给调用方
+      const text = await response.text().catch(() => "");
       let detail = "";
       try {
-        const body = (await response.json()) as { error?: string };
+        const body = JSON.parse(text) as { error?: string };
         if (body?.error) detail = `：${body.error}`;
       } catch {
-        // body 不是 JSON（如网关/代理错误页），仅保留状态码
+        // body 不是 JSON（请求没进到处理函数就被拒，或网关/代理的错误页）：把这段文本带出去，
+        // 否则调用方只看到一个 "Bad Request"，无从排查
+        const plain = text.trim();
+        if (plain) detail = `: ${plain.slice(0, 200)}`;
       }
       return {
         success: false,
@@ -813,7 +821,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           port,
           username: params.username,
           password: params.password,
-          acceptHostKey: params.acceptHostKey === true,
+          // 请求体字段用下划线风格（应用 API 的字段名，见 src-tauri api.rs），和工具参数的驼峰不一样：
+          // 写成 acceptHostKey 会被后端静默忽略，带了 true 也不生效
+          accept_host_key: params.acceptHostKey === true,
           key_file: params.keyFile || null,
           key_passphrase: params.keyPassphrase || null,
           auth_method: params.authMethod || null,
@@ -836,7 +846,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           port: params.port || 22,
           username: params.username,
           password: params.password,
-          acceptHostKey: params.acceptHostKey === true,
+          accept_host_key: params.acceptHostKey === true,
           key_file: params.keyFile || null,
           key_passphrase: params.keyPassphrase || null,
           auth_method: params.authMethod || null,
@@ -869,7 +879,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const r = await apiCall<BatchExecResult[]>("POST", "/api/batch-exec", {
           ids: params.ids,
           command: params.command,
-          acceptHostKey: params.acceptHostKey === true,
+          accept_host_key: params.acceptHostKey === true,
         }, 0);
         if (!r.success || !Array.isArray(r.data)) {
           result = r;
@@ -1043,7 +1053,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result = await connectTool(
           "POST",
           `/api/saved-connections/${encodeURIComponent(connId)}/connect`,
-          params.acceptHostKey === true ? { acceptHostKey: true } : undefined,
+          params.acceptHostKey === true ? { accept_host_key: true } : undefined,
         );
         break;
       }
@@ -1060,8 +1070,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           key_passphrase: params.keyPassphrase || null,
           auth_method: params.authMethod || null,
           jump_host_id: params.jumpHostId || null,
-          autoConnect: params.autoConnect ?? false,
-          acceptHostKey: params.acceptHostKey === true,
+          auto_connect: params.autoConnect ?? false,
+          accept_host_key: params.acceptHostKey === true,
         });
         break;
       }

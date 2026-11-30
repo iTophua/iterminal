@@ -173,6 +173,10 @@ npm install
 # Build
 npm run build
 
+# Contract tests: what this server actually sends to the app's HTTP API
+# (needs the build first)
+npm test
+
 # Development mode
 npm run dev
 

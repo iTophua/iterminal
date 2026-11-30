@@ -47,10 +47,11 @@ jobs:
       - name: 生产构建
         run: pnpm run build
 
-      - name: MCP server 类型检查并构建
+      - name: MCP server 类型检查、构建并跑请求契约测试
         run: |
           npm install --ignore-scripts --no-audit --no-fund
           npm run build
+          npm test
         working-directory: ./mcp
 
   rust:
