@@ -324,7 +324,8 @@ async function connectTool(method: string, path: string, body?: unknown): Promis
       error:
         `${host}:${port} 的主机密钥与之前信任的不一致（原 ${trusted?.key_type} ${trusted?.fingerprint}，` +
         `现为 ${presented.key_type} ${presented.fingerprint}）。可能是服务器重装，也可能是中间人攻击，` +
-        "不能由你代为确认：请用户在 iTerminal 里连接一次该主机，在警告框里核对指纹后再重试",
+        "不能由你代为确认：把新指纹交给用户核对，确认服务器确实更换了密钥后，带 fingerprint 调用 " +
+        "iter_trust_host_key，再重试连接",
     };
   }
   return {
@@ -332,10 +333,45 @@ async function connectTool(method: string, path: string, body?: unknown): Promis
     host_key: "unknown",
     error:
       `尚未信任 ${host}:${port} 的主机密钥（${presented.key_type}，指纹 ${presented.fingerprint}）。` +
-      "iTerminal 会校验服务器身份，首次连接需要确认。向用户确认该指纹无误后，带 acceptHostKey: true " +
-      "重新调用即可信任并连接；已信任的密钥见 iter_list_known_hosts",
+      "用户在 iTerminal 设置里打开了「连接新主机前先确认」。向用户核对该指纹无误后，带 acceptHostKey: true " +
+      "重新调用即可信任并连接（或调用 iter_trust_host_key 记为信任）；已信任的密钥见 iter_list_known_hosts",
   };
 }
+
+/**
+ * 把「名称 / IP / 片段 / ID」解析成一条已保存的连接：ID → 精确名称 → 精确 host → 名称/host 包含
+ * （IP 片段如 "11.114" 匹配 172.18.11.114）。片段多命中时不猜——连错服务器比多问一步代价大
+ */
+async function findSavedConnection(key: string): Promise<{ record?: ConnectionRecord; error?: string }> {
+  const list = await apiCall<ConnectionRecord[]>("GET", "/api/saved-connections");
+  const records = list.data || [];
+  const isId = UUID_RE.test(key);
+  let matches = isId ? records.filter((c) => c.id === key) : records.filter((c) => c.name === key);
+  if (matches.length === 0 && !isId) matches = records.filter((c) => c.host === key);
+  if (matches.length === 0 && !isId) {
+    matches = records.filter((c) => c.name.includes(key) || c.host.includes(key));
+  }
+  if (matches.length === 0) {
+    return {
+      error: `没有匹配 "${key}" 的连接，可用 iter_list_saved_connections 查看全部`,
+    };
+  }
+  if (matches.length > 1) {
+    const candidates = matches.slice(0, 10).map((c) => `${c.name} ${c.username}@${c.host}`).join("\n");
+    return {
+      error: `"${key}" 匹配到 ${matches.length} 个连接，请用更长的 IP 片段或名称指定其一：\n${candidates}`,
+    };
+  }
+  return { record: matches[0] };
+}
+
+/** acceptHostKey 参数的说明（iter_connect / iter_test_connection 共用） */
+const ACCEPT_HOST_KEY_DESC =
+  "首次连接的新主机默认自动信任并记住，用不到这个参数。仅当用户在 iTerminal 设置里打开了「连接新主机前先确认」时使用：" +
+  "把返回的指纹向用户核对无误后传 true。已信任的密钥发生变化时此参数无效：把新指纹交给用户核对，" +
+  "确认后用 iter_trust_host_key 信任";
+/** 其余工具里 acceptHostKey 的简短说明 */
+const ACCEPT_HOST_KEY_BRIEF = "同 iter_connect：仅在用户打开了「连接新主机前先确认」时需要";
 
 const tools: Tool[] = [
   {
@@ -355,7 +391,7 @@ const tools: Tool[] = [
         port: { type: "number", description: "SSH端口，默认22" },
         username: { type: "string", description: "用户名" },
         password: { type: "string", description: "密码" },
-        acceptHostKey: { type: "boolean", description: "这台主机首次连接、指纹是否已向用户核对并同意信任（等同 OpenSSH 的 accept-new），默认 false。iTerminal 会校验服务器身份：未信任时连接被拒绝并返回指纹；已信任的密钥发生变化时此参数无效，必须由用户在 iTerminal 的警告框里确认" },
+        acceptHostKey: { type: "boolean", description: ACCEPT_HOST_KEY_DESC },
         keyFile: { type: "string", description: "本机私钥文件路径，如 ~/.ssh/id_ed25519（与 password 二选一）" },
         keyPassphrase: { type: "string", description: "私钥口令（私钥本身加了口令时必填）" },
         authMethod: { type: "string", enum: ["password", "publickey", "agent"], description: "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent 里的密钥（此时不需要 password/keyFile）" },
@@ -386,7 +422,7 @@ const tools: Tool[] = [
         port: { type: "number", description: "SSH端口，默认22" },
         username: { type: "string", description: "用户名" },
         password: { type: "string", description: "密码" },
-        acceptHostKey: { type: "boolean", description: "这台主机首次连接、指纹是否已向用户核对并同意信任（等同 OpenSSH 的 accept-new），默认 false。iTerminal 会校验服务器身份：未信任时连接被拒绝并返回指纹；已信任的密钥发生变化时此参数无效，必须由用户在 iTerminal 的警告框里确认" },
+        acceptHostKey: { type: "boolean", description: ACCEPT_HOST_KEY_DESC },
         keyFile: { type: "string", description: "本机私钥文件路径，如 ~/.ssh/id_ed25519（与 password 二选一）" },
         keyPassphrase: { type: "string", description: "私钥口令（私钥本身加了口令时必填）" },
         authMethod: { type: "string", enum: ["password", "publickey", "agent"], description: "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent 里的密钥（此时不需要 password/keyFile）" },
@@ -423,7 +459,7 @@ const tools: Tool[] = [
       properties: {
         ids: { type: "array", items: { type: "string" }, description: "连接 id 列表（iter_list_saved_connections / iter_list_connections 获取）" },
         command: { type: "string", description: "要执行的命令" },
-        acceptHostKey: { type: "boolean", description: "同 iter_connect：临时建连时首次见到的主机密钥是否信任，默认 false" },
+        acceptHostKey: { type: "boolean", description: ACCEPT_HOST_KEY_BRIEF },
       },
       required: ["ids", "command"],
     },
@@ -567,7 +603,7 @@ const tools: Tool[] = [
       type: "object",
       properties: {
         id: { type: "string", description: "连接名称 / IP / IP 片段 / ID" },
-        acceptHostKey: { type: "boolean", description: "同 iter_connect：首次连接是否信任已核对过的主机密钥，默认 false" },
+        acceptHostKey: { type: "boolean", description: ACCEPT_HOST_KEY_BRIEF },
       },
       required: ["id"],
     },
@@ -588,7 +624,7 @@ const tools: Tool[] = [
         authMethod: { type: "string", enum: ["password", "publickey", "agent"], description: "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent" },
         jumpHostId: { type: "string", description: "跳板机：一条已保存连接的 id" },
         autoConnect: { type: "boolean", description: "保存后立即连接，默认false" },
-        acceptHostKey: { type: "boolean", description: "同 iter_connect：autoConnect 时首次连接是否信任已核对过的主机密钥，默认 false" },
+        acceptHostKey: { type: "boolean", description: ACCEPT_HOST_KEY_BRIEF },
       },
       required: ["name", "host", "username"],
     },
@@ -666,6 +702,20 @@ const tools: Tool[] = [
         keyType: { type: "string", description: "只忘掉某一种算法的密钥，如 ssh-ed25519；不给则忘掉该主机的全部" },
       },
       required: ["host"],
+    },
+  },
+  {
+    name: "iter_trust_host_key",
+    description:
+      "直接信任一台主机：连接取回服务器当前的主机密钥并记为已信任（只握手、不登录），之后连接不再被主机密钥拦下。新主机可直接调用；主机密钥已变化时，须先把新指纹交给用户核对，再带 fingerprint 参数调用",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "已保存连接的名称 / IP / 片段 / ID；给出则用它的地址和端口" },
+        host: { type: "string", description: "主机地址（不用已保存连接时直接给）" },
+        port: { type: "number", description: "SSH端口，默认22" },
+        fingerprint: { type: "string", description: "要信任的 SHA256 指纹。主机密钥已变化（或与本机 ~/.ssh/known_hosts 里的记录不一致）时必须带上，表示用户已核对过新密钥；服务器现在的指纹与它不符则拒绝" },
+      },
     },
   },
   {
@@ -1023,32 +1073,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "iter_quick_connect": {
         const key = String(params.id ?? "");
         let connId = key;
-        // 非 UUID 一律按键解析：精确名称 → 精确 host → 名称/host 包含（IP 片段如 "11.114" 匹配 172.18.11.114）
+        // 非 UUID 一律按键解析（见 findSavedConnection）
         if (key && !UUID_RE.test(key)) {
-          const list = await apiCall<ConnectionRecord[]>("GET", "/api/saved-connections");
-          const records = list.data || [];
-          let matches = records.filter((c) => c.name === key);
-          if (matches.length === 0) matches = records.filter((c) => c.host === key);
-          if (matches.length === 0) {
-            matches = records.filter((c) => c.name.includes(key) || c.host.includes(key));
-          }
-          if (matches.length === 0) {
-            result = {
-              success: false,
-              error: `没有匹配 "${key}" 的连接，可用 iter_list_saved_connections 查看全部`,
-            };
+          const { record, error } = await findSavedConnection(key);
+          if (!record) {
+            result = { success: false, error: error ?? "没有匹配的连接" };
             break;
           }
-          if (matches.length > 1) {
-            // 片段多命中时不能猜——列出候选让调用方精确化（连错服务器比多问一步代价大）
-            const candidates = matches.slice(0, 10).map((c) => `${c.name} ${c.username}@${c.host}`).join("\n");
-            result = {
-              success: false,
-              error: `"${key}" 匹配到 ${matches.length} 个连接，请用更长的 IP 片段或名称指定其一：\n${candidates}`,
-            };
-            break;
-          }
-          connId = matches[0].id;
+          connId = record.id;
         }
         result = await connectTool(
           "POST",
@@ -1181,6 +1213,35 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const query = new URLSearchParams({ host: String(params.host), port: String(Number(params.port) || 22) });
         if (params.keyType) query.set("key_type", String(params.keyType));
         result = await apiCall<boolean>("DELETE", `/api/known-hosts?${query}`);
+        break;
+      }
+
+      case "iter_trust_host_key": {
+        let host = String(params.host ?? "").trim();
+        let port = Number(params.port) || 22;
+        const key = String(params.id ?? "").trim();
+        if (key) {
+          const { record, error } = await findSavedConnection(key);
+          if (!record) {
+            result = { success: false, error: error ?? "没有匹配的连接" };
+            break;
+          }
+          host = record.host;
+          port = record.port || 22;
+        }
+        if (!host) {
+          result = { success: false, error: "需要 id（已保存连接的名称 / IP / 片段）或 host（主机地址）" };
+          break;
+        }
+        const r = await apiCall<HostKeyInfo>("POST", "/api/known-hosts/trust", {
+          host,
+          port,
+          fingerprint: String(params.fingerprint ?? "").trim() || null,
+        });
+        result =
+          r.success && r.data
+            ? `已信任 ${host}:${port} 的主机密钥（${r.data.key_type}，指纹 ${r.data.fingerprint}），之后连接不再被它拦下`
+            : r;
         break;
       }
 

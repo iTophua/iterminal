@@ -142,6 +142,62 @@ impl Handler for SshClientHandler {
     }
 }
 
+/// 只握手、取回服务器当前的主机密钥，不认证、不登录（见 [`fetch_host_key`]）：
+/// 握手里校验密钥时把它记下并放行
+#[derive(Clone, Default)]
+struct HostKeyProbe(Arc<std::sync::Mutex<Option<russh::keys::PublicKey>>>);
+
+impl Handler for HostKeyProbe {
+    type Error = anyhow::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &russh::keys::PublicKey,
+    ) -> Result<bool, Self::Error> {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(server_public_key.clone());
+        }
+        Ok(true)
+    }
+}
+
+/// 握手取回服务器当前的主机密钥，不认证、不登录。供 host_key::trust 直接信任一台主机；
+/// 取到的就是在真实连接里会协商到的那一种密钥
+pub(crate) async fn fetch_host_key(host: &str, port: u16) -> Result<russh::keys::PublicKey, String> {
+    let socket_addr = format!("{host}:{port}")
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .ok_or("解析地址失败")?;
+    let mut config = russh::client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    let config = Arc::new(config);
+    let probe = HostKeyProbe::default();
+
+    let connected = {
+        let probe = probe.clone();
+        tokio::time::timeout(CONNECT_TIMEOUT, async move {
+            let socket = tokio::net::TcpStream::connect(socket_addr).await?;
+            russh::client::connect_stream(config, socket, probe).await
+        })
+        .await
+    };
+    let handle = match connected {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(e)) => return Err(format!("连接失败: {}", e)),
+        Err(_) => return Err("连接超时，请检查网络或服务器地址".to_string()),
+    };
+    // 握手完成就断开：认证还没开始，服务器那边不会留下登录记录
+    let _ = handle.disconnect(Disconnect::ByApplication, "Host key check", "en").await;
+
+    probe
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .ok_or_else(|| "服务器没有返回主机密钥".to_string())
+}
+
 pub struct SshSession {
     pub handle: Arc<Handle<SshClientHandler>>,
     pub connection: SSHConnection,
@@ -661,10 +717,10 @@ pub async fn connect_ssh(
     connection: SSHConnection,
     app: AppHandle,
 ) -> Result<bool, String> {
-    connect_ssh_with(id, connection, HostKeyPolicy::RequireTrusted, Some(app)).await
+    connect_ssh_with(id, connection, host_key::app_policy(), Some(app)).await
 }
 
-/// 应用界面一律严格校验主机密钥；MCP 链路由调用方显式说明是否自动信任新主机
+/// 应用界面跟随设置里的主机密钥策略（默认首次见到自动信任）；MCP 链路由 api.rs 的 host_key_policy 决定
 pub(crate) async fn connect_ssh_with(
     id: String,
     connection: SSHConnection,
@@ -896,7 +952,7 @@ pub async fn execute_command_with_input(
 
 #[tauri::command]
 pub async fn test_connection(connection: SSHConnection, app: AppHandle) -> Result<bool, String> {
-    test_connection_with(connection, HostKeyPolicy::RequireTrusted, Some(app)).await
+    test_connection_with(connection, host_key::app_policy(), Some(app)).await
 }
 
 /// 测试连接：完整走一遍握手、主机密钥校验和认证，随即断开

@@ -2,9 +2,9 @@
 //!
 //! 信任记录放在应用自己的 known_hosts 表里，每台主机的每种密钥类型一条；
 //! 用户的 ~/.ssh/known_hosts 只读不写——里面已有的信任直接沿用，冲突同样告警。
-//! 需要用户确认时建连以「挑战」错误结束（见 [`CHALLENGE_PREFIX`]），由调用方弹窗、
-//! 记下信任后重连。后端不替用户做信任决定，唯一例外是调用方显式要求的
-//! [`HostKeyPolicy::AcceptNew`]（等同 OpenSSH 的 accept-new，只自动接受首次见到的密钥）。
+//! 默认首次见到的密钥直接信任并记下（等同 OpenSSH 的 accept-new），平时不用点任何确认；
+//! 已信任的密钥变了才拦下。需要用户确认时建连以「挑战」错误结束（见 [`CHALLENGE_PREFIX`]），
+//! 由调用方弹窗、记下信任后重连。用户在设置里打开「连接新主机前先确认」后，首次见到也要这样确认。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,35 @@ pub enum HostKeyPolicy {
     RequireTrusted,
     /// 首次见到的密钥直接记下并继续；已信任的密钥变了仍然拒绝
     AcceptNew,
+}
+
+/// 设置项（settings 表的 key）：连接新主机前是否先让用户确认主机密钥
+pub const CONFIRM_NEW_HOSTS_SETTING: &str = "confirm_new_hosts";
+
+/// 用户是否打开了「连接新主机前先确认主机密钥」。默认关，读不到设置也按关处理
+pub fn confirm_new_hosts() -> bool {
+    matches!(
+        db::get_setting_inner(CONFIRM_NEW_HOSTS_SETTING)
+            .ok()
+            .flatten()
+            .as_deref(),
+        Some("true")
+    )
+}
+
+/// 应用界面发起的连接（终端、测试连接、SFTP、批量执行）用哪种策略：跟随设置
+pub fn app_policy() -> HostKeyPolicy {
+    policy_for(confirm_new_hosts(), false)
+}
+
+/// 调用方显式要求自动信任新主机（MCP 的 accept_host_key）时，只有设置里没要求逐台确认才生效。
+/// 已信任的密钥发生变化与这两个参数都无关，始终拦截
+pub fn policy_for(confirm_new_hosts: bool, accept_new: bool) -> HostKeyPolicy {
+    if accept_new || !confirm_new_hosts {
+        HostKeyPolicy::AcceptNew
+    } else {
+        HostKeyPolicy::RequireTrusted
+    }
 }
 
 /// 一把主机公钥：存储用的原始内容，外加给人核对的指纹
@@ -332,6 +361,74 @@ pub fn forget_host_key(host: String, port: u16, key_type: Option<String>) -> Res
     Ok(true)
 }
 
+/// 取回的服务器密钥能不能记为信任：
+/// - 给了要信任的指纹：必须与服务器现在的指纹一致，否则拒绝
+/// - 已信任的密钥（应用记录，或 ~/.ssh/known_hosts 里同类型的记录）与服务器现在的不一致，
+///   说明密钥变了：必须显式带上新指纹才覆盖，调用方得先把新指纹给用户核对过
+fn trust_decision(
+    label: &str,
+    presented: &HostKeyInfo,
+    stored: Option<&HostKeyInfo>,
+    expected_fingerprint: Option<&str>,
+) -> Result<(), String> {
+    let expected = expected_fingerprint.map(str::trim).filter(|f| !f.is_empty());
+    if let Some(expected) = expected {
+        if expected.eq_ignore_ascii_case(&presented.fingerprint) {
+            return Ok(());
+        }
+        return Err(format!(
+            "{label} 的主机密钥指纹不一致：服务器现在是 {} {}，与要信任的 {} 不符，已拒绝",
+            presented.key_type, presented.fingerprint, expected
+        ));
+    }
+    match stored {
+        Some(trusted) if trusted.key != presented.key => Err(format!(
+            "{label} 的主机密钥已变化（原 {} {}，现为 {} {}）。确认服务器确实更换了密钥后，带上新指纹再信任",
+            trusted.key_type,
+            trusted.fingerprint,
+            presented.key_type,
+            presented.fingerprint
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// 记下对一台主机的信任（见 [`trust`]）。阻塞，需放在 blocking 线程里跑
+fn trust_sync(
+    host: &str,
+    port: u16,
+    presented: &HostKeyInfo,
+    expected_fingerprint: Option<&str>,
+) -> Result<(), String> {
+    let stored = db_stored(host, port, &presented.key_type)
+        .or_else(|| openssh_stored(host, port, &presented.key_type));
+    trust_decision(
+        &format!("{host}:{port}"),
+        presented,
+        stored.as_ref(),
+        expected_fingerprint,
+    )?;
+    db_trust(host, port, presented)
+}
+
+/// 直接信任一台主机：握手取回它当前的主机密钥并记为已信任，只握手、不登录。
+/// 返回记下的密钥；能不能记由 [`trust_decision`] 决定
+pub async fn trust(host: &str, port: u16, expected_fingerprint: Option<String>) -> Result<HostKeyInfo, String> {
+    let host = normalize_host(host);
+    let public = super::ssh::fetch_host_key(&host, port).await?;
+    let presented = HostKeyInfo::of(&public);
+    {
+        let host = host.clone();
+        let presented = presented.clone();
+        tokio::task::spawn_blocking(move || {
+            trust_sync(&host, port, &presented, expected_fingerprint.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    Ok(presented)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +461,31 @@ mod tests {
         if let Some(expected) = openssh_fingerprint(ANOTHER_ED25519) {
             assert_eq!(info(ANOTHER_ED25519).fingerprint, expected);
         }
+    }
+
+    #[test]
+    fn new_hosts_are_trusted_automatically_unless_the_user_asks_to_confirm() {
+        assert_eq!(policy_for(false, false), HostKeyPolicy::AcceptNew);
+        assert_eq!(policy_for(false, true), HostKeyPolicy::AcceptNew);
+        assert_eq!(policy_for(true, false), HostKeyPolicy::RequireTrusted);
+        assert_eq!(policy_for(true, true), HostKeyPolicy::AcceptNew);
+    }
+
+    #[test]
+    fn trusting_a_changed_key_requires_its_new_fingerprint() {
+        let github = info(GITHUB_ED25519);
+        let other = info(ANOTHER_ED25519);
+        // 新主机：直接信任；给了指纹就得对上
+        assert!(trust_decision("h:22", &github, None, None).is_ok());
+        assert!(trust_decision("h:22", &github, None, Some(&github.fingerprint)).is_ok());
+        assert!(trust_decision("h:22", &github, None, Some("SHA256:other")).is_err());
+        // 已信任的密钥没变：重复信任无害
+        assert!(trust_decision("h:22", &github, Some(&github), None).is_ok());
+        // 密钥变了：不带新指纹拒绝，带上才覆盖；带的还得是服务器现在的指纹
+        let refused = trust_decision("h:22", &other, Some(&github), None).unwrap_err();
+        assert!(refused.contains("已变化"), "{refused}");
+        assert!(trust_decision("h:22", &other, Some(&github), Some(&other.fingerprint)).is_ok());
+        assert!(trust_decision("h:22", &other, Some(&github), Some(&github.fingerprint)).is_err());
     }
 
     #[test]

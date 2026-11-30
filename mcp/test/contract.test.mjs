@@ -45,6 +45,7 @@ const BODY_FIELDS = {
     "key_passphrase", "auth_method", "jump_host_id",
   ],
   "POST /api/batch-exec": ["ids", "command", "accept_host_key"],
+  "POST /api/known-hosts/trust": ["host", "port", "fingerprint"],
 };
 
 const SAVED_CONNECTION = {
@@ -146,6 +147,11 @@ async function startMockApi() {
         return sendJson(res, 200, { success: true, data: "conn-new" });
       case "POST /api/batch-exec":
         return sendJson(res, 200, { success: true, data: [] });
+      case "POST /api/known-hosts/trust":
+        return sendJson(res, 200, {
+          success: true,
+          data: { key_type: "ssh-ed25519", key: "AAAA", fingerprint: "SHA256:abc" },
+        });
       default:
         return sendJson(res, 404, errorBody("not found"));
     }
@@ -423,6 +429,61 @@ test(
       assert.equal(result.json?.host_key, "unknown");
       assert.match(result.json?.error ?? "", /尚未信任 10\.0\.0\.1:22/);
       assert.match(result.json?.error ?? "", /acceptHostKey: true/);
+    });
+
+    await t.test("主机密钥已变化：指引改为用 iter_trust_host_key 带新指纹信任", async () => {
+      api.reset();
+      api.overrides["POST /api/connections"] = (req, res) =>
+        sendJson(
+          res,
+          400,
+          errorBody(
+            'HOST_KEY_CHALLENGE:{"kind":"changed","host":"10.0.0.1","port":22,"presented":{"key_type":"ssh-ed25519","key":"AAAANEW","fingerprint":"SHA256:new"},"trusted":{"key_type":"ssh-ed25519","key":"AAAAOLD","fingerprint":"SHA256:old"}}',
+          ),
+        );
+      const result = await mcp.callTool("iter_connect", {
+        id: "c-1",
+        host: "10.0.0.1",
+        username: "root",
+        password: "pw",
+        acceptHostKey: true,
+      });
+      assert.equal(result.json?.host_key, "changed");
+      assert.match(result.json?.error ?? "", /原 ssh-ed25519 SHA256:old/);
+      assert.match(result.json?.error ?? "", /iter_trust_host_key/);
+    });
+
+    await t.test("iter_trust_host_key 按已保存连接：用它的地址和端口发起信任", async () => {
+      api.reset();
+      const result = await mcp.callTool("iter_trust_host_key", { id: "web" });
+      assert.match(result.text, /已信任 10\.0\.0\.1:22 的主机密钥（ssh-ed25519，指纹 SHA256:abc）/);
+      assert.deepEqual(
+        postsTo("/api/known-hosts/trust").map((r) => r.json),
+        [{ host: "10.0.0.1", port: 22, fingerprint: null }],
+      );
+    });
+
+    await t.test("iter_trust_host_key 直接给主机和指纹", async () => {
+      api.reset();
+      const result = await mcp.callTool("iter_trust_host_key", {
+        host: "10.0.0.9",
+        port: 2222,
+        fingerprint: " SHA256:abc ",
+      });
+      assert.match(result.text, /已信任 10\.0\.0\.9:2222/);
+      assert.deepEqual(
+        postsTo("/api/known-hosts/trust").map((r) => r.json),
+        [{ host: "10.0.0.9", port: 2222, fingerprint: "SHA256:abc" }],
+      );
+    });
+
+    await t.test("iter_trust_host_key 被拒：原因原样带回（如指纹不一致）", async () => {
+      api.reset();
+      api.overrides["POST /api/known-hosts/trust"] = (req, res) =>
+        sendJson(res, 400, errorBody("10.0.0.1:22 的主机密钥指纹不一致：服务器现在是 ssh-ed25519 SHA256:abc"));
+      const result = await mcp.callTool("iter_trust_host_key", { id: "web", fingerprint: "SHA256:zzz" });
+      assert.equal(result.json?.success, false);
+      assert.match(result.json?.error ?? "", /指纹不一致/);
     });
 
     await t.test("请求被应用拒在处理函数之前：纯文本原因要带给调用方", async () => {

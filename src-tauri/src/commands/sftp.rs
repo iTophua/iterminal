@@ -138,14 +138,13 @@ async fn create_sftp_connection(
     connection: &super::ssh::SSHConnection,
 ) -> Result<Arc<SftpSession>, String> {
     use super::ssh::EstablishedSession;
-    use super::host_key::HostKeyPolicy;
 
-    // 与终端连接走同一套主机密钥校验和认证。这里没法弹窗确认：终端连上时已经确认过，
-    // 再被拦下只可能是密钥变了，换成看得懂的提示
+    // 与终端连接走同一套主机密钥校验和认证。这里没法弹窗确认：默认新主机的密钥自动信任，
+    // 用户也没打开「连接新主机前先确认」时，再被拦下只可能是密钥变了，换成看得懂的提示
     let EstablishedSession {
         handle,
         jumps: _,
-    } = super::ssh::establish_session(connection, HostKeyPolicy::RequireTrusted, None)
+    } = super::ssh::establish_session(connection, super::host_key::app_policy(), None)
             .await
             .map_err(|e| {
                 format!(

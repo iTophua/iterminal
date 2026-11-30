@@ -184,7 +184,7 @@ pub async fn batch_execute_command(
     command: String,
     app: AppHandle,
 ) -> Result<Vec<BatchExecResult>, String> {
-    run(&ids, &command, HostKeyPolicy::RequireTrusted, Some(app)).await
+    run(&ids, &command, host_key::app_policy(), Some(app)).await
 }
 
 #[cfg(test)]

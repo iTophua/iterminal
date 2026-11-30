@@ -279,6 +279,7 @@ pub fn create_api_router(app_handle: AppHandle, token: Option<String>) -> Router
         .route("/api/ssh-config/import", post(import_ssh_config_handler))
         .route("/api/known-hosts", get(list_known_hosts_handler))
         .route("/api/known-hosts", delete(forget_known_host_handler))
+        .route("/api/known-hosts/trust", post(trust_known_host_handler))
         .route("/api/saved-connections", get(list_saved_connections))
         .route("/api/saved-connections", post(save_and_connect_handler))
         .route(
@@ -433,13 +434,10 @@ fn to_ssh_connection(
     })
 }
 
-/// MCP 请求里的 accept_host_key → 主机密钥策略
+/// MCP 请求里的 accept_host_key → 主机密钥策略。跟随应用的设置：默认首次见到的密钥自动信任，
+/// 这时 accept_host_key 用不上；设置里打开了「连接新主机前先确认」才必须显式带上
 fn host_key_policy(accept_new: bool) -> HostKeyPolicy {
-    if accept_new {
-        HostKeyPolicy::AcceptNew
-    } else {
-        HostKeyPolicy::RequireTrusted
-    }
+    host_key::policy_for(host_key::confirm_new_hosts(), accept_new)
 }
 
 async fn create_connection(
@@ -1471,6 +1469,36 @@ async fn forget_known_host_handler(
     match host_key::forget_host_key(query.host, query.port, query.key_type) {
         Ok(_) => Ok(Json(ApiResponse::success(true))),
         Err(e) => Err((StatusCode::BAD_REQUEST, Json(ApiResponse::error(&e)))),
+    }
+}
+
+/// POST /api/known-hosts/trust 的请求体
+#[derive(Debug, Deserialize)]
+pub struct TrustHostKeyRequest {
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// 要信任的 SHA256 指纹。主机密钥已变化时必须带上，表示新指纹已核对过
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+}
+
+/// POST /api/known-hosts/trust：握手取回服务器当前的主机密钥并记为信任（只握手、不登录）
+async fn trust_known_host_handler(
+    axum::extract::State(state): axum::extract::State<Arc<ApiState>>,
+    Json(payload): Json<TrustHostKeyRequest>,
+) -> Result<Json<ApiResponse<host_key::HostKeyInfo>>, (StatusCode, Json<ApiResponse<host_key::HostKeyInfo>>)> {
+    let port = payload.port.unwrap_or(22);
+    let details = format!("{}:{}", payload.host, port);
+    match host_key::trust(&payload.host, port, payload.fingerprint).await {
+        Ok(info) => {
+            emit_operation(&state.app_handle, "trust_host_key", None, &details, true, None, None);
+            Ok(Json(ApiResponse::success(info)))
+        }
+        Err(e) => {
+            emit_operation(&state.app_handle, "trust_host_key", None, &details, false, Some(&e), None);
+            Err((StatusCode::BAD_REQUEST, Json(ApiResponse::error(&e))))
+        }
     }
 }
 

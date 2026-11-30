@@ -73,7 +73,7 @@ MCP server 不再发布到 npm，而是**随 iTerminal 桌面应用分发**（�
 | `iter_batch_exec` | Run one command on many connections concurrently and get per-host results (auto-connects saved profiles, disconnects after) |
 | `iter_preview_ssh_config` / `iter_import_ssh_config` | Preview / import `~/.ssh/config` Host entries as saved connections |
 | `iter_list_snippets` | List saved command snippets (`{{host}}`-style variables must be filled by the caller) |
-| `iter_list_known_hosts` / `iter_forget_known_host` | List / forget trusted host keys |
+| `iter_list_known_hosts` / `iter_forget_known_host` / `iter_trust_host_key` | List / forget / trust host keys (trust fetches the server's current key with a handshake only, no login) |
 | `iter_list_session_logs` / `iter_read_session_log` | List terminal session logs / read the tail of one (requires the user to enable session logging in Settings → Terminal) |
 | `iter_list_processes` | Top processes by memory (default 20) |
 | `iter_kill_process` | Kill process by pid |
@@ -84,10 +84,11 @@ Token 消耗优化：返回统一紧凑序列化，大列表（目录/进程/连
 
 ## Host Key Verification
 
-iTerminal verifies the server's host key before authenticating, like OpenSSH does:
+iTerminal verifies the server's host key before authenticating, like OpenSSH does. By default it works like OpenSSH's `accept-new`: a host key seen for the first time is trusted and recorded automatically, so connecting to a new host needs no extra step.
 
-- **Unknown key**: the connection is refused and the tool returns the SHA256 fingerprint. Ask the user to confirm it, then retry with `acceptHostKey: true` (same as OpenSSH's `accept-new`; the key is then recorded).
-- **Changed key**: always refused, and `acceptHostKey` does not apply. The user has to confirm it in iTerminal's warning dialog by connecting once from the app. Use `iter_forget_known_host` only after the user confirmed the server really changed its key.
+- **Changed key**: always refused, and `acceptHostKey` does not apply. Show the new fingerprint to the user; once they confirmed the server really changed its key, call `iter_trust_host_key` with that `fingerprint` (it refuses if the server's current key is not the one named), then retry. `iter_forget_known_host` also works, but only removes the old record.
+- **Unknown key, confirm-first mode**: if the user turned on "连接新主机前先确认" in iTerminal's settings, a first-time key is refused instead and the tool returns the SHA256 fingerprint. Ask the user to confirm it, then retry with `acceptHostKey: true`, or call `iter_trust_host_key` (the key is then recorded).
+- `iter_trust_host_key` takes a saved connection (`id`: name / IP / fragment / ID) or a `host` + `port`. It only performs the SSH handshake, so nothing is logged in and no password is sent.
 - Keys the user already trusts in `~/.ssh/known_hosts` are honored automatically; iTerminal never writes to that file.
 
 ## Connection Options
