@@ -1104,7 +1104,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             接入 AI 工具
           </Text>
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
-            MCP server 已内置在 iTerminal 中（不依赖 npm）。复制安装指令发给任意 AI 工具，由它自己完成配置——各工具格式由其自行处理，无需手动适配
+            MCP server 内置于 iTerminal 应用本身（Rust 原生实现，运行不依赖 Node.js）。复制安装指令发给任意 AI 工具，由它自己完成配置——各工具格式由其自行处理，无需手动适配
           </Text>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1126,7 +1126,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
               复制安装指令
             </Button>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              需要 Node.js；注册一次后随 app 更新持续生效
+              无需 Node.js；应用安装路径不变时注册一次即可
             </Text>
           </div>
 
@@ -1140,7 +1140,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
               高级：SSE 传输模式（可选）
             </summary>
             <div style={{ marginTop: 8, fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
-              <p style={{ marginBottom: 8 }}>默认使用 stdio 传输（安装指令方式）。如需 SSE 模式（常驻 HTTP 进程，支持远程客户端）：</p>
+              <p style={{ marginBottom: 8 }}>默认使用 stdio 传输（安装指令方式）。如需 SSE 模式（常驻 HTTP 进程，供本机其他客户端连接）：</p>
               <div style={{
                 background: 'var(--color-bg-spotlight)',
                 padding: '8px 12px',
@@ -1152,8 +1152,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
                 whiteSpace: 'pre',
                 overflow: 'auto',
               }}>
-{`# 1. 手动启动 MCP 服务器（SSE 模式；路径为 app 内置 server，可从安装指令中获取）
-ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/mcp-bundle/dist/index.js
+{`# 1. 手动启动 MCP 服务器（SSE 模式；路径为 iTerminal 可执行文件，可从安装指令中获取）
+/Applications/iTerminal.app/Contents/MacOS/iterminal --mcp-sse
 
 # 2. AI 工具配置改用 url 连接
 {
@@ -1164,7 +1164,6 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
   }
 }`}
               </div>
-              <p>SSE 模式需要额外安装 express：<code style={{ fontSize: 11 }}>npm i express</code>（在 server 所在目录）</p>
             </div>
           </details>
         </div>
@@ -1173,12 +1172,12 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
 
         <div>
           <Text style={{ color: 'var(--color-text)', fontWeight: 500, display: 'block', marginBottom: 12 }}>
-            可用工具 (26个)
+            可用工具 (37个)
           </Text>
 
           <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
             <div style={{ marginBottom: 12 }}>
-              <b style={{ color: 'var(--color-text)' }}>连接管理（6）</b>
+              <b style={{ color: 'var(--color-text)' }}>连接管理（8）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_status</code> — 检查 API 服务状态</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_connect</code> — 创建 SSH 连接</div>
@@ -1187,16 +1186,16 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_list_connections</code> — 列出活跃连接</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_list_saved_connections</code> — 列出已保存连接</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_quick_connect</code> — 用已保存连接快速连接</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_save_connection</code> — 新建并保存连接</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
-              <b style={{ color: 'var(--color-text)' }}>命令执行（1）</b>
+              <b style={{ color: 'var(--color-text)' }}>命令执行（2）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_exec</code> — 在远程服务器执行命令</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_batch_exec</code> — 多台服务器并发执行同一条命令</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
               <b style={{ color: 'var(--color-text)' }}>系统监控（4）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
@@ -1206,7 +1205,6 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_kill_process</code> — 杀进程</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
               <b style={{ color: 'var(--color-text)' }}>文件系统（6）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
@@ -1218,7 +1216,6 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_delete_directory</code> — 删除目录（含内容）</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
               <b style={{ color: 'var(--color-text)' }}>文件内容（2）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
@@ -1226,22 +1223,39 @@ ITERMINAL_MCP_TRANSPORT=sse node /Applications/iTerminal.app/Contents/Resources/
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_write_file</code> — 写文件内容</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
-              <b style={{ color: 'var(--color-text)' }}>传输（3）</b>
+              <b style={{ color: 'var(--color-text)' }}>传输（4）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_upload_file</code> — 上传文件</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_download_file</code> — 下载文件</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_upload_folder</code> — 上传整个目录</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_transfer_status</code> — 查询传输进度</div>
               </div>
             </div>
-
             <div style={{ marginBottom: 12 }}>
               <b style={{ color: 'var(--color-text)' }}>压缩 / 搜索（3）</b>
               <div style={{ marginLeft: 12, marginTop: 4 }}>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_compress</code> — 压缩文件/目录</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_extract</code> — 解压归档</div>
                 <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_search_files</code> — 搜索文件</div>
+              </div>
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <b style={{ color: 'var(--color-text)' }}>配置与诊断（5）</b>
+              <div style={{ marginLeft: 12, marginTop: 4 }}>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_preview_ssh_config</code> — 预览 ~/.ssh/config 可导入的 Host</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_import_ssh_config</code> — 导入 ~/.ssh/config</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_list_snippets</code> — 列出命令片段</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_list_session_logs</code> — 列出会话日志</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_read_session_log</code> — 读取会话日志末尾</div>
+              </div>
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <b style={{ color: 'var(--color-text)' }}>主机密钥（3）</b>
+              <div style={{ marginLeft: 12, marginTop: 4 }}>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_list_known_hosts</code> — 列出已信任的主机密钥</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_forget_known_host</code> — 忘记主机密钥</div>
+                <div>• <code style={{ background: 'var(--color-bg-spotlight)', padding: '1px 4px', borderRadius: 3 }}>iter_trust_host_key</code> — 直接信任主机密钥</div>
               </div>
             </div>
           </div>

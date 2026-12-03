@@ -152,11 +152,11 @@
 │   │       ├── system.rs       # 系统信息 (字体等)
 │   │       └── db.rs           # 数据库操作 + 命令历史清理
 │   │   └── db/                 # 数据库 (SQLite + 加密存储)
+│   ├── mcp/                    # 原生 MCP server（`iterminal --mcp`；tools.json / prompts.json 编译期嵌入）
 │   ├── Cargo.toml              # Rust 依赖
 │   ├── tauri.conf.json         # Tauri 配置
 │   └── icons/                  # 应用图标
-├── mcp/                        # MCP 服务器 (随 app 打包分发，见 scripts/prepare-bundle.mjs)
-│   └── src/index.ts            # MCP 工具定义 (iter_*)
+├── scripts/mcp-contract.mjs    # MCP 契约测试（起假 API，驱动 iterminal --mcp / --mcp-sse）
 ├── docs/                       # 项目文档
 │   ├── 优化实施计划.md         # 优化进度跟踪
 │   ├── 新窗口功能实施方案.md   # 新窗口功能文档
@@ -192,7 +192,7 @@
 | 添加新页面 | `src/pages/` | 创建组件 + 在 App.tsx 添加路由 |
 | 修改终端样式 | `src/styles/global.css` | xterm.js CSS 覆盖 |
 | 添加 Tauri 命令 | `src-tauri/src/commands/` + `main.rs` | 创建命令 + 注册 |
-| MCP 工具定义 | `mcp/src/index.ts` | iter_* 工具 (iter_connect, iter_exec 等) |
+| MCP 工具定义 | `src-tauri/src/mcp/tools.json` + `mcp/server.rs` | iter_* 工具：定义在 tools.json，调用逻辑在 server.rs 的 dispatch（两处要同步改） |
 | 命令历史追踪 | `src/utils/shellOutputParser.ts` | Shell 输出解析、命令提取、提示符检测 |
 | 历史命令存储 | `src/stores/historyStore.ts` | 命令历史状态管理 (Zustand) |
 | 历史算法权重 | `src/services/historyService.ts` | 70% 最近使用 + 30% 频率 |
@@ -513,8 +513,11 @@ npm run build
 # Tauri 开发
 npm run tauri dev
 
-# Tauri 构建
+# Tauri 构建（全平台完整流程）
 npm run tauri build
+
+# macOS 出安装包（DMG 走 scripts/make-dmg.sh，无图标排版，快约 15 秒）
+npm run dist
 
 # 前端测试
 npm run test:run
@@ -537,10 +540,10 @@ npm run test:e2e
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
 - 无 CI/CD 配置（无 .github 目录）
 - 测试覆盖: 前端 135 tests, 后端 38 tests, E2E 18 tests
-- russh 使用原生 async/await，需要 Rust 1.75+
+- russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+
 - License 系统: 免费版 3 连接限制，付费版无限连接
 - 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)
-- MCP server 随 app 打包分发（tauri resources: mcp-bundle/），不再发布 npm；接入方式为设置页"复制安装指令"（agent 自安装），稳定入口 `~/.iterminal/bin/mcp-launcher.mjs` 由 app 启动时自动同步（mcp_register.rs）
+- MCP server 内置于应用可执行文件：`iterminal --mcp`（stdio）/ `--mcp-sse`，Rust 实现，运行不需要 Node.js；接入方式为设置页"复制安装指令"（agent 自安装，command 直接指向可执行文件）。旧版注册（node + ~/.iterminal/bin/mcp-launcher.mjs）由 app 启动时改写成转调原生 server（mcp_register.rs）
 - 字体列表缓存在 localStorage，首次加载后不再重复加载
 - 连接列表在启动时预加载到 store，全局共享状态
 - 命令历史在数据库启动时自动清理过期和孤立记录

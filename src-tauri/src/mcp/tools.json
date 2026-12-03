@@ -1,0 +1,882 @@
+[
+  {
+    "name": "iter_status",
+    "description": "检查 iTerminal API 服务状态",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "iter_connect",
+    "description": "创建 SSH 连接（同 host:端口:用户 已有活跃连接时自动复用，不重复握手）。已保存的配置优先用 iter_quick_connect 按名称连接。认证：password、keyFile 或 authMethod=agent 三选一",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID（自定义唯一标识）"
+        },
+        "host": {
+          "type": "string",
+          "description": "服务器地址"
+        },
+        "port": {
+          "type": "number",
+          "description": "SSH端口，默认22"
+        },
+        "username": {
+          "type": "string",
+          "description": "用户名"
+        },
+        "password": {
+          "type": "string",
+          "description": "密码"
+        },
+        "acceptHostKey": {
+          "type": "boolean",
+          "description": "首次连接的新主机默认自动信任并记住，用不到这个参数。仅当用户在 iTerminal 设置里打开了「连接新主机前先确认」时使用：把返回的指纹向用户核对无误后传 true。已信任的密钥发生变化时此参数无效：把新指纹交给用户核对，确认后用 iter_trust_host_key 信任"
+        },
+        "keyFile": {
+          "type": "string",
+          "description": "本机私钥文件路径，如 ~/.ssh/id_ed25519（与 password 二选一）"
+        },
+        "keyPassphrase": {
+          "type": "string",
+          "description": "私钥口令（私钥本身加了口令时必填）"
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": [
+            "password",
+            "publickey",
+            "agent"
+          ],
+          "description": "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent 里的密钥（此时不需要 password/keyFile）"
+        },
+        "jumpHostId": {
+          "type": "string",
+          "description": "跳板机：一条已保存连接的 id（iter_list_saved_connections 可查），经它转发到目标主机"
+        },
+        "authAnswers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "服务器交互式验证（动态口令、短信验证码等）提问的预备回答，按提问顺序。不传则提问弹在 iTerminal 窗口里由用户回答"
+        }
+      },
+      "required": [
+        "id",
+        "host",
+        "username"
+      ]
+    }
+  },
+  {
+    "name": "iter_disconnect",
+    "description": "断开 SSH 连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_test_connection",
+    "description": "测试 SSH 连通性与认证是否可用（不保持连接）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "服务器地址"
+        },
+        "port": {
+          "type": "number",
+          "description": "SSH端口，默认22"
+        },
+        "username": {
+          "type": "string",
+          "description": "用户名"
+        },
+        "password": {
+          "type": "string",
+          "description": "密码"
+        },
+        "acceptHostKey": {
+          "type": "boolean",
+          "description": "首次连接的新主机默认自动信任并记住，用不到这个参数。仅当用户在 iTerminal 设置里打开了「连接新主机前先确认」时使用：把返回的指纹向用户核对无误后传 true。已信任的密钥发生变化时此参数无效：把新指纹交给用户核对，确认后用 iter_trust_host_key 信任"
+        },
+        "keyFile": {
+          "type": "string",
+          "description": "本机私钥文件路径，如 ~/.ssh/id_ed25519（与 password 二选一）"
+        },
+        "keyPassphrase": {
+          "type": "string",
+          "description": "私钥口令（私钥本身加了口令时必填）"
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": [
+            "password",
+            "publickey",
+            "agent"
+          ],
+          "description": "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent 里的密钥（此时不需要 password/keyFile）"
+        },
+        "jumpHostId": {
+          "type": "string",
+          "description": "跳板机：一条已保存连接的 id（iter_list_saved_connections 可查），经它转发到目标主机"
+        },
+        "authAnswers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "服务器交互式验证（动态口令、短信验证码等）提问的预备回答，按提问顺序。不传则提问弹在 iTerminal 窗口里由用户回答"
+        }
+      },
+      "required": [
+        "host",
+        "username"
+      ]
+    }
+  },
+  {
+    "name": "iter_list_connections",
+    "description": "列出当前所有活跃的 SSH 连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "iter_exec",
+    "description": "在远程服务器执行命令（同步等待结束，最长 60 秒；输出超 128KB 保留末尾）。查看日志用 tail -n 200 等有限条数，不要用 tail -f / journalctl -f 等持续输出命令——它们不会结束，60 秒后被强制终止（返回 timed_out: true 与超时前输出）。要看新输出就再次执行有限条数命令",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "command": {
+          "type": "string",
+          "description": "要执行的命令"
+        }
+      },
+      "required": [
+        "id",
+        "command"
+      ]
+    }
+  },
+  {
+    "name": "iter_batch_exec",
+    "description": "在多条连接上并发执行同一条命令并汇总每台的结果（批量看磁盘、批量重启服务等）。未连接的按保存的配置临时建连、跑完即断，不会在界面打开终端。单台最长 60 秒，持续输出的命令会被强制终止并带回已有输出",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "连接 id 列表（iter_list_saved_connections / iter_list_connections 获取）"
+        },
+        "command": {
+          "type": "string",
+          "description": "要执行的命令"
+        },
+        "acceptHostKey": {
+          "type": "boolean",
+          "description": "同 iter_connect：仅在用户打开了「连接新主机前先确认」时需要"
+        }
+      },
+      "required": [
+        "ids",
+        "command"
+      ]
+    }
+  },
+  {
+    "name": "iter_monitor",
+    "description": "获取远程服务器系统监控数据（CPU/内存/磁盘；超过 16 核时逐核占用只保留前 16）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_list_dir",
+    "description": "列出远程目录内容（紧凑文本：类型 名称 大小 日期；权限位请用 iter_exec 执行 ls -la）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "目录路径，默认/"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_mkdir",
+    "description": "在远程服务器创建目录",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "要创建的目录路径"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "iter_rm",
+    "description": "删除远程文件",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "要删除的文件路径"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "iter_rename",
+    "description": "重命名/移动远程文件或目录",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "old_path": {
+          "type": "string",
+          "description": "原路径"
+        },
+        "new_path": {
+          "type": "string",
+          "description": "新路径"
+        }
+      },
+      "required": [
+        "id",
+        "old_path",
+        "new_path"
+      ]
+    }
+  },
+  {
+    "name": "iter_read_file",
+    "description": "读取远程文件内容（默认上限 64KB，超长截断；大文件用 iter_exec 执行 tail -c / sed -n 过滤读取）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "文件路径"
+        },
+        "max_size": {
+          "type": "number",
+          "description": "最大读取字节数，默认65536(64KB)"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "iter_write_file",
+    "description": "写入远程文件内容（整文件覆盖）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "文件路径"
+        },
+        "content": {
+          "type": "string",
+          "description": "文件内容"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "content"
+      ]
+    }
+  },
+  {
+    "name": "iter_upload_file",
+    "description": "上传本地文件到远程服务器（后台执行，立即返回 task_id，不等传输完成）。发起后必须用 iter_transfer_status 轮询（间隔 2-5 秒）直到 state 为 done（成功，含 bytes_transferred）或 failed（失败，含 error）。不要假定调用返回即上传完成",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "local_path": {
+          "type": "string",
+          "description": "本地文件路径"
+        },
+        "remote_path": {
+          "type": "string",
+          "description": "远程目标路径"
+        },
+        "use_sudo": {
+          "type": "boolean",
+          "description": "目标目录无写权限时用 sudo 提权上传，默认false"
+        }
+      },
+      "required": [
+        "id",
+        "local_path",
+        "remote_path"
+      ]
+    }
+  },
+  {
+    "name": "iter_download_file",
+    "description": "从远程服务器下载文件到本地（后台执行，立即返回 task_id，不等传输完成）。大文件（如数百 MB 日志/备份）下载需数分钟，发起后必须用 iter_transfer_status 轮询（间隔 2-5 秒）直到 state 为 done 或 failed。不要假定调用返回即下载完成",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "remote_path": {
+          "type": "string",
+          "description": "远程文件路径"
+        },
+        "local_path": {
+          "type": "string",
+          "description": "本地保存路径"
+        }
+      },
+      "required": [
+        "id",
+        "remote_path",
+        "local_path"
+      ]
+    }
+  },
+  {
+    "name": "iter_transfer_status",
+    "description": "查询后台传输任务（upload/download/upload_folder 发起的）进度。返回 state(running/done/failed)、transferred 和 total（字节，total 为 0 表示未知）、error。建议每 2-5 秒轮询一次直到 done/failed",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "description": "传输发起时返回的任务ID"
+        }
+      },
+      "required": [
+        "task_id"
+      ]
+    }
+  },
+  {
+    "name": "iter_list_saved_connections",
+    "description": "列出保存的连接配置（紧凑文本：名称 user@host:端口 [分组] #标签；不含密码）。连接时用 iter_quick_connect 传名称或 IP 片段即可",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "iter_quick_connect",
+    "description": "连接已保存的配置：支持名称、完整 IP、或 IP 片段（如 11.114 匹配 172.18.11.114）。片段匹配必须唯一，多命中会列出候选",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接名称 / IP / IP 片段 / ID"
+        },
+        "acceptHostKey": {
+          "type": "boolean",
+          "description": "同 iter_connect：仅在用户打开了「连接新主机前先确认」时需要"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_save_connection",
+    "description": "新建并保存 SSH 连接，可选自动连接",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "连接名称（如 web-server）"
+        },
+        "host": {
+          "type": "string",
+          "description": "主机地址"
+        },
+        "port": {
+          "type": "number",
+          "description": "SSH端口，默认22"
+        },
+        "username": {
+          "type": "string",
+          "description": "登录用户名"
+        },
+        "password": {
+          "type": "string",
+          "description": "密码（与 keyFile 二选一）"
+        },
+        "keyFile": {
+          "type": "string",
+          "description": "私钥文件路径（与 password 二选一）"
+        },
+        "keyPassphrase": {
+          "type": "string",
+          "description": "私钥口令"
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": [
+            "password",
+            "publickey",
+            "agent"
+          ],
+          "description": "认证方式，默认按有无 keyFile 推断；agent 表示用本机 ssh-agent"
+        },
+        "jumpHostId": {
+          "type": "string",
+          "description": "跳板机：一条已保存连接的 id"
+        },
+        "autoConnect": {
+          "type": "boolean",
+          "description": "保存后立即连接，默认false"
+        },
+        "acceptHostKey": {
+          "type": "boolean",
+          "description": "同 iter_connect：仅在用户打开了「连接新主机前先确认」时需要"
+        }
+      },
+      "required": [
+        "name",
+        "host",
+        "username"
+      ]
+    }
+  },
+  {
+    "name": "iter_preview_ssh_config",
+    "description": "预览用户 ~/.ssh/config 里可导入的 Host（别名 user@host:端口 [私钥] [经 跳板机]）。需要用户已有的服务器时先看这里，再用 iter_import_ssh_config 导入",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "iter_import_ssh_config",
+    "description": "把 ~/.ssh/config 里的 Host 导入为 iTerminal 的已保存连接（之后用 iter_quick_connect 连接）。主机和用户名都相同的连接会跳过，不会重复导入",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string",
+          "description": "导入到的分组名，默认「默认」"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "只导入这些别名；不给则全部"
+        }
+      }
+    }
+  },
+  {
+    "name": "iter_list_snippets",
+    "description": "列出用户保存的命令片段（标题 分类 命令）。片段里的 {{host}} {{port}} {{user}} {{name}} 表示目标连接信息、{{date}} {{time}} 等表示当前时间、{{input:提示}} 需向用户要一个值——执行前请自行替换成实际值；{{cursor}} 忽略",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "description": "只看这个分类"
+        },
+        "keyword": {
+          "type": "string",
+          "description": "标题/命令里包含的关键字"
+        }
+      }
+    }
+  },
+  {
+    "name": "iter_list_session_logs",
+    "description": "列出 iTerminal 的终端会话日志文件，新的在前（需用户在 设置 → 终端 开启「会话日志」）。想知道用户之前在某台机器的终端里执行过什么、看到过什么输出时用",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string",
+          "description": "日志目录；默认 ~/iTerminal/logs。用户在设置里改过目录时传入"
+        },
+        "limit": {
+          "type": "number",
+          "description": "最多列几条，默认 20"
+        }
+      }
+    }
+  },
+  {
+    "name": "iter_read_session_log",
+    "description": "读一份会话日志的末尾（纯文本，已去掉颜色等转义序列）。默认取末尾 64KB",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "日志文件名，iter_list_session_logs 给出"
+        },
+        "maxBytes": {
+          "type": "number",
+          "description": "取末尾多少字节，默认 65536"
+        },
+        "dir": {
+          "type": "string",
+          "description": "日志目录；默认 ~/iTerminal/logs"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "iter_list_known_hosts",
+    "description": "列出 iTerminal 已信任的主机密钥（主机:端口 算法 SHA256 指纹 首次信任时间）。连接报主机密钥未信任或已变化时，用它向用户核对",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "iter_forget_known_host",
+    "description": "忘记一台主机的已信任密钥，下次连接会重新取回并记录（已变化的密钥因此不再被拦下）。只在用户确认服务器确实更换了密钥之后使用",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "主机地址"
+        },
+        "port": {
+          "type": "number",
+          "description": "SSH端口，默认22"
+        },
+        "keyType": {
+          "type": "string",
+          "description": "只忘掉某一种算法的密钥，如 ssh-ed25519；不给则忘掉该主机的全部"
+        }
+      },
+      "required": [
+        "host"
+      ]
+    }
+  },
+  {
+    "name": "iter_trust_host_key",
+    "description": "直接信任一台主机：连接取回服务器当前的主机密钥并记为已信任（只握手、不登录），之后连接不再被主机密钥拦下。新主机可直接调用；主机密钥已变化时，须先把新指纹交给用户核对，再带 fingerprint 参数调用",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "已保存连接的名称 / IP / 片段 / ID；给出则用它的地址和端口"
+        },
+        "host": {
+          "type": "string",
+          "description": "主机地址（不用已保存连接时直接给）"
+        },
+        "port": {
+          "type": "number",
+          "description": "SSH端口，默认22"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "要信任的 SHA256 指纹。主机密钥已变化（或与本机 ~/.ssh/known_hosts 里的记录不一致）时必须带上，表示用户已核对过新密钥；服务器现在的指纹与它不符则拒绝"
+        }
+      }
+    }
+  },
+  {
+    "name": "iter_network_stats",
+    "description": "获取远程服务器网络接口统计信息",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_list_processes",
+    "description": "获取远程进程列表（按内存排序，默认取前 20 条，可用 top 调整，最大 100）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "top": {
+          "type": "number",
+          "description": "返回前 N 条，默认20，最大100"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "iter_kill_process",
+    "description": "终止远程服务器上的进程",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "pid": {
+          "type": "number",
+          "description": "要终止的进程ID"
+        }
+      },
+      "required": [
+        "id",
+        "pid"
+      ]
+    }
+  },
+  {
+    "name": "iter_compress",
+    "description": "压缩远程文件或目录为 .tar.gz（同步等待，不限时，大文件耗时久）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "source_path": {
+          "type": "string",
+          "description": "要压缩的文件或目录路径"
+        },
+        "target_path": {
+          "type": "string",
+          "description": "目标压缩文件路径(.tar.gz)"
+        }
+      },
+      "required": [
+        "id",
+        "source_path",
+        "target_path"
+      ]
+    }
+  },
+  {
+    "name": "iter_extract",
+    "description": "解压远程压缩文件（同步等待，不限时，大文件耗时久）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "file_path": {
+          "type": "string",
+          "description": "压缩文件路径"
+        },
+        "target_dir": {
+          "type": "string",
+          "description": "解压目标目录"
+        }
+      },
+      "required": [
+        "id",
+        "file_path",
+        "target_dir"
+      ]
+    }
+  },
+  {
+    "name": "iter_search_files",
+    "description": "按通配符在远程搜索文件（返回完整路径与大小；默认最多 100 条）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "搜索起始路径"
+        },
+        "pattern": {
+          "type": "string",
+          "description": "搜索模式（支持通配符）"
+        },
+        "max_results": {
+          "type": "number",
+          "description": "最大返回条数，默认100"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "pattern"
+      ]
+    }
+  },
+  {
+    "name": "iter_upload_folder",
+    "description": "上传本地文件夹到远程服务器（后台执行，立即返回 task_id）。发起后用 iter_transfer_status 轮询（间隔 2-5 秒）直到 state 为 done 或 failed",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "local_path": {
+          "type": "string",
+          "description": "本地文件夹路径"
+        },
+        "remote_path": {
+          "type": "string",
+          "description": "远程目标路径"
+        },
+        "use_sudo": {
+          "type": "boolean",
+          "description": "目标目录无写权限时用 sudo 提权上传，默认false"
+        }
+      },
+      "required": [
+        "id",
+        "local_path",
+        "remote_path"
+      ]
+    }
+  },
+  {
+    "name": "iter_create_file",
+    "description": "在远程服务器创建空文件",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "要创建的文件路径"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "iter_delete_directory",
+    "description": "删除远程服务器上的目录",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "连接ID"
+        },
+        "path": {
+          "type": "string",
+          "description": "要删除的目录路径"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ]
+    }
+  }
+]

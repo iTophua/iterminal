@@ -33,7 +33,7 @@ iTerminal 是一款类似于 XTerminal 的 SSH 连接管理工具，旨在帮助
 - ⌨️ **快捷键系统** - 丰富的快捷键支持，可自定义
 - 📁 **文件管理** - SFTP 文件浏览、上传下载、拖拽上传、文件搜索、压缩解压、文件预览/编辑（CodeMirror 6），面板跟随终端目录，权限不足时支持 sudo 提权上传
 - 📊 **系统监控** - 实时 CPU、内存、磁盘监控面板，进程管理
-- 🤖 **MCP 支持** - 内置 MCP 服务器（随 app 分发，Agent 自安装引导 + 自动更新），AI 执行的操作实时同步显示到终端
+- 🤖 **MCP 支持** - 内置原生 MCP 服务器（`iTerminal --mcp`，不依赖 Node.js），AI 执行的操作实时同步显示到终端
 - 🐳 **Docker 管理** - 容器/镜像/日志/容器终端
 - ✨ **AI 助手** - AI 对话（感知终端上下文）+ 智能体 Agent 自主诊断服务器
 - 🪟 **多窗口支持** - 拖拽连接到边缘创建新窗口，完整终端功能复用
@@ -69,8 +69,8 @@ iTerminal 是一款类似于 XTerminal 的 SSH 连接管理工具，旨在帮助
 
 #### 通用要求
 
-- Node.js >= 18.x
-- Rust >= 1.75
+- Node.js >= 18.x（仅构建需要；MCP 功能运行不需要）
+- Rust >= 1.85
 - npm 或 pnpm
 
 #### Windows
@@ -106,8 +106,11 @@ npm run tauri dev
 ### 生产环境打包
 
 ```bash
-# 构建并打包应用
+# 构建并打包应用（全平台，走 Tauri 自带流程）
 npm run tauri build
+
+# macOS 本地出安装包：DMG 由 scripts/make-dmg.sh 直接生成（无背景图与图标排版，比 Tauri 流程快约 15 秒）
+npm run dist
 ```
 
 ### 打包输出
@@ -297,9 +300,11 @@ npm run tauri build
 
 内置 MCP (Model Context Protocol) 服务器，支持 AI 助手集成：
 
-- MCP server 随 app 分发（不依赖 npm），在设置 → MCP 复制安装指令发给任意 AI 工具即可接入
-- 通过 HTTP API 控制 SSH 连接：命令执行、文件操作、传输、系统监控、批量执行、主机密钥管理、导入 ssh config、读取会话日志（工具清单见 [mcp/README.md](mcp/README.md)）
-- 注册的是稳定启动器（`~/.iterminal/bin/mcp-launcher.mjs`），app 升级后 Agent 下次拉起会话自动使用新版，无需重新注册
+- MCP server 内置于应用可执行文件：`iTerminal --mcp`（stdio），Rust 实现，用户的电脑不需要装 Node.js
+- 在设置 → MCP 复制安装指令发给任意 AI 工具即可接入；指令直接指向安装包里的可执行文件
+- 通过本机 HTTP API 控制 SSH 连接：命令执行、文件操作、传输、系统监控、批量执行、主机密钥管理、导入 ssh config、读取会话日志（共 37 个工具，定义在 `src-tauri/src/mcp/tools.json`，调用逻辑在 `src-tauri/src/mcp/server.rs`）
+- 另提供旧版 SSE 传输：`iTerminal --mcp-sse`，默认监听 127.0.0.1:3107
+- 工具按类别：连接（iter_status / iter_connect / iter_disconnect / iter_test_connection / iter_list_connections / iter_list_saved_connections / iter_quick_connect / iter_save_connection）、命令（iter_exec / iter_batch_exec）、监控（iter_monitor / iter_network_stats / iter_list_processes / iter_kill_process）、文件（iter_list_dir / iter_mkdir / iter_rm / iter_rename / iter_create_file / iter_delete_directory / iter_read_file / iter_write_file）、传输（iter_upload_file / iter_upload_folder / iter_download_file / iter_transfer_status）、压缩与搜索（iter_compress / iter_extract / iter_search_files）、配置与诊断（iter_preview_ssh_config / iter_import_ssh_config / iter_list_snippets / iter_list_session_logs / iter_read_session_log）、主机密钥（iter_list_known_hosts / iter_forget_known_host / iter_trust_host_key）
 
 ---
 
@@ -345,11 +350,13 @@ iTerminal/
 │   │       ├── db.rs           # 数据库操作
 │   │       ├── api.rs          # HTTP API 服务器
 │   │       └── window.rs       # 窗口管理
+│   ├── mcp/                    # 原生 MCP server（`iTerminal --mcp`）
+│   │   ├── tools.json          # 37 个工具的定义（名称、说明、入参 schema）
+│   │   └── prompts.json        # 运维提示词模板
 │   ├── Cargo.toml              # Rust 依赖
 │   ├── tauri.conf.json         # Tauri 配置
 │   └── capabilities/           # 权限配置
-├── mcp/                        # MCP 服务器
-│   └── src/index.ts            # MCP 工具定义
+├── scripts/mcp-contract.mjs    # MCP 契约测试
 ├── package.json                # npm 依赖
 ├── vite.config.ts              # Vite 配置
 └── tsconfig.json               # TypeScript 配置

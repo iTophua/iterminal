@@ -47,13 +47,6 @@ jobs:
       - name: 生产构建
         run: pnpm run build
 
-      - name: MCP server 类型检查、构建并跑请求契约测试
-        run: |
-          npm install --ignore-scripts --no-audit --no-fund
-          npm run build
-          npm test
-        working-directory: ./mcp
-
   rust:
     name: Rust 测试（${{ matrix.os }}）
     runs-on: ${{ matrix.os }}
@@ -86,13 +79,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 
-      # tauri 的构建脚本要求前端产物目录和打包资源都在：照 beforeBuildCommand 的步骤准备一遍
-      # （prepare-bundle 发现 MCP 没构建、缺依赖时会自己装并构建）
-      - name: 准备前端产物与 MCP 资源包
+      # tauri 的构建脚本要求前端产物目录在：照 beforeBuildCommand 的步骤准备一遍
+      - name: 准备前端产物
         run: |
           pnpm install
           pnpm run build
-          node mcp/scripts/prepare-bundle.mjs
 
       - name: 测试
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # 原生 MCP 的契约测试：起一个假的应用 API，把构建出的 iTerminal 当 MCP server 跑（stdio 与 SSE），
+      # 核对它实际发出的每个请求。cargo test 不产出普通二进制，所以要先 cargo build
+      - name: MCP 契约测试
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml
+          node scripts/mcp-contract.mjs

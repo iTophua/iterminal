@@ -50,9 +50,6 @@ jobs:
           # Update Cargo.toml (use perl for cross-platform compatibility)
           perl -pi -e 's/^version = ".*"/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
 
-          # Update MCP server version (随 app 打包分发，版本保持一致)
-          perl -pi -e 'if (/iterminal-mcp/) { s/version: "[^"]*"/version: "'"$VERSION"'"/ }' mcp/src/index.ts
-
           echo "Version updated to $VERSION"
 
       - name: Setup Node.js
@@ -79,16 +76,17 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install
 
-      # MCP server 随 app 打包（tauri resources），beforeBuildCommand 会构建并组装 mcp-bundle
-      - name: Install MCP dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
-        working-directory: ./mcp
-
       - name: Build Tauri app
-        run: pnpm exec tauri build --target ${{ matrix.target }}
+        run: pnpm exec tauri build --target ${{ matrix.target }} ${{ matrix.os == 'macos-latest' && '--bundles app' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: false
+
+      # DMG 不走 Tauri 的 bundle_dmg.sh（AppleScript 驱动 Finder 排图标，慢且依赖 GUI），
+      # 用 scripts/make-dmg.sh 直接 hdiutil 生成，无背景图与图标摆位
+      - name: Create DMG (macOS)
+        if: matrix.os == 'macos-latest'
+        run: bash scripts/make-dmg.sh "src-tauri/target/${{ matrix.target }}/release/bundle/macos/iTerminal.app"
 
       - name: Upload artifacts (macOS)
         if: matrix.os == 'macos-latest'

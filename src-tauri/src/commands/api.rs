@@ -2124,8 +2124,8 @@ mod tests {
         assert_eq!(req.path, "/home/user");
     }
 
-    // 以下几条盯的是 MCP（mcp/src/index.ts）与应用 API 之间的请求体契约：
-    // 字段用下划线风格，驼峰拼写也认。MCP 那边发什么由 mcp/test/contract.test.mjs 把关。
+    // 以下几条盯的是 MCP（src-tauri/src/mcp）与应用 API 之间的请求体契约：
+    // 字段用下划线风格，驼峰拼写也认。MCP 那边发什么由 scripts/mcp-contract.mjs 把关。
 
     #[test]
     fn quick_connect_body_is_optional() {

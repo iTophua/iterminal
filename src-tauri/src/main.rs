@@ -10,6 +10,21 @@ use tauri_plugin_opener::OpenerExt;
 static DEVTOOLS_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn main() {
+    // `iterminal --mcp` / `iterminal --mcp-sse`：作为 MCP server 运行，不启动 GUI。
+    // 必须早于 tauri::Builder——不能初始化窗口、菜单和数据库
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(mode) = iterminal::mcp::Mode::from_args(&args[1..]) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("创建 tokio 运行时失败");
+        if let Err(e) = runtime.block_on(iterminal::mcp::run(mode)) {
+            eprintln!("[iterminal-mcp] {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -75,7 +90,6 @@ fn main() {
             iterminal::commands::api::get_mcp_token,
             iterminal::commands::api::reset_mcp_token,
             iterminal::commands::mcp_register::get_mcp_install_instruction,
-            iterminal::commands::mcp_register::sync_mcp_launcher,
             iterminal::commands::license::verify_license,
             iterminal::commands::license::get_license,
             iterminal::commands::license::is_feature_available,
@@ -141,10 +155,10 @@ fn main() {
                 eprintln!("Failed to initialize database: {}", e);
             }
 
-            // 同步 MCP launcher（~/.iterminal/bin/mcp-launcher.mjs）：客户端注册的稳定入口，
-            // 每次启动刷新指向 app 内置 server —— 升级/换安装位置后自动用新版，无需重新注册
-            if let Err(e) = iterminal::commands::mcp_register::sync_launcher(app.handle()) {
-                eprintln!("[mcp] Failed to sync MCP launcher: {}", e);
+            // 旧版 MCP 注册（node + ~/.iterminal/bin/mcp-launcher.mjs）改写成转调原生 `iterminal --mcp`：
+            // 升级后老配置不必重新注册。启动器不存在时什么都不做
+            if let Err(e) = iterminal::commands::mcp_register::sync_legacy_launcher() {
+                eprintln!("[mcp] Failed to update legacy MCP launcher: {}", e);
             }
 
             // 从持久化文件加载已激活的 License（Pro 构建生效；Free stub 为空操作）

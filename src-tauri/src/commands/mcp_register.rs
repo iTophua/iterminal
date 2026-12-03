@@ -1,143 +1,134 @@
 //! MCP server 安装指令生成。
 //!
-//! MCP server 随 app bundle 分发（tauri resources: mcp-bundle/），不在 npm 发布。
+//! MCP server 内置于应用可执行文件：`iTerminal --mcp`（stdio）。不依赖 Node.js，不随包分发脚本。
 //! 接入方式为"引导 agent 自安装"：把生成的指令文本发给任意 AI 客户端，
 //! 由它自己写入 MCP 配置——不为各家配置格式做适配，天然覆盖所有客户端。
 
-use tauri::{AppHandle, Manager};
+/// 当前运行的可执行文件：MCP server 就是它本身
+fn mcp_executable() -> Result<String, String> {
+    let path =
+        std::env::current_exe().map_err(|e| format!("无法定位 iTerminal 可执行文件: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
 
-/// 探测 node 可执行文件：先 which（终端启动时 PATH 完整），
-/// 再扫常见安装位（Finder/Dock 启动的 GUI app PATH 不含 homebrew/nvm）。
-fn find_node() -> Option<String> {
-    let which = if cfg!(windows) { "where" } else { "which" };
-    if let Ok(out) = std::process::Command::new(which).arg("node").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if let Some(first) = s.lines().next() {
-                let first = first.trim();
-                if !first.is_empty() {
-                    return Some(first.to_string());
-                }
-            }
-        }
-    }
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            r"C:\Program Files\nodejs\node.exe",
-            r"C:\Program Files (x86)\nodejs\node.exe",
-        ]
-    } else {
-        &[
-            "/opt/homebrew/bin/node",
-            "/usr/local/bin/node",
-            "/usr/bin/node",
-        ]
+/// 兼容旧版注册方式（`command: node`、args 指向 `~/.iterminal/bin/mcp-launcher.mjs`）：
+/// 把已经存在的启动器改写成转调 `iterminal --mcp`，老配置不必重新注册就能继续用。
+/// 只在启动器已存在时改写——新的安装指令直接指向可执行文件，不生成这个文件。
+pub fn sync_legacy_launcher() -> Result<(), String> {
+    let launcher = match dirs::home_dir() {
+        Some(home) => home.join(".iterminal").join("bin").join("mcp-launcher.mjs"),
+        None => return Ok(()),
     };
-    candidates
-        .iter()
-        .find(|p| std::path::Path::new(p).exists())
-        .map(|p| p.to_string())
-}
-
-/// app 内 MCP server 入口脚本路径（tauri resources）
-fn mcp_script_path(app: &AppHandle) -> Result<String, String> {
-    // dev 模式 resources 未打包，直接用源码树产物（cwd = src-tauri）
-    #[cfg(debug_assertions)]
-    {
-        let dev = std::env::current_dir()
-            .map_err(|e| e.to_string())?
-            .join("../mcp/dist/index.js");
-        if let Ok(p) = dev.canonicalize() {
-            return Ok(p.to_string_lossy().to_string());
-        }
+    if !launcher.exists() {
+        return Ok(());
     }
-    let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let p = dir.join("mcp-bundle").join("dist").join("index.js");
-    if !p.exists() {
-        return Err(format!("应用内未找到 MCP server（{}），请重新安装 iTerminal", p.display()));
-    }
-    Ok(p.to_string_lossy().to_string())
-}
-
-/// 稳定 launcher：客户端注册的是 `~/.iterminal/bin/mcp-launcher.mjs`（home 下永久不变），
-/// launcher 内部指向 app 内置 server。app 每次启动刷新指向，升级/换安装位置后
-/// 客户端无需重新注册（"新装 app 打开后 MCP 自动更新"）。
-pub fn sync_launcher(app: &AppHandle) -> Result<String, String> {
-    let script = mcp_script_path(app)?;
-    let home = dirs::home_dir().ok_or("无法定位用户主目录")?;
-    let bin = home.join(".iterminal").join("bin");
-    std::fs::create_dir_all(&bin).map_err(|e| format!("创建目录失败: {e}"))?;
-    let launcher = bin.join("mcp-launcher.mjs");
-
-    // 候选链：生成时嵌入的当前路径在前；app 缺席时按各平台常见安装位置兜底
-    let mut candidates = vec![script.clone()];
-    if cfg!(target_os = "macos") {
-        candidates.push(format!(
-            "{}/Applications/iTerminal.app/Contents/Resources/mcp-bundle/dist/index.js",
-            home.display()
-        ));
-        candidates.push("/Applications/iTerminal.app/Contents/Resources/mcp-bundle/dist/index.js".into());
-    } else if cfg!(windows) {
-        candidates.push(format!(
-            "{}\\AppData\\Local\\Programs\\iTerminal\\resources\\mcp-bundle\\dist\\index.js",
-            home.display()
-        ));
-    } else {
-        candidates.push("/usr/lib/iterminal/resources/mcp-bundle/dist/index.js".into());
-        candidates.push("/usr/share/iterminal/resources/mcp-bundle/dist/index.js".into());
-    }
-    let candidates_js = serde_json::to_string(&candidates).map_err(|e| e.to_string())?;
-
-    let content = format!(
-        r#"#!/usr/bin/env node
-// 由 iTerminal 自动生成，请勿手动修改。
-// 客户端 MCP 配置指向本文件（永久稳定）；app 启动时会更新内部指向，
-// 升级或更换安装位置后自动使用新版 MCP server，客户端无需重新注册。
-import {{ existsSync }} from "node:fs";
-
-const candidates = {candidates_js};
-const target = candidates.find((p) => existsSync(p));
-if (!target) {{
-  console.error("[iterminal-mcp] 未找到 iTerminal 内置 MCP server，请先安装并启动 iTerminal 应用");
-  process.exit(1);
-}}
-await import(target);
-"#
-    );
+    let content = legacy_launcher_content(&mcp_executable()?)?;
 
     // 幂等：内容没变不重写（避免每次启动都动 mtime）
-    if std::fs::read_to_string(&launcher).map(|c| c == content).unwrap_or(false) {
-        return Ok(launcher.to_string_lossy().to_string());
+    if std::fs::read_to_string(&launcher).is_ok_and(|old| old == content) {
+        return Ok(());
     }
-    std::fs::write(&launcher, &content).map_err(|e| format!("写入 launcher 失败: {e}"))?;
-    // 可执行权限（配合 shebang，客户端可直接把本文件作为 command）
+    std::fs::write(&launcher, content).map_err(|e| format!("更新 MCP 启动器失败: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755));
     }
-    Ok(launcher.to_string_lossy().to_string())
+    Ok(())
 }
 
-/// 手动触发 launcher 同步（正常由 app 启动自动执行）
-#[tauri::command]
-pub async fn sync_mcp_launcher(app: AppHandle) -> Result<String, String> {
-    sync_launcher(&app)
+/// 旧版启动器的内容：用 Node 起一个子进程转调 `iterminal --mcp`，标准输入输出直接继承给子进程
+/// （JSON-RPC 不经过这层转发；MCP 会话结束时 stdin 关闭，子进程随之退出）。
+fn legacy_launcher_content(exe: &str) -> Result<String, String> {
+    // 路径放进 JS 字符串字面量：反斜杠、引号等交给 JSON 的转义规则
+    let exe_literal = serde_json::to_string(exe).map_err(|e| e.to_string())?;
+    Ok(format!(
+        r#"#!/usr/bin/env node
+// 由 iTerminal 自动生成：兼容旧版 MCP 配置（node + 本文件）。
+// 新配置不需要 Node：command 直接用 iTerminal 可执行文件，args 为 ["--mcp"]。
+import {{ spawn }} from "node:child_process";
+
+const child = spawn({exe_literal}, ["--mcp"], {{ stdio: "inherit", windowsHide: true }});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {{
+  process.on(signal, () => child.kill(signal));
+}}
+child.on("error", (error) => {{
+  console.error("[iterminal-mcp] 无法启动 iTerminal 内置 MCP server: " + error.message);
+  process.exit(1);
+}});
+child.on("exit", (code) => {{
+  process.exit(code ?? 1);
+}});
+"#
+    ))
 }
 
 /// 组装"发给任意 AI agent 的安装指令"：由 agent 自己改自己的 MCP 配置。
 #[tauri::command]
-pub async fn get_mcp_install_instruction(app: AppHandle) -> Result<String, String> {
-    let launcher = sync_launcher(&app)?;
-    let node = find_node();
-    let node_desc = match &node {
-        Some(path) => format!("command 用 `{path}`（node 绝对路径）"),
-        None => "command 用 `node`（需在 PATH 中；找不到时请先安装 Node.js）".to_string(),
-    };
-    Ok(format!(
-        "请帮我注册 iTerminal 的 MCP server：名称 `iterminal`，stdio 传输，{node_desc}，args 为 `[\"{launcher}\"]`。\
-该路径是 iTerminal 的稳定启动器，app 升级后自动使用新版，无需重新注册。\
-前提：保持 iTerminal 应用运行（其 API 监听 127.0.0.1:27149；MCP server 会自动读取 ~/.iterminal/mcp_token 完成鉴权，无需配置环境变量）。\
-请把它写入你的 MCP 配置并启用，之后重启 MCP 会话即可使用 iter_* 系列工具。"
+pub async fn get_mcp_install_instruction() -> Result<String, String> {
+    Ok(install_instruction(
+        &mcp_executable()?,
+        super::api::api_server_port(),
     ))
+}
+
+fn install_instruction(exe: &str, port: u16) -> String {
+    format!(
+        "请帮我注册 iTerminal 的 MCP server：名称 `iterminal`，stdio 传输，command 用 `{exe}`，args 为 `[\"--mcp\"]`。\
+MCP server 内置于 iTerminal 应用本身，不需要 Node.js。\
+前提：保持 iTerminal 应用运行并开启 MCP 服务（其 API 监听 127.0.0.1:{port}；MCP server 会自动读取 ~/.iterminal/mcp_token 完成鉴权，无需配置环境变量）。\
+请把它写入你的 MCP 配置并启用，之后重启 MCP 会话即可使用 iter_* 系列工具。"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 从启动器脚本里取出 spawn 的第一个参数（JS 字符串字面量），按 JSON 规则还原
+    fn spawned_executable(script: &str) -> String {
+        let start = script
+            .find("const child = spawn(")
+            .expect("没有 spawn 调用")
+            + "const child = spawn(".len();
+        let end = start
+            + script[start..]
+                .find(", [\"--mcp\"]")
+                .expect("spawn 的参数不是 --mcp");
+        serde_json::from_str(&script[start..end]).expect("可执行文件路径不是合法的 JS 字符串字面量")
+    }
+
+    #[test]
+    fn legacy_launcher_spawns_the_native_server() {
+        let script =
+            legacy_launcher_content("/Applications/iTerminal.app/Contents/MacOS/iterminal")
+                .unwrap();
+        assert!(script.starts_with("#!/usr/bin/env node\n"));
+        assert_eq!(
+            spawned_executable(&script),
+            "/Applications/iTerminal.app/Contents/MacOS/iterminal"
+        );
+        assert!(script.contains("stdio: \"inherit\""));
+        assert!(
+            !script.contains("mcp-bundle"),
+            "旧启动器不能再指向已移除的 Node 运行包"
+        );
+    }
+
+    #[test]
+    fn legacy_launcher_escapes_paths_for_the_js_literal() {
+        // Windows 路径的反斜杠、带引号的目录名：转义错了拼出来的 JS 字面量就会被吃掉分隔符
+        let exe = r#"C:\Program Files\iTerminal "beta"\iterminal.exe"#;
+        let script = legacy_launcher_content(exe).unwrap();
+        assert_eq!(spawned_executable(&script), exe);
+    }
+
+    #[test]
+    fn install_instruction_points_directly_at_the_executable() {
+        let text = install_instruction("/opt/iTerminal.app/Contents/MacOS/iterminal", 27149);
+        assert!(text.contains("command 用 `/opt/iTerminal.app/Contents/MacOS/iterminal`"));
+        assert!(text.contains("args 为 `[\"--mcp\"]`"));
+        assert!(text.contains("127.0.0.1:27149"));
+        assert!(!text.contains("mcp-launcher"), "新注册不该再经过启动器");
+    }
 }

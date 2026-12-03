@@ -4,11 +4,14 @@
 /.idea/
 /.claude/
 /.qwen/
-/mcp/dist/
-/mcp/node_modules/
 /.opencode/
 /.sisyphus/
 /docs/
+
+# Playwright 生成的报告与运行产物
+/playwright-report/
+/test-results/
+/blob-report/
 
 # macOS
 .DS_Store
@@ -17,5 +20,3 @@
 # MCP Registry tokens
 .mcpregistry_*
 *.free.bak
-src-tauri/mcp-bundle/
-src-tauri/mcp-bundle.nm-cache/
