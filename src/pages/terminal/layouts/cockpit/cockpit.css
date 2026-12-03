@@ -59,6 +59,7 @@
 .ck-dot.warn { background: #F5B950; }
 .ck-top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .ck-icon-btn {
+  position: relative;
   width: 28px; height: 28px; border-radius: 8px;
   display: flex; align-items: center; justify-content: center;
   color: var(--ck-t3); font-size: 14px;
@@ -159,6 +160,15 @@
   position: absolute; right: 12px; top: 12px; bottom: 90px; width: 46px;
   background: var(--ck-panel); border: 1px solid var(--ck-line-soft); border-radius: 14px;
   display: flex; flex-direction: column; align-items: center; padding-top: 12px; gap: 4px; z-index: 41;
+}
+/* rail 内分隔线：抽屉入口与页面浮层入口（传输管理 / MCP 日志）之间 */
+.ck-rail-sep { width: 26px; height: 1px; background: var(--ck-line-soft); margin: 5px 0; flex: none; }
+/* rail 传输管理按钮角标：传输中任务数 */
+.ck-rail-badge {
+  position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 8px; background: var(--ck-accent); color: var(--ck-accent-dim);
+  font-size: 9px; font-weight: 700; font-family: ui-monospace, Menlo, monospace;
+  display: flex; align-items: center; justify-content: center; line-height: 1;
 }
 
 /* 状态 pill */

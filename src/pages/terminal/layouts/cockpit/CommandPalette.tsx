@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiOutlined,
   ArrowRightOutlined,
+  FileTextOutlined,
   RobotOutlined,
   DashboardOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SwapOutlined,
 } from '@ant-design/icons'
 import { useTerminalStore, type ConnectedConnection, type Connection } from '../../../../stores/terminalStore'
 
@@ -36,6 +38,8 @@ interface CommandPaletteProps {
   onToggleDrawer: (tab: 'files' | 'monitor' | 'docker' | 'ports' | 'ai') => void
   /** 打开驾驶舱内的连接管理浮层 */
   onOpenConnections: () => void
+  /** 打开驾驶舱内的页面浮层（传输管理 / MCP 日志） */
+  onOpenPage: (page: 'transfers' | 'logs') => void
   broadcastEnabled: boolean
   onToggleBroadcast: () => void
   /** 把连接移到独立窗口 */
@@ -72,6 +76,7 @@ export function CommandPalette({
   historyCommands,
   onToggleDrawer,
   onOpenConnections,
+  onOpenPage,
   broadcastEnabled,
   onToggleBroadcast,
   onDetachToNewWindow,
@@ -185,9 +190,11 @@ export function CommandPalette({
       { key: 'panel-docker', section: '视图', label: '打开 Docker 面板', icon: <ApiOutlined />, run: () => onToggleDrawer('docker') },
       { key: 'panel-ai', section: '视图', label: '打开 AI 助手', icon: <RobotOutlined />, run: () => onToggleDrawer('ai') },
       { key: 'goto-connections', section: '视图', label: '打开连接管理', icon: <PlusOutlined />, run: onOpenConnections },
+      { key: 'goto-transfers', section: '视图', label: '打开传输管理', icon: <SwapOutlined />, run: () => onOpenPage('transfers') },
+      { key: 'goto-logs', section: '视图', label: '打开 MCP 日志', icon: <FileTextOutlined />, run: () => onOpenPage('logs') },
     )
     return list
-  }, [allConnections, connectedConnections, recentConnections, historyCommands, onJumpSession, onConnectHost, onRunCommand, onToggleDrawer, onOpenConnections, broadcastEnabled, onToggleBroadcast, onDetachToNewWindow, snippets])
+  }, [allConnections, connectedConnections, recentConnections, historyCommands, onJumpSession, onConnectHost, onRunCommand, onToggleDrawer, onOpenConnections, onOpenPage, broadcastEnabled, onToggleBroadcast, onDetachToNewWindow, snippets])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

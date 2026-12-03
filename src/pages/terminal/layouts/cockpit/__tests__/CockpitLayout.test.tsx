@@ -15,6 +15,12 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 
 import { CockpitLayout } from '../CockpitLayout'
 import { useTerminalStore, type Connection, type SplitPane } from '../../../../../stores/terminalStore'
+import { useTransferStore } from '../../../../../stores/transferStore'
+
+// 传输管理 / MCP 日志是整页组件（Tauri invoke、antd App 上下文），
+// 测试只验证布局接线（按钮 → 浮层打开/关闭），页面本体用桩替代
+vi.mock('../../../../Transfers', () => ({ default: () => null }))
+vi.mock('../../../../McpLogs', () => ({ default: () => null }))
 
 function makeConn(id: string, name: string, sessionCount = 1): { connectionId: string; connection: Connection; rootPane: SplitPane } {
   const sessionId = `${id}-s1`
@@ -88,6 +94,7 @@ describe('CockpitLayout', () => {
 
   beforeEach(() => {
     useTerminalStore.setState({ cockpitFocusKey: null, cockpitWindowGeometry: {}, cockpitTheme: 'force' })
+    useTransferStore.setState({ transferringCount: 0 })
     window.localStorage.clear()
   })
 
@@ -155,5 +162,28 @@ describe('CockpitLayout', () => {
     const root = document.querySelector('.ck-root') as HTMLElement
     expect(root.style.getPropertyValue('--ck-accent')).toBe('#FFA94D')
     expect(useTerminalStore.getState().cockpitTheme).toBe('ember')
+  })
+
+  it('右侧工具栏可打开传输管理浮层，Esc 关闭；传输中显示角标', () => {
+    const conn = makeConn('web', 'Web 服务器')
+    // 渲染前设置（渲染后 set 会产生未 flush 的更新，角标断言不到）
+    useTransferStore.setState({ transferringCount: 2 })
+    setup([conn] as any)
+    expect(document.querySelector('.ck-rail-badge')?.textContent).toBe('2')
+
+    fireEvent.click(screen.getByTitle('传输管理'))
+    expect(screen.getByText('传输管理', { selector: '.ck-manage-h b' })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(document.querySelector('.ck-manage')).toBeNull()
+  })
+
+  it('命令面板可打开 MCP 日志浮层', () => {
+    setup([])
+    fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
+    // 面板条目靠 mouseenter 选中、click 执行选中项——需先悬停再点击
+    const item = screen.getByText('打开 MCP 日志').closest('.ck-palette-item') as HTMLElement
+    fireEvent.mouseEnter(item)
+    fireEvent.click(item)
+    expect(screen.getByText('MCP 日志', { selector: '.ck-manage-h b' })).toBeInTheDocument()
   })
 })

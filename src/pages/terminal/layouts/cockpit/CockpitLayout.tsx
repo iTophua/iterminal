@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiOutlined,
   AppstoreOutlined,
@@ -8,14 +8,16 @@ import {
   DashboardOutlined,
   DownOutlined,
   ExpandOutlined,
+  FileTextOutlined,
   FolderOutlined,
   RobotOutlined,
   SearchOutlined,
   SettingOutlined,
   ShrinkOutlined,
+  SwapOutlined,
   UpOutlined,
 } from '@ant-design/icons'
-import { Input } from 'antd'
+import { Input, Spin } from 'antd'
 import type { SearchAddon } from '@xterm/addon-search'
 import {
   useTerminalStore,
@@ -26,6 +28,7 @@ import {
 } from '../../../../stores/terminalStore'
 import { useHistoryStore } from '../../../../stores/historyStore'
 import { useLicenseStore } from '../../../../stores/licenseStore'
+import { useTransferStore } from '../../../../stores/transferStore'
 import { listSnippets } from '../../../../services/snippets'
 import { getAllSessions } from '../../../../utils/paneUtils'
 import { COCKPIT_THEMES, COCKPIT_THEME_LIST } from '../../../../styles/themes/cockpit-themes'
@@ -35,6 +38,7 @@ import { SessionDock, readTerminalPreview, type DockItem } from './SessionDock'
 import { ToolDrawer, type CockpitDrawerTab } from './ToolDrawer'
 import { CommandPalette } from './CommandPalette'
 import { ConnectionsOverlay } from './ConnectionsOverlay'
+import { PageOverlay } from './PageOverlay'
 import './cockpit.css'
 
 export interface CockpitLayoutProps {
@@ -68,6 +72,22 @@ export interface CockpitLayoutProps {
   searchMode: 'normal' | 'regex' | 'wholeWord'
   setSearchMode: (mode: 'normal' | 'regex' | 'wholeWord') => void
   drawerPanels: Partial<Record<CockpitDrawerTab, React.ReactNode>>
+}
+
+// 传输管理 / MCP 日志是经典布局的整页组件，驾驶舱用浮层承载：
+// 按需加载（首次打开浮层才拉取对应 chunk），与 App 路由的懒加载共用同一 chunk
+const TransfersPage = lazy(() => import('../../../Transfers'))
+const McpLogsPage = lazy(() => import('../../../McpLogs'))
+
+/** 页面浮层种类 */
+type PageOverlayKey = 'transfers' | 'logs'
+
+function OverlaySpin() {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 160 }}>
+      <Spin size="small" />
+    </div>
+  )
 }
 
 // 主机入口统一走 ⌘K 命令面板与连接管理浮层（主机墙已移除）
@@ -120,6 +140,10 @@ export function CockpitLayout({
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
+  // 页面浮层（传输管理 / MCP 日志）：驾驶舱没有全局侧边栏，这两个页面从这里进入
+  const [pageOverlay, setPageOverlay] = useState<PageOverlayKey | null>(null)
+  const transferringCount = useTransferStore(s => s.transferringCount)
+  const openPage = useCallback((page: PageOverlayKey) => setPageOverlay(page), [])
   // 停靠栏缩略预览刷新节拍（读取 xterm 末行，低成本轮询）
   const [previewTick, setPreviewTick] = useState(0)
   const [snippets, setSnippets] = useState<{ title: string; command: string }[]>([])
@@ -476,6 +500,24 @@ export function CockpitLayout({
                 {icon}
               </button>
             ))}
+            <div className="ck-rail-sep" />
+            <button
+              className={`ck-icon-btn${pageOverlay === 'transfers' ? ' on' : ''}`}
+              title="传输管理"
+              onClick={() => setPageOverlay(v => (v === 'transfers' ? null : 'transfers'))}
+            >
+              <SwapOutlined style={{ fontSize: 14 }} />
+              {transferringCount > 0 && (
+                <span className="ck-rail-badge">{transferringCount > 99 ? '99+' : transferringCount}</span>
+              )}
+            </button>
+            <button
+              className={`ck-icon-btn${pageOverlay === 'logs' ? ' on' : ''}`}
+              title="MCP 日志"
+              onClick={() => setPageOverlay(v => (v === 'logs' ? null : 'logs'))}
+            >
+              <FileTextOutlined style={{ fontSize: 14 }} />
+            </button>
           </nav>
         )}
 
@@ -534,6 +576,22 @@ export function CockpitLayout({
         />
       )}
 
+      {/* 传输管理 / MCP 日志浮层：经典侧栏页面在驾驶舱内的入口（专注模式下仍可用，⌘K 可打开） */}
+      {pageOverlay === 'transfers' && (
+        <PageOverlay title="传输管理" onClose={() => setPageOverlay(null)}>
+          <Suspense fallback={<OverlaySpin />}>
+            <TransfersPage />
+          </Suspense>
+        </PageOverlay>
+      )}
+      {pageOverlay === 'logs' && (
+        <PageOverlay title="MCP 日志" onClose={() => setPageOverlay(null)}>
+          <Suspense fallback={<OverlaySpin />}>
+            <McpLogsPage />
+          </Suspense>
+        </PageOverlay>
+      )}
+
       {/* ⌘K 命令面板 */}
       <CommandPalette
         visible={paletteOpen}
@@ -546,6 +604,7 @@ export function CockpitLayout({
         historyCommands={historyCommands}
         onToggleDrawer={t => openDrawerTab(t)}
         onOpenConnections={openManage}
+        onOpenPage={openPage}
         broadcastEnabled={broadcastEnabled}
         onToggleBroadcast={toggleBroadcast}
         snippets={snippets}
