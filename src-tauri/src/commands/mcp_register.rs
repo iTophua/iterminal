@@ -66,17 +66,14 @@ child.on("exit", (code) => {{
 /// 组装"发给任意 AI agent 的安装指令"：由 agent 自己改自己的 MCP 配置。
 #[tauri::command]
 pub async fn get_mcp_install_instruction() -> Result<String, String> {
-    Ok(install_instruction(
-        &mcp_executable()?,
-        super::api::api_server_port(),
-    ))
+    Ok(install_instruction(&mcp_executable()?))
 }
 
-fn install_instruction(exe: &str, port: u16) -> String {
+fn install_instruction(exe: &str) -> String {
     format!(
         "请帮我注册 iTerminal 的 MCP server：名称 `iterminal`，stdio 传输，command 用 `{exe}`，args 为 `[\"--mcp\"]`。\
-MCP server 内置于 iTerminal 应用本身，不需要 Node.js。\
-前提：保持 iTerminal 应用运行并开启 MCP 服务（其 API 监听 127.0.0.1:{port}；MCP server 会自动读取 ~/.iterminal/mcp_token 完成鉴权，无需配置环境变量）。\
+MCP server 内置于 iTerminal 应用本身（Rust 原生，不需要 Node.js），与本机应用的通信和鉴权全自动完成，无需配置环境变量。\
+前提：使用期间保持 iTerminal 应用运行并开启 MCP 服务。\
 请把它写入你的 MCP 配置并启用，之后重启 MCP 会话即可使用 iter_* 系列工具。"
     )
 }
@@ -125,10 +122,11 @@ mod tests {
 
     #[test]
     fn install_instruction_points_directly_at_the_executable() {
-        let text = install_instruction("/opt/iTerminal.app/Contents/MacOS/iterminal", 27149);
+        let text = install_instruction("/opt/iTerminal.app/Contents/MacOS/iterminal");
         assert!(text.contains("command 用 `/opt/iTerminal.app/Contents/MacOS/iterminal`"));
         assert!(text.contains("args 为 `[\"--mcp\"]`"));
-        assert!(text.contains("127.0.0.1:27149"));
+        assert!(text.contains("无需配置环境变量"));
         assert!(!text.contains("mcp-launcher"), "新注册不该再经过启动器");
+        assert!(!text.contains("127.0.0.1"), "内部 API 细节不必写进给 AI 工具的指令");
     }
 }

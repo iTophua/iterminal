@@ -6,7 +6,7 @@ import { useHistoryStore } from '../stores/historyStore'
 
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, ApiOutlined, CheckCircleOutlined, CloseCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, ApiOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import KnownHostsSettings from './KnownHostsSettings'
 import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
@@ -14,7 +14,7 @@ import { COCKPIT_THEME_LIST } from '../styles/themes/cockpit-themes'
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
 import { open } from '@tauri-apps/plugin-shell'
-import { STORAGE_KEYS, API_CONFIG } from '../config/constants'
+import { STORAGE_KEYS } from '../config/constants'
 import { getAiConfig, saveAiConfig, listAiModels, testAiConnection, AI_BASE_URL_PRESETS, type AiConfig } from '../services/ai'
 import { resolveSessionLogDir } from '../services/sessionLog'
 
@@ -94,7 +94,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
     return saved ? saved === 'true' : false
   })
   const [mcpLoading, setMcpLoading] = useState(false)
-  const [apiServerRunning, setApiServerRunning] = useState(false)
   const [mcpToken, setMcpToken] = useState<string | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [appVersion, setAppVersion] = useState<string>('')
@@ -277,14 +276,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
       fetchLicense()
     }
   }, [visible, fetchLicense])
-
-  useEffect(() => {
-    if (visible && activeCategory === 'mcp') {
-      invoke<boolean>('is_api_server_running')
-        .then(setApiServerRunning)
-        .catch(() => setApiServerRunning(false))
-    }
-  }, [visible, activeCategory])
 
   // 进入 AI 助手分类时加载已存配置（apiKey 脱敏：只回 hasApiKey）
   useEffect(() => {
@@ -1009,50 +1000,12 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
         <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
 
+        {/* API Token 鉴权：MCP 自动读取，仅怀疑泄露时重置 */}
         <div style={{ marginBottom: 16 }}>
-          <Text style={{ color: 'var(--color-text)', fontWeight: 500, display: 'block', marginBottom: 8 }}>
-            API 端点
-          </Text>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{
-              background: 'var(--color-bg-spotlight)',
-              padding: '8px 12px',
-              borderRadius: 6,
-              fontFamily: 'monospace',
-              fontSize: 13,
-              color: 'var(--color-text-secondary)',
-              flex: 1,
-            }}>
-              {API_CONFIG.BASE_URL}
-            </div>
-            {apiServerRunning ? (
-              <span style={{ color: 'var(--color-success)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}>
-                <CheckCircleOutlined /> 正常
-              </span>
-            ) : (
-              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}>
-                <CloseCircleOutlined /> 未启动
-              </span>
-            )}
-          </div>
-          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-            仅监听本地回环地址，外部网络无法访问
-          </Text>
-        </div>
-
-        <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-        {/* API Token 鉴权 */}
-        <div style={{ marginBottom: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
             <KeyOutlined style={{ color: 'var(--color-primary)' }} />
-            <Text style={{ color: 'var(--color-text)', fontWeight: 500 }}>API 鉴权 Token</Text>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{
-              background: 'var(--color-bg-spotlight)',
-              padding: '8px 12px',
-              borderRadius: 6,
+            <Text style={{ color: 'var(--color-text)', fontWeight: 500, whiteSpace: 'nowrap' }}>鉴权 Token</Text>
+            <Text style={{
               fontFamily: 'monospace',
               fontSize: 12,
               color: 'var(--color-text-secondary)',
@@ -1062,27 +1015,9 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
               whiteSpace: 'nowrap',
             }}>
               {mcpToken
-                ? `${mcpToken.slice(0, 8)}${'•'.repeat(24)}${mcpToken.slice(-4)}`
+                ? `${mcpToken.slice(0, 8)}${'•'.repeat(12)}${mcpToken.slice(-4)}`
                 : '未生成'}
-            </div>
-            <Tooltip title="复制完整 Token">
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                disabled={!mcpToken}
-                onClick={async () => {
-                  if (mcpToken) {
-                    try {
-                      await navigator.clipboard.writeText(mcpToken)
-                      message.success('已复制')
-                    } catch {
-                      message.error('复制失败')
-                    }
-                  }
-                }}
-              />
-            </Tooltip>
+            </Text>
             <Tooltip title="重置 Token（重启 API 后生效）">
               <Button
                 size="small"
@@ -1133,39 +1068,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
             配置后重启 AI 工具生效，使用期间保持 iTerminal 已启动且 MCP 服务开启
           </Text>
-
-          {/* SSE 模式说明 */}
-          <details style={{ marginTop: 12 }}>
-            <summary style={{ cursor: 'pointer', color: 'var(--color-text-tertiary)', fontSize: 12, userSelect: 'none' }}>
-              高级：SSE 传输模式（可选）
-            </summary>
-            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
-              <p style={{ marginBottom: 8 }}>默认使用 stdio 传输（安装指令方式）。如需 SSE 模式（常驻 HTTP 进程，供本机其他客户端连接）：</p>
-              <div style={{
-                background: 'var(--color-bg-spotlight)',
-                padding: '8px 12px',
-                borderRadius: 6,
-                fontFamily: 'monospace',
-                fontSize: 11,
-                color: 'var(--color-text-secondary)',
-                marginBottom: 8,
-                whiteSpace: 'pre',
-                overflow: 'auto',
-              }}>
-{`# 1. 手动启动 MCP 服务器（SSE 模式；路径为 iTerminal 可执行文件，可从安装指令中获取）
-/Applications/iTerminal.app/Contents/MacOS/iterminal --mcp-sse
-
-# 2. AI 工具配置改用 url 连接
-{
-  "mcpServers": {
-    "iterminal": {
-      "url": "http://127.0.0.1:3107/sse"
-    }
-  }
-}`}
-              </div>
-            </div>
-          </details>
         </div>
 
         <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
