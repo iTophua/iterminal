@@ -6,7 +6,7 @@ import { useHistoryStore } from '../stores/historyStore'
 
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, ApiOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, CloudServerOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import KnownHostsSettings from './KnownHostsSettings'
 import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
@@ -39,7 +39,7 @@ const SETTING_CATEGORIES = [
   { key: 'appearance', label: '外观', icon: <BgColorsOutlined /> },
   { key: 'terminal', label: '终端', icon: <CodeOutlined /> },
   { key: 'security', label: '安全', icon: <SafetyCertificateOutlined /> },
-  { key: 'mcp', label: 'MCP', icon: <ApiOutlined /> },
+  { key: 'mcp', label: 'MCP', icon: <CloudServerOutlined /> },
   { key: 'ai', label: 'AI 助手', icon: <RobotOutlined /> },
   { key: 'license', label: 'License', icon: <CrownOutlined /> },
   { key: 'shortcuts', label: '快捷键', icon: <KeyOutlined /> },
@@ -265,7 +265,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         await invoke('stop_api_server')
         await invoke('start_api_server_command')
       }
-      message.success('Token 已重置，重启 API 服务后生效')
+      message.success('Token 已重置')
     } catch (e) {
       message.error(`重置 Token 失败: ${e}`)
     }
@@ -985,7 +985,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         <div style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
             <Text style={{ color: 'var(--color-text)', fontWeight: 500 }}>
-              <ApiOutlined style={{ marginRight: 8 }} />MCP API 服务
+              <CloudServerOutlined style={{ marginRight: 8 }} />MCP 服务
             </Text>
             <Switch
               checked={mcpEnabled}
@@ -1018,7 +1018,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
                 ? `${mcpToken.slice(0, 8)}${'•'.repeat(12)}${mcpToken.slice(-4)}`
                 : '未生成'}
             </Text>
-            <Tooltip title="重置 Token（重启 API 后生效）">
+            <Tooltip title="重置鉴权 Token（怀疑泄露时使用）">
               <Button
                 size="small"
                 type="text"
