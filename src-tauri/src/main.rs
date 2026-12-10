@@ -93,6 +93,7 @@ fn main() {
             iterminal::commands::api::stop_api_server,
             iterminal::commands::api::start_api_server_command,
             iterminal::commands::api::get_mcp_token,
+            iterminal::commands::api::get_mcp_token_file,
             iterminal::commands::api::reset_mcp_token,
             iterminal::commands::mcp_register::get_mcp_install_instruction,
             iterminal::commands::license::verify_license,
@@ -161,7 +162,7 @@ fn main() {
             }
 
             // 旧版 MCP 注册（node + ~/.iterminal/bin/mcp-launcher.mjs）改写成转调原生 `iterminal --mcp`：
-            // 升级后老配置不必重新注册。启动器不存在时什么都不做
+            // 升级后老配置不必重新注册。启动器不存在时什么都不做；开发构建不维护它（dev 实例不该把它指向自己）
             if let Err(e) = iterminal::commands::mcp_register::sync_legacy_launcher() {
                 eprintln!("[mcp] Failed to update legacy MCP launcher: {}", e);
             }

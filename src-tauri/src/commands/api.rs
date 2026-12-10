@@ -1859,9 +1859,31 @@ async fn delete_directory_handler(
 
 const MCP_TOKEN_SETTING_KEY: &str = "mcp_api_token";
 
-/// token 文件路径：~/.iterminal/mcp_token
-fn mcp_token_file_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|h| h.join(".iterminal").join("mcp_token"))
+/// token 文件名按构建区分：正式构建 `mcp_token`，开发构建 `mcp_token-dev`。
+/// 与 `iterminal-dev.db`、27150 端口是同一套区分——共用一个文件的话，
+/// 开发实例一开 MCP 服务就会用 dev 库里的 token 覆盖它，正式版的 MCP 客户端随即 401
+fn mcp_token_file_name(dev_build: bool) -> &'static str {
+    if dev_build {
+        "mcp_token-dev"
+    } else {
+        "mcp_token"
+    }
+}
+
+/// token 文件路径：`~/.iterminal/<文件名>`。MCP 侧读的也是这个路径
+pub fn mcp_token_file_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| {
+        home.join(".iterminal")
+            .join(mcp_token_file_name(cfg!(debug_assertions)))
+    })
+}
+
+/// 给人看的位置（错误提示、设置页）：home 用 `~` 缩写
+pub fn mcp_token_file_display() -> String {
+    format!(
+        "~/.iterminal/{}",
+        mcp_token_file_name(cfg!(debug_assertions))
+    )
 }
 
 /// 生成 32 字节随机 token（hex 编码 = 64 字符）
@@ -1923,6 +1945,12 @@ pub fn api_server_port() -> u16 {
 #[tauri::command]
 pub async fn get_mcp_token() -> Result<Option<String>, String> {
     Ok(super::db::get_setting_inner(MCP_TOKEN_SETTING_KEY)?)
+}
+
+/// token 文件的位置（供设置页展示；按构建区分，所以不写死在前端）
+#[tauri::command]
+pub async fn get_mcp_token_file() -> Result<String, String> {
+    Ok(mcp_token_file_display())
 }
 
 /// 重置 token：生成新的，存 DB + 写文件。
@@ -2173,5 +2201,19 @@ mod tests {
             let request: BatchExecRequest = serde_json::from_str(body).unwrap();
             assert!(request.accept_host_key, "{body}");
         }
+    }
+
+    #[test]
+    fn dev_build_keeps_its_own_token_file() {
+        assert_eq!(mcp_token_file_name(false), "mcp_token");
+        assert_eq!(mcp_token_file_name(true), "mcp_token-dev");
+        // 测试跑在开发构建上：当前进程读写的就该是带 -dev 的那个，不碰正式版的
+        assert_eq!(mcp_token_file_display(), "~/.iterminal/mcp_token-dev");
+        let path = mcp_token_file_path().unwrap();
+        assert!(
+            path.ends_with(".iterminal/mcp_token-dev"),
+            "{}",
+            path.display()
+        );
     }
 }

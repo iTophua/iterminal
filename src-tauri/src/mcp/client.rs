@@ -235,7 +235,10 @@ impl ApiClient {
                 }
             };
             return ApiResponse::fail(if status == StatusCode::UNAUTHORIZED {
-                "HTTP 401: token 无效（已尝试重读 ~/.iterminal/mcp_token 重试仍失败，请在 iTerminal 设置中确认 MCP 已开启）".to_string()
+                format!(
+                    "HTTP 401: token 无效（已尝试重读 {} 重试仍失败，请在 iTerminal 设置中确认 MCP 已开启）",
+                    crate::commands::api::mcp_token_file_display()
+                )
             } else {
                 format!("HTTP {}{}", status.as_u16(), detail)
             });
@@ -283,16 +286,25 @@ impl ApiClient {
     }
 }
 
-/// token 由应用生成，写在 ~/.iterminal/mcp_token（权限 0600）；XDG 目录作为兜底
+/// token 由应用生成（权限 0600）。先读应用写的那个文件——路径与应用侧共用同一个函数，
+/// 按构建区分（开发构建是 mcp_token-dev）；XDG 目录是旧版留下的兜底
 fn load_token() -> Option<String> {
-    let home = dirs::home_dir()?;
+    read_token(token_candidates())
+}
+
+fn token_candidates() -> impl Iterator<Item = std::path::PathBuf> {
     [
-        home.join(".iterminal").join("mcp_token"),
-        home.join(".config").join("iterminal").join("mcp_token"),
+        crate::commands::api::mcp_token_file_path(),
+        dirs::home_dir().map(|home| home.join(".config").join("iterminal").join("mcp_token")),
     ]
     .into_iter()
-    .find_map(|path| std::fs::read_to_string(path).ok())
-    .map(|token| token.trim().to_string())
+    .flatten()
+}
+
+fn read_token(mut paths: impl Iterator<Item = std::path::PathBuf>) -> Option<String> {
+    paths
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .map(|token| token.trim().to_string())
 }
 
 #[cfg(test)]
@@ -326,6 +338,34 @@ mod tests {
             });
             axum::serve(listener, echo).await.unwrap();
         });
+    }
+
+    #[test]
+    fn mcp_reads_the_token_file_the_app_writes_for_this_build() {
+        // 两边共用同一个路径函数：应用按构建写哪个文件，MCP 就先读哪个
+        assert_eq!(
+            token_candidates().next(),
+            crate::commands::api::mcp_token_file_path()
+        );
+    }
+
+    #[test]
+    fn token_is_trimmed_and_falls_back_to_the_next_candidate() {
+        let dir = std::env::temp_dir().join(format!("iterminal-token-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing");
+        let present = dir.join("present");
+        std::fs::write(&present, "  abc123\n").unwrap();
+
+        assert_eq!(
+            read_token([missing.clone(), present.clone()].into_iter()).as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            read_token([missing, dir.join("also-missing")].into_iter()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

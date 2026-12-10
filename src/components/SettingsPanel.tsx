@@ -95,6 +95,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   })
   const [mcpLoading, setMcpLoading] = useState(false)
   const [mcpToken, setMcpToken] = useState<string | null>(null)
+  const [mcpTokenFile, setMcpTokenFile] = useState('~/.iterminal/mcp_token')
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [appVersion, setAppVersion] = useState<string>('')
   
@@ -228,6 +229,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         // 加载 API token
         const token = await invoke<string | null>('get_mcp_token')
         setMcpToken(token)
+        // token 文件的位置跟构建有关（开发构建是 mcp_token-dev），由后端给
+        setMcpTokenFile(await invoke<string>('get_mcp_token_file'))
       } catch (e) {
         console.error('Failed to check MCP status:', e)
       }
@@ -1028,7 +1031,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             </Tooltip>
           </div>
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-            MCP 服务器自动从 <code style={{ fontSize: 11 }}>~/.iterminal/mcp_token</code> 读取，无需手动配置
+            MCP 服务器自动从 <code style={{ fontSize: 11 }}>{mcpTokenFile}</code> 读取，无需手动配置
           </Text>
         </div>
 

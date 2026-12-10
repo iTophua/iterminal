@@ -543,8 +543,9 @@ npm run test:e2e
 - russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+；`app_instance.rs` 用标准库文件锁 `File::try_lock`，需要 Rust 1.89+（以 1.89 为准）
 - License 系统: 免费版 3 连接限制，付费版无限连接
 - 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)
-- MCP server 内置于应用可执行文件：`iterminal --mcp`（stdio）/ `--mcp-sse`，Rust 实现，运行不需要 Node.js；接入方式为设置页"复制安装指令"（agent 自安装，command 直接指向可执行文件）。旧版注册（node + ~/.iterminal/bin/mcp-launcher.mjs）由 app 启动时改写成转调原生 server（mcp_register.rs）
+- MCP server 内置于应用可执行文件：`iterminal --mcp`（stdio）/ `--mcp-sse`，Rust 实现，运行不需要 Node.js；接入方式为设置页"复制安装指令"（agent 自安装，command 直接指向可执行文件）。旧版注册（node + ~/.iterminal/bin/mcp-launcher.mjs）由 app 启动时改写成转调原生 server（mcp_register.rs，只有正式构建维护）
 - 应用没开时，工具调用会在后台把它拉起来（mcp/autostart.rs）：GUI 进程启动时占 `~/.iterminal/app-<端口>.lock`（app_instance.rs），MCP 靠它区分「没启动」和「在运行但 MCP 服务没开」，后者尊重设置、不启动也不替用户开开关。只有工具调用会触发拉起（`ApiClient::for_tool_calls`），resources/list 不会；指定了 ITERMINAL_API_BASE（契约测试的假应用）时不拉起
+- 开发构建与正式版按同一套 `cfg!(debug_assertions)` 区分：API 端口 27150 / 27149、数据库 `iterminal-dev.db` / `iterminal.db`、token 文件 `~/.iterminal/mcp_token-dev` / `mcp_token`（路径函数在 api.rs 的 `mcp_token_file_path`，MCP 侧共用同一个）、实例锁 `app-<端口>.lock`。旧版启动器只有正式构建维护。两个构建可以同时运行，新增这类本机共享状态时要跟着分开
 - 字体列表缓存在 localStorage，首次加载后不再重复加载
 - 连接列表在启动时预加载到 store，全局共享状态
 - 命令历史在数据库启动时自动清理过期和孤立记录

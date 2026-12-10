@@ -15,24 +15,42 @@ fn mcp_executable() -> Result<String, String> {
 /// 把已经存在的启动器改写成转调 `iterminal --mcp`，老配置不必重新注册就能继续用。
 /// 只在启动器已存在时改写——新的安装指令直接指向可执行文件，不生成这个文件。
 pub fn sync_legacy_launcher() -> Result<(), String> {
-    let launcher = match dirs::home_dir() {
-        Some(home) => home.join(".iterminal").join("bin").join("mcp-launcher.mjs"),
-        None => return Ok(()),
+    if !maintains_legacy_launcher(cfg!(debug_assertions)) {
+        return Ok(());
+    }
+    let Some(home) = dirs::home_dir() else {
+        return Ok(());
     };
+    let launcher = home.join(".iterminal").join("bin").join("mcp-launcher.mjs");
+    sync_file(&launcher, || legacy_launcher_content(&mcp_executable()?))
+}
+
+/// 只有正式构建维护旧启动器：还在用旧注册的 AI 工具要连的是正式版。
+/// 开发构建不碰它——否则 dev 实例一启动就把它指向 debug 二进制，
+/// 那些 AI 工具会连到开发实例上，直到正式版下次启动才恢复
+fn maintains_legacy_launcher(dev_build: bool) -> bool {
+    !dev_build
+}
+
+/// 启动器已存在、且内容不同才改写
+fn sync_file(
+    launcher: &std::path::Path,
+    content: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
     if !launcher.exists() {
         return Ok(());
     }
-    let content = legacy_launcher_content(&mcp_executable()?)?;
+    let content = content()?;
 
     // 幂等：内容没变不重写（避免每次启动都动 mtime）
-    if std::fs::read_to_string(&launcher).is_ok_and(|old| old == content) {
+    if std::fs::read_to_string(launcher).is_ok_and(|old| old == content) {
         return Ok(());
     }
-    std::fs::write(&launcher, content).map_err(|e| format!("更新 MCP 启动器失败: {e}"))?;
+    std::fs::write(launcher, content).map_err(|e| format!("更新 MCP 启动器失败: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(launcher, std::fs::Permissions::from_mode(0o755));
     }
     Ok(())
 }
@@ -118,6 +136,53 @@ mod tests {
         let exe = r#"C:\Program Files\iTerminal "beta"\iterminal.exe"#;
         let script = legacy_launcher_content(exe).unwrap();
         assert_eq!(spawned_executable(&script), exe);
+    }
+
+    #[test]
+    fn only_release_builds_maintain_the_legacy_launcher() {
+        // 还在用旧注册的 AI 工具要连的是正式版，开发构建不能把启动器指向自己
+        assert!(maintains_legacy_launcher(false));
+        assert!(!maintains_legacy_launcher(true));
+    }
+
+    fn launcher_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "iterminal-launcher-test-{tag}-{}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn legacy_launcher_is_never_created() {
+        let launcher = launcher_path("absent");
+        sync_file(&launcher, || Ok("new".to_string())).unwrap();
+        assert!(!launcher.exists());
+    }
+
+    #[test]
+    fn stale_legacy_launcher_is_rewritten() {
+        let launcher = launcher_path("stale");
+        std::fs::write(&launcher, "old").unwrap();
+        sync_file(&launcher, || Ok("new".to_string())).unwrap();
+        assert_eq!(std::fs::read_to_string(&launcher).unwrap(), "new");
+        let _ = std::fs::remove_file(&launcher);
+    }
+
+    #[test]
+    fn unchanged_legacy_launcher_is_left_alone() {
+        let launcher = launcher_path("same");
+        std::fs::write(&launcher, "same").unwrap();
+        let modified =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        let before = modified(&launcher);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sync_file(&launcher, || Ok("same".to_string())).unwrap();
+        assert_eq!(
+            modified(&launcher),
+            before,
+            "内容没变时不该重写（每次启动都动 mtime）"
+        );
+        let _ = std::fs::remove_file(&launcher);
     }
 
     #[test]
