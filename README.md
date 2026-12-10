@@ -70,7 +70,7 @@ iTerminal 是一款类似于 XTerminal 的 SSH 连接管理工具，旨在帮助
 #### 通用要求
 
 - Node.js >= 18.x（仅构建需要；MCP 功能运行不需要）
-- Rust >= 1.85
+- Rust >= 1.89
 - npm 或 pnpm
 
 #### Windows
@@ -302,6 +302,7 @@ npm run dist
 
 - MCP server 内置于应用可执行文件：`iTerminal --mcp`（stdio），Rust 实现，用户的电脑不需要装 Node.js
 - 在设置 → MCP 复制安装指令发给任意 AI 工具即可接入；指令直接指向安装包里的可执行文件
+- iTerminal 没打开时，AI 工具调用工具会在后台自动启动它（首次调用会多等应用启动的时间）；需在设置里保持 MCP 服务开启，服务关着时不会自动开启
 - 通过本机 HTTP API 控制 SSH 连接：命令执行、文件操作、传输、系统监控、批量执行、主机密钥管理、导入 ssh config、读取会话日志（共 37 个工具，定义在 `src-tauri/src/mcp/tools.json`，调用逻辑在 `src-tauri/src/mcp/server.rs`）
 - 另提供旧版 SSE 传输：`iTerminal --mcp-sse`，默认监听 127.0.0.1:3107
 - 工具按类别：连接（iter_status / iter_connect / iter_disconnect / iter_test_connection / iter_list_connections / iter_list_saved_connections / iter_quick_connect / iter_save_connection）、命令（iter_exec / iter_batch_exec）、监控（iter_monitor / iter_network_stats / iter_list_processes / iter_kill_process）、文件（iter_list_dir / iter_mkdir / iter_rm / iter_rename / iter_create_file / iter_delete_directory / iter_read_file / iter_write_file）、传输（iter_upload_file / iter_upload_folder / iter_download_file / iter_transfer_status）、压缩与搜索（iter_compress / iter_extract / iter_search_files）、配置与诊断（iter_preview_ssh_config / iter_import_ssh_config / iter_list_snippets / iter_list_session_logs / iter_read_session_log）、主机密钥（iter_list_known_hosts / iter_forget_known_host / iter_trust_host_key）

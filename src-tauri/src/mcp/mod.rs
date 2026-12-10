@@ -2,9 +2,11 @@
 //!
 //! 不启动 GUI。SSH 会话保存在应用进程里，所以这里通过本机 HTTP API（commands::api）
 //! 操作正在运行的 iTerminal——MCP 的操作因此会显示在应用的终端里。
+//! 应用没开时，工具调用会在后台把它拉起来并等服务就绪（autostart）。
 //! 工具定义在 tools.json、提示词定义在 prompts.json，编译期嵌入二进制；
 //! 应用不再随包分发 Node 运行时和 mcp-bundle。
 
+mod autostart;
 mod client;
 mod server;
 mod sse;

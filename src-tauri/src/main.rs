@@ -25,6 +25,11 @@ fn main() {
         return;
     }
 
+    // 占住实例锁（~/.iterminal/app-<端口>.lock）：MCP 连不上时靠它区分「应用没启动」和
+    // 「应用在运行但 MCP 服务没开」，前者才会后台拉起应用（mcp/autostart.rs）。
+    // 放在最前面，窗口和数据库初始化之前就生效
+    iterminal::app_instance::hold();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())

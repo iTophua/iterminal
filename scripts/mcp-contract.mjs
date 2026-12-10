@@ -710,3 +710,25 @@ test(
     assert.deepEqual(api.requests.map((r) => `${r.method} ${r.path}`), ["GET /api/status"]);
   },
 );
+
+test(
+  "原生 MCP：应用连不上时报可读的提示",
+  { skip: built ? false : "iTerminal 还没构建：先 cargo build --manifest-path src-tauri/Cargo.toml" },
+  async (t) => {
+    // ITERMINAL_API_BASE 指向的是假应用：真实运行时连不上会在后台拉起 iTerminal（mcp/autostart.rs），
+    // 指定了别的端点就不拉——测试里绝不能把真正的应用拉起来
+    const api = await startMockApi();
+    await api.close();
+    const mcp = await startMcp({ ITERMINAL_API_BASE: api.baseUrl, ITERMINAL_MCP_TRANSPORT: "stdio" });
+    t.after(() => mcp.stop());
+
+    const result = await mcp.callTool("iter_status", {});
+    assert.equal(result.json?.success, false);
+    assert.match(result.json?.error ?? "", /连不上 iTerminal/);
+    assert.doesNotMatch(result.json?.error ?? "", /os error|error sending request/, "原始的连接错误不该直接给调用方");
+
+    // 资源列举同样连不上，但它是列举不是报错：照常返回空列表
+    const resources = await mcp.request("resources/list", {});
+    assert.deepEqual(resources.result.resources, []);
+  },
+);

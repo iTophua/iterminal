@@ -107,7 +107,8 @@ impl ServerHandler for McpServer {
         let text = if !tools().iter().any(|tool| tool.name == request.name) {
             format!("未知工具: {}", request.name)
         } else {
-            match dispatch(&self.client, &request.name, &args).await {
+            // 只有工具调用会在应用没开时把它拉起来（资源列举不行，见 ApiClient::for_tool_calls）
+            match dispatch(&self.client.for_tool_calls(), &request.name, &args).await {
                 Ok(value) => {
                     // 紧凑序列化（无缩进）：缩进空格在 LLM 上下文里是纯浪费；
                     // 部分工具已格式化为文本（list_dir / processes / saved-connections 等），直接透传

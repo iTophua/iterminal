@@ -4,6 +4,9 @@
 use reqwest::{header::CONTENT_TYPE, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+// 只要 Error::source（遍历 reqwest 的错误链），不引入 Error 这个名字
+use std::error::Error as _;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,18 +16,53 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// 不限时（大文件压缩/解压、批量执行可能很久）
 pub const NO_TIMEOUT: Duration = Duration::ZERO;
 
-/// ITERMINAL_API_BASE 只给契约测试（scripts/mcp-contract.mjs）换成假的应用 API 用；
+/// ITERMINAL_API_BASE 只给契约测试（scripts/mcp-contract.mjs）换成假的应用 API 用
+fn custom_api_base() -> Option<String> {
+    std::env::var("ITERMINAL_API_BASE")
+        .ok()
+        .filter(|base| !base.is_empty())
+}
+
 /// 正常跟随本构建的 API 端口（release 27149 / debug 27150）
 fn api_base() -> String {
-    if let Ok(base) = std::env::var("ITERMINAL_API_BASE") {
-        if !base.is_empty() {
-            return base;
-        }
+    custom_api_base().unwrap_or_else(|| {
+        format!(
+            "http://127.0.0.1:{}",
+            crate::commands::api::api_server_port()
+        )
+    })
+}
+
+/// 请求没发出去的原因
+enum SendFailure {
+    /// 目标端口没人监听：应用没启动，或 MCP 服务没开启
+    Unreachable,
+    /// 其它失败，已经是可以直接给调用方看的文字
+    Other(String),
+}
+
+/// 请求发不出去是不是因为目标端口没人监听。
+/// 系统错误在 reqwest 错误链的最里层；连接阶段的其它失败（解析、重置）不算
+fn is_connection_refused(error: &reqwest::Error) -> bool {
+    if !error.is_connect() {
+        return false;
     }
-    format!(
-        "http://127.0.0.1:{}",
-        crate::commands::api::api_server_port()
-    )
+    let mut source = error.source();
+    while let Some(err) = source {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            return io.kind() == std::io::ErrorKind::ConnectionRefused;
+        }
+        source = err.source();
+    }
+    false
+}
+
+fn send_failure(error: reqwest::Error) -> SendFailure {
+    if is_connection_refused(&error) {
+        SendFailure::Unreachable
+    } else {
+        SendFailure::Other(error.to_string())
+    }
 }
 
 /// 应用 API 的统一响应；`data` / `error` 为空时后端也会带出 null，原样回给调用方
@@ -57,6 +95,8 @@ pub struct ApiClient {
     base: String,
     /// 启动时读一次；401 时重读文件再试一次，不要求重启 MCP 会话
     token: Arc<Mutex<Option<String>>>,
+    /// 连不上应用时是否在后台把它拉起来：只有工具调用开启（见 `for_tool_calls`）
+    autostart: bool,
 }
 
 impl ApiClient {
@@ -74,7 +114,17 @@ impl ApiClient {
             http,
             base: base.trim_end_matches('/').to_string(),
             token: Arc::new(Mutex::new(load_token())),
+            autostart: false,
         }
+    }
+
+    /// 工具调用用的副本：连不上应用时允许把它在后台拉起来。
+    /// 只给工具调用用——AI 工具一连上就会列举资源，那条路不能把应用拉起来；
+    /// 指定了 ITERMINAL_API_BASE（契约测试指向假的应用）时也不拉：那不是本机的应用实例
+    pub fn for_tool_calls(&self) -> Self {
+        let mut client = self.clone();
+        client.autostart = custom_api_base().is_none();
+        client
     }
 
     pub async fn get(&self, path: &str) -> ApiResponse {
@@ -96,9 +146,47 @@ impl ApiClient {
         body: Option<Value>,
         timeout: Duration,
     ) -> ApiResponse {
-        let mut response = match self.send(&method, path, body.as_ref(), timeout).await {
+        if self.autostart {
+            self.exchange(
+                method,
+                path,
+                body.as_ref(),
+                timeout,
+                super::autostart::ensure_app(),
+            )
+            .await
+        } else {
+            let give_up = std::future::ready(Err(super::autostart::UNREACHABLE.to_string()));
+            self.exchange(method, path, body.as_ref(), timeout, give_up)
+                .await
+        }
+    }
+
+    /// 发一次请求。连不上应用时先跑 `restart`（把应用拉起来并等它就绪），成功后重发一次——
+    /// 连接被拒说明请求根本没到应用，重发不会造成重复执行
+    async fn exchange<F: Future<Output = Result<(), String>>>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+        restart: F,
+    ) -> ApiResponse {
+        let mut response = match self.send(&method, path, body, timeout).await {
             Ok(response) => response,
-            Err(error) => return ApiResponse::fail(error),
+            Err(SendFailure::Other(error)) => return ApiResponse::fail(error),
+            Err(SendFailure::Unreachable) => {
+                if let Err(reason) = restart.await {
+                    return ApiResponse::fail(reason);
+                }
+                match self.send(&method, path, body, timeout).await {
+                    Ok(response) => response,
+                    Err(SendFailure::Unreachable) => {
+                        return ApiResponse::fail(super::autostart::UNREACHABLE)
+                    }
+                    Err(SendFailure::Other(error)) => return ApiResponse::fail(error),
+                }
+            }
         };
 
         // 401：应用侧 token 可能已轮换，重读 token 文件一次并重试
@@ -115,9 +203,12 @@ impl ApiClient {
                     }
                 };
                 if changed {
-                    response = match self.send(&method, path, body.as_ref(), timeout).await {
+                    response = match self.send(&method, path, body, timeout).await {
                         Ok(response) => response,
-                        Err(error) => return ApiResponse::fail(error),
+                        Err(SendFailure::Unreachable) => {
+                            return ApiResponse::fail(super::autostart::UNREACHABLE)
+                        }
+                        Err(SendFailure::Other(error)) => return ApiResponse::fail(error),
                     };
                 }
             }
@@ -163,7 +254,7 @@ impl ApiClient {
         path: &str,
         body: Option<&Value>,
         timeout: Duration,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, SendFailure> {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{}", self.base, path));
@@ -180,15 +271,15 @@ impl ApiClient {
 
         let send = request.send();
         if timeout.is_zero() {
-            return send.await.map_err(|e| e.to_string());
+            return send.await.map_err(send_failure);
         }
         let sent = tokio::time::timeout(timeout, send).await.map_err(|_| {
-            format!(
+            SendFailure::Other(format!(
                 "请求超时（{} 秒），文件可能过大或网络较慢",
                 timeout.as_secs()
-            )
+            ))
         })?;
-        sent.map_err(|e| e.to_string())
+        sent.map_err(send_failure)
     }
 }
 
@@ -202,4 +293,120 @@ fn load_token() -> Option<String> {
     .into_iter()
     .find_map(|path| std::fs::read_to_string(path).ok())
     .map(|token| token.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 下面几个用例都靠「先占一个端口再放开」制造没人监听的端口。串行执行，
+    /// 免得一个用例刚放开的端口正好被另一个用例的监听拿走
+    static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 找一个此刻没人监听的回环端口：先占住再放开（调用期间需持有 PORTS）
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// 在 `port` 上起一个把请求体原样回显的服务，返回时已经开始监听
+    async fn start_echo_server(port: u16) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            let echo = axum::Router::new().fallback(|body: axum::body::Bytes| async move {
+                let text = String::from_utf8(body.to_vec()).expect("请求体是 UTF-8");
+                axum::Json(json!({ "success": true, "data": text, "error": null }))
+            });
+            axum::serve(listener, echo).await.unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn connection_refused_is_told_apart_from_other_failures() {
+        let _ports = PORTS.lock().await;
+        // 用应用自己的客户端（不走系统代理），连一个没人监听的端口
+        let client = ApiClient::with_base(format!("http://127.0.0.1:{}", free_port()));
+        let error = client
+            .http
+            .get(format!("{}/api/status", client.base))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(is_connection_refused(&error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn unreachable_app_reports_a_readable_reason() {
+        let _ports = PORTS.lock().await;
+        // with_base 出来的客户端不会拉起应用——契约测试和单测都靠这一点保证不真的启动 GUI
+        let client = ApiClient::with_base(format!("http://127.0.0.1:{}", free_port()));
+        let response = client.get("/api/status").await;
+        assert!(!response.success);
+        assert_eq!(
+            response.error.as_deref(),
+            Some(super::super::autostart::UNREACHABLE)
+        );
+    }
+
+    #[test]
+    fn only_tool_calls_may_launch_the_app() {
+        // 默认不开：资源列举（AI 工具一连上就会做）不能把应用拉起来
+        assert!(!ApiClient::new().autostart);
+        // 指定了 ITERMINAL_API_BASE 时那是别的端点，连工具调用也不拉
+        assert_eq!(
+            ApiClient::new().for_tool_calls().autostart,
+            custom_api_base().is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn request_is_resent_once_the_app_is_brought_up() {
+        let _ports = PORTS.lock().await;
+        let port = free_port(); // 放开后没人监听：此刻连上去是「连接被拒」
+        let client = ApiClient::with_base(format!("http://127.0.0.1:{port}"));
+        let body = json!({ "id": "c-1", "command": "uptime" });
+        let brought_up = AtomicBool::new(false);
+        let response = client
+            .exchange(
+                Method::POST,
+                "/api/connections/c-1/exec",
+                Some(&body),
+                DEFAULT_TIMEOUT,
+                async {
+                    // 应用被拉起来的那一刻服务才开始监听
+                    start_echo_server(port).await;
+                    brought_up.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await;
+        assert!(
+            brought_up.load(Ordering::SeqCst),
+            "连接被拒后应先尝试拉起应用"
+        );
+        assert!(response.success, "{:?}", response.error);
+        // 重发的是同一个请求
+        assert_eq!(response.data, Some(json!(body.to_string())));
+    }
+
+    #[tokio::test]
+    async fn failure_to_bring_up_the_app_is_the_reported_reason() {
+        let _ports = PORTS.lock().await;
+        let client = ApiClient::with_base(format!("http://127.0.0.1:{}", free_port()));
+        let give_up = std::future::ready(Err("应用在运行，但 MCP 服务未开启".to_string()));
+        let response = client
+            .exchange(Method::GET, "/api/status", None, DEFAULT_TIMEOUT, give_up)
+            .await;
+        assert_eq!(
+            response.error.as_deref(),
+            Some("应用在运行，但 MCP 服务未开启")
+        );
+    }
 }

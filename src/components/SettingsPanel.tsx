@@ -1066,7 +1066,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           </div>
 
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
-            配置后重启 AI 工具生效，使用期间保持 iTerminal 已启动且 MCP 服务开启
+            配置后重启 AI 工具生效。AI 工具调用工具时若 iTerminal 没打开，会在后台自动启动（需保持 MCP 服务开启）
           </Text>
         </div>
 
