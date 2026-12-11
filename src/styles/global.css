@@ -71,10 +71,6 @@
 
 :root {
   --color-text-inverse: #ffffff;
-  /* 环境标签语义色 */
-  --env-color-production: #E65100;
-  --env-color-development: #2196F3;
-  --env-color-test: #9C27B0;
 }
 
 /* ============================================
@@ -88,7 +84,7 @@
   background: rgba(255, 255, 255, 0.72) !important;
   backdrop-filter: blur(16px) saturate(1.3);
   -webkit-backdrop-filter: blur(16px) saturate(1.3);
-  border: 1px solid rgba(0, 0, 0, 0.05);
+  border: 1px solid var(--color-border);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.6);
 }
 
@@ -109,7 +105,7 @@
   background: rgba(255, 255, 255, 0.82) !important;
   backdrop-filter: blur(24px) saturate(1.3);
   -webkit-backdrop-filter: blur(24px) saturate(1.3);
-  border: 1px solid rgba(0, 0, 0, 0.06);
+  border: 1px solid var(--color-border);
   box-shadow: 0 24px 56px rgba(0, 0, 0, 0.12);
 }
 
@@ -119,7 +115,7 @@
   background: rgba(255, 255, 255, 0.55) !important;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border-color: rgba(0, 0, 0, 0.06) !important;
+  border-color: var(--color-border) !important;
 }
 
 [data-color-theme='zen'][data-theme='light'] .ant-input:focus,
@@ -166,7 +162,7 @@
   background: rgba(16, 16, 16, 0.65) !important;
   backdrop-filter: blur(16px) saturate(1.3);
   -webkit-backdrop-filter: blur(16px) saturate(1.3);
-  border: 1px solid rgba(156, 163, 175, 0.08);
+  border: 1px solid var(--color-border);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
@@ -191,7 +187,7 @@
   background: rgba(12, 12, 12, 0.85) !important;
   backdrop-filter: blur(24px) saturate(1.3);
   -webkit-backdrop-filter: blur(24px) saturate(1.3);
-  border: 1px solid rgba(156, 163, 175, 0.1);
+  border: 1px solid var(--color-border);
   box-shadow: 0 24px 56px rgba(0, 0, 0, 0.6), 0 0 40px rgba(156, 163, 175, 0.04);
 }
 
@@ -201,7 +197,7 @@
   background: rgba(16, 16, 16, 0.6) !important;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border-color: rgba(255, 255, 255, 0.06) !important;
+  border-color: var(--color-border) !important;
 }
 
 [data-color-theme='zen'][data-theme='dark'] .ant-input:focus,
@@ -327,11 +323,11 @@
 }
 
 [data-color-theme='zen'][data-theme='light'] .group-accent-development {
-  --group-accent-color: #6b7280;
+  --group-accent-color: #4b5563;
 }
 
 [data-color-theme='zen'][data-theme='light'] .group-accent-test {
-  --group-accent-color: #9ca3af;
+  --group-accent-color: #626b78;
 }
 
 [data-color-theme='zen'][data-theme='dark'] .group-accent-production {
@@ -782,6 +778,16 @@ body {
 .ant-btn[disabled],
 .ant-btn:disabled {
   cursor: default !important;
+}
+
+/* 勾选框的对勾、单选的圆点 antd 固定画成白色，主色偏亮时（深色主题的粉彩主色）看不清：
+   改用主色底上的反色，和实心按钮上的文字保持一致 */
+.ant-checkbox-checked .ant-checkbox-inner::after {
+  border-color: var(--color-text-inverse) !important;
+}
+
+.ant-radio-checked .ant-radio-inner::after {
+  background-color: var(--color-text-inverse) !important;
 }
 
 /* 连接进度条动画 */
@@ -1432,7 +1438,7 @@ body {
   height: 28px;
   background: linear-gradient(135deg, var(--color-primary), var(--color-primary-hover));
   border-radius: 7px;
-  color: #fff;
+  color: var(--color-text-inverse);
   font-size: 14px;
   box-shadow: var(--shadow-sm);
   transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
@@ -1730,17 +1736,30 @@ body {
   transform: scale(0.95);
 }
 
-/* 分组标识色 */
+/* 分组标识色：直接当连接名的文字色用，所以按明暗各给一档（深色底上提亮、浅色底上加深）。
+   取值要在全部配色主题的背景上都够 4.5:1，阈值由 themes 的对比度测试把关 */
 .group-accent-production {
-  --group-accent-color: #E65100;
+  --group-accent-color: #a8470a;
 }
 
 .group-accent-development {
-  --group-accent-color: #2196F3;
+  --group-accent-color: #1d4ed8;
 }
 
 .group-accent-test {
-  --group-accent-color: #9C27B0;
+  --group-accent-color: #7e22ce;
+}
+
+[data-theme='dark'] .group-accent-production {
+  --group-accent-color: #ff9a4d;
+}
+
+[data-theme='dark'] .group-accent-development {
+  --group-accent-color: #7cc4ff;
+}
+
+[data-theme='dark'] .group-accent-test {
+  --group-accent-color: #d8a7f5;
 }
 
 .group-accent-default {
@@ -2075,7 +2094,6 @@ body {
 }
 
 [data-material='crt'] .connection-card {
-  border: 1px solid rgba(0, 255, 65, 0.12);
   box-shadow: 0 0 8px rgba(0, 255, 65, 0.05), inset 0 0 20px rgba(0, 255, 65, 0.02);
 }
 
@@ -2096,7 +2114,6 @@ body {
 [data-material='deep-sea'] .connection-card {
   backdrop-filter: blur(12px) saturate(1.2);
   -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  border: 1px solid rgba(122, 162, 247, 0.1);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2), 0 0 1px rgba(122, 162, 247, 0.1);
 }
 
@@ -2144,7 +2161,6 @@ body {
 [data-material='frost'] .connection-card {
   backdrop-filter: blur(16px) saturate(1.3);
   -webkit-backdrop-filter: blur(16px) saturate(1.3);
-  border: 1px solid rgba(136, 192, 208, 0.1);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
 }
 
@@ -2172,7 +2188,6 @@ body {
 [data-material='cream'] .connection-card {
   backdrop-filter: blur(10px) saturate(1.15);
   -webkit-backdrop-filter: blur(10px) saturate(1.15);
-  border: 1px solid rgba(203, 166, 247, 0.1);
   border-radius: 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
 }
@@ -2198,7 +2213,6 @@ body {
 [data-material='oled'] .connection-card {
   backdrop-filter: blur(14px) saturate(1.2);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  border: 1px solid rgba(156, 163, 175, 0.06);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
@@ -2381,7 +2395,7 @@ body {
 }
 .cm-panel.cm-search button:hover {
   background: var(--color-primary) !important;
-  color: #fff !important;
+  color: var(--color-text-inverse) !important;
   border-color: var(--color-primary) !important;
 }
 .cm-panel.cm-search label {
@@ -2401,7 +2415,7 @@ body {
 }
 .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
   background: var(--color-primary) !important;
-  color: #fff !important;
+  color: var(--color-text-inverse) !important;
 }
 .cm-tooltip-autocomplete ul li .cm-completionDetail {
   color: var(--color-text-tertiary) !important;

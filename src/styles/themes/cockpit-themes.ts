@@ -1,6 +1,18 @@
+import { primaryDerivedVariables, readableOn, type ThemeDefinition } from './app-themes'
 import type { CockpitThemeName } from '../../stores/terminalStore'
 import type { TerminalThemeColors, ThemeVariableSet } from '../../types/theme'
-import type { ThemeDefinition } from './app-themes'
+
+/** '#4CC9E8' → [76, 201, 232] */
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/** 把 hex 色朝 0（变暗）或 255（变亮）混合 k */
+function mixHex(hex: string, toward: 0 | 255, k: number): string {
+  const channel = (c: number) => Math.round(c + (toward - c) * k)
+  return `#${hexToRgb(hex).map((c) => channel(c).toString(16).padStart(2, '0')).join('')}`
+}
 
 export interface CockpitTheme {
   id: CockpitThemeName
@@ -143,23 +155,26 @@ export const COCKPIT_THEME_LIST = [COCKPIT_THEMES.force, COCKPIT_THEMES.aurora, 
 export function cockpitColorOverrides(t: CockpitTheme): Partial<ThemeVariableSet> {
   const v = t.vars
   const accent = v['--ck-accent']
+  const [r, g, b] = hexToRgb(accent)
   return {
     '--color-bg-base': v['--ck-bg'],
     '--color-bg-container': v['--ck-panel'],
     '--color-bg-surface': v['--ck-panel'],
     '--color-bg-elevated': v['--ck-card'],
     '--color-bg-floating': v['--ck-card2'],
-    '--color-bg-spotlight': `color-mix(in srgb, ${accent} 8%, transparent)`,
     '--color-border': v['--ck-line'],
     '--color-border-secondary': v['--ck-line-soft'],
+    '--color-border-subtle': v['--ck-line-soft'],
     '--color-text': v['--ck-t1'],
     '--color-text-secondary': v['--ck-t2'],
     '--color-text-tertiary': v['--ck-t3'],
     '--color-text-quaternary': v['--ck-t3'],
     '--color-primary': accent,
-    '--color-primary-subtle': `color-mix(in srgb, ${accent} 15%, transparent)`,
-    '--color-primary-glow': `color-mix(in srgb, ${accent} 40%, transparent)`,
-  } as Partial<ThemeVariableSet>
+    '--color-text-inverse': readableOn(accent),
+    // 主色换成了驾驶舱的强调色，由主色派生的 token（悬停、选中、聚焦、链接、光晕）
+    // 也要一起换，否则抽屉和浮层里的悬停色还是底层主题的
+    ...primaryDerivedVariables(accent, mixHex(accent, 255, 0.12), mixHex(accent, 255, 0.22), `${r}, ${g}, ${b}`, true),
+  }
 }
 
 /**
@@ -178,9 +193,7 @@ export function buildCockpitThemeDefinition(t: CockpitTheme, base: ThemeDefiniti
       light: darkVars,
       dark: darkVars,
     } as ThemeDefinition['colors'],
-    antdPrimary: t.swatch,
-    antdPrimaryHover: { light: t.swatch, dark: t.swatch },
-    antdPrimaryActive: { light: t.swatch, dark: t.swatch },
+    antdPrimary: { light: t.swatch, dark: t.swatch },
   }
 }
 

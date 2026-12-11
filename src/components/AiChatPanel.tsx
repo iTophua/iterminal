@@ -758,7 +758,7 @@ const MessageBubble = memo(function MessageBubble({
           borderRadius: 12,
           borderTopRightRadius: 4,
           background: 'var(--color-primary)',
-          color: '#fff',
+          color: 'var(--color-text-inverse)',
           fontSize: 13,
           lineHeight: 1.6,
           whiteSpace: 'pre-wrap',

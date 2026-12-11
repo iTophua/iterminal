@@ -11,9 +11,11 @@ export interface ThemeDefinition {
   description: string
   material: ThemeMaterial
   colors: ThemeColorSet
-  antdPrimary: string
-  antdPrimaryHover: Record<AppTheme, string>
-  antdPrimaryActive: Record<AppTheme, string>
+  /**
+   * antd 主色，按明暗各一档，与对应模式的 CSS 主色保持同一个值
+   * （悬停、按下沿用 CSS 的 primary-hover / primary-active）
+   */
+  antdPrimary: Record<AppTheme, string>
 }
 
 /**
@@ -56,6 +58,120 @@ function adjustColor(color: string, amount: number): string {
     return `rgba(${adjust(r)}, ${adjust(g)}, ${adjust(b)}, ${alpha})`
   }
   return `#${rr}${gg}${bb}`
+}
+
+/**
+ * WCAG 相对亮度，解析不了的颜色返回 -1
+ */
+export function relativeLuminance(color: string): number {
+  const parsed = parseColor(color)
+  if (!parsed) return -1
+  const channel = (c: number) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * channel(parsed.r) + 0.7152 * channel(parsed.g) + 0.0722 * channel(parsed.b)
+}
+
+/**
+ * WCAG 对比度。前景可以带透明度（先叠到背景上再算），背景须是不透明色
+ */
+export function contrastRatio(foreground: string, background: string): number {
+  const fg = parseColor(foreground)
+  const bg = parseColor(background)
+  if (!fg || !bg) return 0
+  const alpha = fg.alpha ?? 1
+  const over = (c: number, b: number) => Math.round(c * alpha + b * (1 - alpha))
+  const l1 = relativeLuminance(`rgb(${over(fg.r, bg.r)}, ${over(fg.g, bg.g)}, ${over(fg.b, bg.b)})`)
+  const l2 = relativeLuminance(`rgb(${bg.r}, ${bg.g}, ${bg.b})`)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+/**
+ * 给纯色底选可读的文字色：白字达到 AA 就用白，否则用黑。
+ * 深色主题的主色普遍偏亮，固定用白字会看不清
+ */
+export function readableOn(fill: string): '#ffffff' | '#000000' {
+  return contrastRatio('#ffffff', fill) >= 4.5 ? '#ffffff' : '#000000'
+}
+
+/**
+ * 把不透明色转成带透明度的 rgba，用来给状态色配浅底和描边。
+ * antd 默认靠调色板生成这些浅底，种子色偏深时算出来是发浑的中间色
+ */
+export function tintColor(color: string, alpha: number): string {
+  const parsed = parseColor(color)
+  if (!parsed) return color
+  return `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, ${alpha})`
+}
+
+/**
+ * 由主色派生的 token（悬停/选中/聚焦/链接/光晕）。
+ * 单独成函数是为了驾驶舱主题覆盖主色时能复用同一套公式，见 cockpit-themes.ts
+ */
+type PrimaryDerivedKey =
+  | '--color-bg-spotlight'
+  | '--color-primary-hover'
+  | '--color-primary-active'
+  | '--color-primary-muted'
+  | '--color-primary-subtle'
+  | '--color-primary-glow'
+  | '--color-text-link'
+  | '--color-text-link-hover'
+  | '--color-border-hover'
+  | '--color-border-focus'
+  | '--color-border-active'
+  | '--state-hover-bg'
+  | '--state-hover-border'
+  | '--state-active-bg'
+  | '--state-active-border'
+  | '--state-focus-ring'
+  | '--state-focus-shadow'
+  | '--state-selected-bg'
+  | '--state-selected-border'
+  | '--state-selected-text'
+  | '--shadow-glow'
+  | '--shadow-glow-strong'
+
+export function primaryDerivedVariables(
+  primary: string,
+  primaryHover: string,
+  primaryActive: string,
+  primaryRgb: string,
+  isDark: boolean,
+): Pick<ThemeVariableSet, PrimaryDerivedKey> {
+  return {
+    '--color-bg-spotlight': `rgba(${primaryRgb}, ${isDark ? 0.08 : 0.05})`,
+
+    '--color-primary-hover': primaryHover,
+    '--color-primary-active': primaryActive,
+    '--color-primary-muted': isDark
+      ? `rgba(${primaryRgb}, 0.6)`
+      : adjustColor(primary, -0.15),
+    '--color-primary-subtle': `rgba(${primaryRgb}, ${isDark ? 0.15 : 0.1})`,
+    '--color-primary-glow': `rgba(${primaryRgb}, ${isDark ? 0.4 : 0.25})`,
+
+    '--color-text-link': primary,
+    '--color-text-link-hover': primaryHover,
+
+    '--color-border-hover': primaryHover,
+    '--color-border-focus': primary,
+    '--color-border-active': primaryActive,
+
+    '--state-hover-bg': `rgba(${primaryRgb}, ${isDark ? 0.12 : 0.06})`,
+    '--state-hover-border': `rgba(${primaryRgb}, 0.3)`,
+    '--state-active-bg': `rgba(${primaryRgb}, ${isDark ? 0.18 : 0.10})`,
+    '--state-active-border': `rgba(${primaryRgb}, 0.45)`,
+    '--state-focus-ring': `rgba(${primaryRgb}, 0.25)`,
+    '--state-focus-shadow': `0 0 0 3px rgba(${primaryRgb}, 0.15)`,
+    '--state-selected-bg': `rgba(${primaryRgb}, ${isDark ? 0.15 : 0.08})`,
+    '--state-selected-border': primary,
+    '--state-selected-text': primary,
+
+    // glow: 外发光，用于 hover 状态、激活状态；glow-strong: focus 状态
+    '--shadow-glow': `0 0 0 1px rgba(${primaryRgb}, ${isDark ? 0.15 : 0.08}), 0 0 20px rgba(${primaryRgb}, ${isDark ? 0.08 : 0.04})`,
+    '--shadow-glow-strong': `0 0 0 2px rgba(${primaryRgb}, ${isDark ? 0.2 : 0.12}), 0 0 30px rgba(${primaryRgb}, ${isDark ? 0.1 : 0.06})`,
+  }
 }
 
 /**
@@ -129,20 +245,11 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
   const ambientShadowColor = isDark ? '0, 0, 0' : themeHue
   const ambientOpacity = isDark ? 0.5 : 0.03
 
-  // 状态色（基于 primary 的透明度混合）
+  // 主色的 "r, g, b" 形式，派生 token 都由它生成
   const primaryParsed = parseColor(primary)
   const primaryRgb = primaryParsed
     ? `${primaryParsed.r}, ${primaryParsed.g}, ${primaryParsed.b}`
     : '0, 0, 0'
-  const hoverBg = isDark
-    ? `rgba(${primaryRgb}, 0.12)`
-    : `rgba(${primaryRgb}, 0.06)`
-  const activeBg = isDark
-    ? `rgba(${primaryRgb}, 0.18)`
-    : `rgba(${primaryRgb}, 0.10)`
-  const selectedBg = isDark
-    ? `rgba(${primaryRgb}, 0.15)`
-    : `rgba(${primaryRgb}, 0.08)`
 
   const disabledBg = isDark
     ? 'rgba(255, 255, 255, 0.04)'
@@ -153,10 +260,6 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
   const disabledBorder = isDark
     ? 'rgba(255, 255, 255, 0.08)'
     : 'rgba(0, 0, 0, 0.08)'
-
-  // focus ring 颜色
-  const focusRing = `rgba(${primaryRgb}, 0.25)`
-  const focusShadow = `0 0 0 3px rgba(${primaryRgb}, 0.15)`
 
   // fill — 填充色（内联代码背景、代码块语言标签栏等）
   const fillTertiary = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)'
@@ -171,7 +274,6 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
     '--color-bg-elevated': bgElevated,
     '--color-bg-floating': floating,
     '--color-bg-overlay': overlay,
-    '--color-bg-spotlight': `rgba(${primaryRgb}, ${isDark ? 0.08 : 0.05})`,
     '--color-bg-mask': isDark ? 'rgba(0, 0, 0, 0.65)' : 'rgba(0, 0, 0, 0.45)',
 
     // Fill
@@ -181,22 +283,14 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
 
     // Brand
     '--color-primary': primary,
-    '--color-primary-hover': primaryHover,
-    '--color-primary-active': primaryActive,
-    '--color-primary-muted': isDark
-      ? `rgba(${primaryRgb}, 0.6)`
-      : adjustColor(primary, -0.15),
-    '--color-primary-subtle': `rgba(${primaryRgb}, ${isDark ? 0.15 : 0.1})`,
-    '--color-primary-glow': `rgba(${primaryRgb}, ${isDark ? 0.4 : 0.25})`,
 
     // Text
     '--color-text': textPrimary,
     '--color-text-secondary': textSecondary,
     '--color-text-tertiary': textTertiary,
     '--color-text-quaternary': textQuaternary,
-    '--color-text-inverse': isDark ? '#000000' : '#ffffff',
-    '--color-text-link': primary,
-    '--color-text-link-hover': primaryHover,
+    // 主色底上的文字色：主色偏亮时用黑，否则用白
+    '--color-text-inverse': readableOn(primary),
 
     // Border
     '--color-border': border,
@@ -204,9 +298,6 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
     '--color-border-subtle': isDark
       ? adjustColor(border, 0.3)
       : adjustColor(border, 0.15),
-    '--color-border-hover': primaryHover,
-    '--color-border-focus': primary,
-    '--color-border-active': primaryActive,
 
     // Status
     '--color-success': success,
@@ -214,19 +305,10 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
     '--color-warning': warning,
     '--color-info': info,
 
-    // State
-    '--state-hover-bg': hoverBg,
-    '--state-hover-border': `rgba(${primaryRgb}, 0.3)`,
-    '--state-active-bg': activeBg,
-    '--state-active-border': `rgba(${primaryRgb}, 0.45)`,
-    '--state-focus-ring': focusRing,
-    '--state-focus-shadow': focusShadow,
+    // State（不随主色变化的部分）
     '--state-disabled-bg': disabledBg,
     '--state-disabled-text': disabledText,
     '--state-disabled-border': disabledBorder,
-    '--state-selected-bg': selectedBg,
-    '--state-selected-border': primary,
-    '--state-selected-text': primary,
 
     // Shadow - 三层阴影系统：环境光（柔和漫反射）+ 方向光（清晰投影）+ 边界光（微妙轮廓）
     '--shadow-none': 'none',
@@ -246,10 +328,9 @@ function buildThemeVariables(config: CoreColorConfig): ThemeVariableSet {
     '--shadow-inner': `inset 0 1px 3px rgba(${ambientShadowColor}, ${ambientOpacity * 2.5})`,
     // inner-light: 微弱的内阴影，用于精细的层次区分
     '--shadow-inner-light': `inset 0 1px 1px rgba(${ambientShadowColor}, ${ambientOpacity})`,
-    // glow: 外发光，用于 hover 状态、激活状态
-    '--shadow-glow': `0 0 0 1px rgba(${primaryRgb}, ${isDark ? 0.15 : 0.08}), 0 0 20px rgba(${primaryRgb}, ${isDark ? 0.08 : 0.04})`,
-    // glow-strong: 更强的发光，用于 focus 状态
-    '--shadow-glow-strong': `0 0 0 2px rgba(${primaryRgb}, ${isDark ? 0.2 : 0.12}), 0 0 30px rgba(${primaryRgb}, ${isDark ? 0.1 : 0.06})`,
+
+    // 随主色派生的部分：悬停 / 选中 / 聚焦 / 链接 / 光晕
+    ...primaryDerivedVariables(primary, primaryHover, primaryActive, primaryRgb, isDark),
 
     // Radius
     '--radius-none': '0',
@@ -349,6 +430,10 @@ const materials: Record<ThemeName, ThemeMaterial> = {
 
 // ============================================================================
 // 主题定义
+// 这里的颜色有可读性底线，改完跑 __tests__/contrast.test.ts：
+//   - 文字各层、主色、状态色：在 base / container / elevated 三层背景上都不低于 4.5:1
+//     （所以浅色模式的主色和状态色比深色模式深一档；深色模式的主色偏亮，实心底上配黑字）
+//   - 边框不低于 2:1
 // ============================================================================
 
 export const themes: Record<ThemeName, ThemeDefinition> = {
@@ -357,27 +442,25 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: '默认',
     description: '清新绿意，现代玻璃质感',
     material: materials.default,
-    antdPrimary: '#00b96b',
-    antdPrimaryHover: { light: '#00a35e', dark: '#1cc77a' },
-    antdPrimaryActive: { light: '#008f51', dark: '#33d489' },
+    antdPrimary: { light: '#007a47', dark: '#00b96b' },
     colors: {
       light: buildThemeVariables({
-        primary: '#00b96b',
-        primaryHover: '#00a35e',
-        primaryActive: '#008f51',
+        primary: '#007a47',
+        primaryHover: '#007041',
+        primaryActive: '#00673b',
         bgBase: '#f8faf9',
         bgContainer: '#ffffff',
         bgElevated: '#f0f5f2',
         textPrimary: 'rgba(0, 0, 0, 0.88)',
         textSecondary: 'rgba(0, 0, 0, 0.72)',
-        textTertiary: 'rgba(0, 0, 0, 0.52)',
+        textTertiary: 'rgba(0, 0, 0, 0.55)',
         textQuaternary: 'rgba(0, 0, 0, 0.30)',
-        border: 'rgba(0, 0, 0, 0.12)',
+        border: 'rgba(0, 0, 0, 0.29)',
         borderSecondary: 'rgba(0, 0, 0, 0.06)',
-        success: '#52c41a',
-        error: '#ff4d4f',
-        warning: '#faad14',
-        info: '#1677ff',
+        success: '#237804',
+        error: '#CF1322',
+        warning: '#8F5E00',
+        info: '#0958D9',
         isDark: false,
         themeHue: '0, 185, 107',
       }),
@@ -390,14 +473,14 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#1c2421',
         textPrimary: 'rgba(255, 255, 255, 0.88)',
         textSecondary: 'rgba(255, 255, 255, 0.65)',
-        textTertiary: 'rgba(255, 255, 255, 0.45)',
+        textTertiary: 'rgba(255, 255, 255, 0.48)',
         textQuaternary: 'rgba(255, 255, 255, 0.25)',
-        border: 'rgba(255, 255, 255, 0.12)',
+        border: 'rgba(255, 255, 255, 0.23)',
         borderSecondary: 'rgba(255, 255, 255, 0.06)',
         success: '#52c41a',
         error: '#ff4d4f',
         warning: '#faad14',
-        info: '#1677ff',
+        info: '#4096FF',
         isDark: true,
         themeHue: '0, 185, 107',
       }),
@@ -409,32 +492,30 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: '矩阵',
     description: 'CRT 磷光绿，黑客帝国经典',
     material: materials.matrix,
-    antdPrimary: '#00FF41',
-    antdPrimaryHover: { light: '#00CC33', dark: '#39FF14' },
-    antdPrimaryActive: { light: '#009922', dark: '#66FF40' },
+    antdPrimary: { light: '#007f20', dark: '#00ff41' },
     colors: {
       light: buildThemeVariables({
-        primary: '#00B32D',
-        primaryHover: '#009922',
-        primaryActive: '#007718',
+        primary: '#007f20',
+        primaryHover: '#00751d',
+        primaryActive: '#006b1b',
         bgBase: '#F0FFF0',
         bgContainer: '#FAFFFA',
         bgElevated: '#E8FFE8',
         textPrimary: '#0A1A0A',
         textSecondary: '#1A3A1A',
-        textTertiary: '#2A5A2A',
+        textTertiary: '#2a5a2a',
         textQuaternary: '#3A6A3A',
-        border: 'rgba(0, 200, 50, 0.18)',
+        border: 'rgba(24, 124, 49, 0.48)',
         borderSecondary: 'rgba(0, 200, 50, 0.06)',
-        success: '#00CC33',
-        error: '#FF3333',
-        warning: '#DDAA00',
-        info: '#00AA55',
+        success: '#008321',
+        error: '#d62b2b',
+        warning: '#8d6d00',
+        info: '#008341',
         isDark: false,
         themeHue: '0, 255, 65',
       }),
       dark: buildThemeVariables({
-        primary: '#00FF41',
+        primary: '#00ff41',
         primaryHover: '#39FF14',
         primaryActive: '#66FF40',
         bgBase: '#000500',
@@ -442,14 +523,14 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#0A120A',
         textPrimary: '#C0FFC8',
         textSecondary: '#80CC88',
-        textTertiary: '#508855',
+        textTertiary: '#528957',
         textQuaternary: '#305533',
-        border: 'rgba(0, 255, 65, 0.15)',
+        border: 'rgba(112, 240, 144, 0.29)',
         borderSecondary: 'rgba(0, 255, 65, 0.05)',
-        success: '#39FF14',
-        error: '#FF4444',
-        warning: '#FFCC00',
-        info: '#00EE77',
+        success: '#39ff14',
+        error: '#ff4444',
+        warning: '#ffcc00',
+        info: '#00ee77',
         isDark: true,
         themeHue: '0, 255, 65',
       }),
@@ -461,14 +542,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: '东京夜',
     description: '深邃靛蓝，极光般静谧',
     material: materials.tokyo,
-    antdPrimary: '#7aa2f7',
-    antdPrimaryHover: { light: '#5a7fe0', dark: '#9dbaf7' },
-    antdPrimaryActive: { light: '#3a60c8', dark: '#c0d3fc' },
+    antdPrimary: { light: '#4c5cba', dark: '#7aa2f7' },
     colors: {
       light: buildThemeVariables({
-        primary: '#5365cc',
-        primaryHover: '#3a50bb',
-        primaryActive: '#283ba0',
+        primary: '#4c5cba',
+        primaryHover: '#4555ab',
+        primaryActive: '#3f4d9c',
         bgBase: '#edf0fa',
         bgContainer: '#ffffff',
         bgElevated: '#e4e8f7',
@@ -476,12 +555,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         textSecondary: '#303050',
         textTertiary: '#505070',
         textQuaternary: '#707090',
-        border: 'rgba(83, 101, 204, 0.15)',
+        border: 'rgba(66, 74, 126, 0.43)',
         borderSecondary: 'rgba(83, 101, 204, 0.06)',
-        success: '#9ece6a',
-        error: '#f7768e',
-        warning: '#e0af68',
-        info: '#7aa2f7',
+        success: '#556f39',
+        error: '#a14d5c',
+        warning: '#7d623a',
+        info: '#4d669c',
         isDark: false,
         themeHue: '122, 162, 247',
       }),
@@ -494,9 +573,9 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#25263f',
         textPrimary: '#c0caf5',
         textSecondary: '#a9b1d6',
-        textTertiary: '#565f89',
+        textTertiary: '#898fac',
         textQuaternary: '#3b4261',
-        border: 'rgba(122, 162, 247, 0.12)',
+        border: 'rgba(173, 193, 236, 0.31)',
         borderSecondary: 'rgba(122, 162, 247, 0.05)',
         success: '#9ece6a',
         error: '#f7768e',
@@ -513,14 +592,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: '复古盒',
     description: '怀旧暖调，老派黑客风',
     material: materials.gruvbox,
-    antdPrimary: '#fe8019',
-    antdPrimaryHover: { light: '#d06a10', dark: '#fe9a3d' },
-    antdPrimaryActive: { light: '#a8520a', dark: '#ffb44d' },
+    antdPrimary: { light: '#9f5313', dark: '#fe8019' },
     colors: {
       light: buildThemeVariables({
-        primary: '#cc6a18',
-        primaryHover: '#a85510',
-        primaryActive: '#844108',
+        primary: '#9f5313',
+        primaryHover: '#924c11',
+        primaryActive: '#864510',
         bgBase: '#fdf6e3',
         bgContainer: '#fffbf0',
         bgElevated: '#f5edd5',
@@ -528,12 +605,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         textSecondary: '#504945',
         textTertiary: '#665c54',
         textQuaternary: '#7c6f64',
-        border: 'rgba(204, 106, 24, 0.18)',
+        border: 'rgba(126, 77, 36, 0.45)',
         borderSecondary: 'rgba(204, 106, 24, 0.06)',
-        success: '#98971a',
+        success: '#6d6d13',
         error: '#cc241d',
-        warning: '#d79921',
-        info: '#458588',
+        warning: '#8a6215',
+        info: '#3b7275',
         isDark: false,
         themeHue: '254, 128, 25',
       }),
@@ -546,12 +623,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#32302f',
         textPrimary: '#ebdbb2',
         textSecondary: '#d5c4a1',
-        textTertiary: '#928374',
+        textTertiary: '#a5988c',
         textQuaternary: '#665c54',
-        border: 'rgba(254, 128, 25, 0.12)',
+        border: 'rgba(239, 176, 124, 0.33)',
         borderSecondary: 'rgba(254, 128, 25, 0.05)',
         success: '#b8bb26',
-        error: '#fb4934',
+        error: '#fc6c5b',
         warning: '#fabd2f',
         info: '#83a598',
         isDark: true,
@@ -565,14 +642,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: 'Nord',
     description: '北极冷色调，斯堪的纳维亚极简',
     material: materials.nord,
-    antdPrimary: '#88c0d0',
-    antdPrimaryHover: { light: '#6bb3c5', dark: '#a0d0e0' },
-    antdPrimaryActive: { light: '#5a9ab0', dark: '#b8e0f0' },
+    antdPrimary: { light: '#4a6688', dark: '#88c0d0' },
     colors: {
       light: buildThemeVariables({
-        primary: '#5e81ac',
-        primaryHover: '#4a6d99',
-        primaryActive: '#3a5a88',
+        primary: '#4a6688',
+        primaryHover: '#445e7d',
+        primaryActive: '#3e5672',
         bgBase: '#eceff4',
         bgContainer: '#ffffff',
         bgElevated: '#e5e9f0',
@@ -580,12 +655,12 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         textSecondary: '#3b4252',
         textTertiary: '#4c566a',
         textQuaternary: '#6a7485',
-        border: 'rgba(94, 129, 172, 0.18)',
+        border: 'rgba(71, 88, 110, 0.46)',
         borderSecondary: 'rgba(94, 129, 172, 0.06)',
-        success: '#a3be8c',
-        error: '#bf616a',
-        warning: '#ebcb8b',
-        info: '#81a1c1',
+        success: '#5d6c50',
+        error: '#9d5057',
+        warning: '#756545',
+        info: '#54697d',
         isDark: false,
         themeHue: '136, 192, 208',
       }),
@@ -598,14 +673,14 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#3b4252',
         textPrimary: '#eceff4',
         textSecondary: '#d8dee9',
-        textTertiary: '#7b88a1',
+        textTertiary: '#a8b0c1',
         textQuaternary: '#4c566a',
-        border: 'rgba(136, 192, 208, 0.12)',
+        border: 'rgba(180, 208, 216, 0.33)',
         borderSecondary: 'rgba(136, 192, 208, 0.05)',
         success: '#a3be8c',
-        error: '#bf616a',
+        error: '#d9a2a7',
         warning: '#ebcb8b',
-        info: '#81a1c1',
+        info: '#99b3cd',
         isDark: true,
         themeHue: '136, 192, 208',
       }),
@@ -617,27 +692,25 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: 'Catppuccin',
     description: '柔暖 pastel 色调，社区最爱',
     material: materials.catppuccin,
-    antdPrimary: '#cba6f7',
-    antdPrimaryHover: { light: '#b88ef5', dark: '#ddb6f7' },
-    antdPrimaryActive: { light: '#a070e0', dark: '#e8c8f8' },
+    antdPrimary: { light: '#8136e3', dark: '#cba6f7' },
     colors: {
       light: buildThemeVariables({
-        primary: '#8839ef',
-        primaryHover: '#7a2bd9',
-        primaryActive: '#6a1fc0',
+        primary: '#8136e3',
+        primaryHover: '#7732d1',
+        primaryActive: '#6d2dbf',
         bgBase: '#f0f1f5',
         bgContainer: '#ffffff',
         bgElevated: '#e6e9ef',
         textPrimary: '#4c4f69',
-        textSecondary: '#5c5f77',
-        textTertiary: '#6c6f85',
+        textSecondary: '#535671',
+        textTertiary: '#63667a',
         textQuaternary: '#7c7f93',
-        border: 'rgba(136, 57, 239, 0.15)',
+        border: 'rgba(92, 52, 144, 0.41)',
         borderSecondary: 'rgba(136, 57, 239, 0.06)',
-        success: '#40a02b',
-        error: '#d20f39',
-        warning: '#df8e1d',
-        info: '#1e66f5',
+        success: '#2f7620',
+        error: '#ce0f38',
+        warning: '#8f5b13',
+        info: '#1c5ee1',
         isDark: false,
         themeHue: '203, 166, 247',
       }),
@@ -650,9 +723,9 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#313244',
         textPrimary: '#cdd6f4',
         textSecondary: '#bac2de',
-        textTertiary: '#6c7086',
+        textTertiary: '#9a9cac',
         textQuaternary: '#45475a',
-        border: 'rgba(203, 166, 247, 0.12)',
+        border: 'rgba(214, 195, 236, 0.30)',
         borderSecondary: 'rgba(203, 166, 247, 0.05)',
         success: '#a6e3a1',
         error: '#f38ba8',
@@ -669,9 +742,7 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
     name: '极简',
     description: '高级灰白与 OLED 纯黑，极简克制之美',
     material: materials.zen,
-    antdPrimary: '#374151',
-    antdPrimaryHover: { light: '#6b7280', dark: '#d1d5db' },
-    antdPrimaryActive: { light: '#4b5563', dark: '#e5e7eb' },
+    antdPrimary: { light: '#374151', dark: '#9ca3af' },
     colors: {
       light: buildThemeVariables({
         primary: '#374151',
@@ -681,15 +752,15 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgContainer: '#ffffff',
         bgElevated: '#f3f4f6',
         textPrimary: 'rgba(17, 24, 39, 0.90)',
-        textSecondary: 'rgba(17, 24, 39, 0.68)',
-        textTertiary: 'rgba(17, 24, 39, 0.48)',
+        textSecondary: 'rgba(17, 24, 39, 0.76)',
+        textTertiary: 'rgba(17, 24, 39, 0.61)',
         textQuaternary: 'rgba(17, 24, 39, 0.28)',
-        border: 'rgba(0, 0, 0, 0.06)',
+        border: 'rgba(0, 0, 0, 0.29)',
         borderSecondary: 'rgba(0, 0, 0, 0.03)',
-        success: '#10b981',
-        error: '#ef4444',
-        warning: '#f59e0b',
-        info: '#6b7280',
+        success: '#0b7e58',
+        error: '#c93939',
+        warning: '#986207',
+        info: '#686f7c',
         isDark: false,
         themeHue: '55, 65, 81',
       }),
@@ -702,9 +773,9 @@ export const themes: Record<ThemeName, ThemeDefinition> = {
         bgElevated: '#111111',
         textPrimary: 'rgba(255, 255, 255, 0.92)',
         textSecondary: 'rgba(255, 255, 255, 0.60)',
-        textTertiary: 'rgba(255, 255, 255, 0.38)',
+        textTertiary: 'rgba(255, 255, 255, 0.47)',
         textQuaternary: 'rgba(255, 255, 255, 0.20)',
-        border: 'rgba(255, 255, 255, 0.06)',
+        border: 'rgba(255, 255, 255, 0.25)',
         borderSecondary: 'rgba(255, 255, 255, 0.03)',
         success: '#34d399',
         error: '#f87171',

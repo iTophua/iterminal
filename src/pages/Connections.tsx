@@ -1034,7 +1034,7 @@ function Connections() {
                                 {conn.group}
                               </Tag>
                               {conn.tags.slice(0, 2).map(tag => (
-                                <Tag key={tag} className="tag-enhanced" style={{ background: 'var(--color-primary)', border: 'none', color: '#fff' }}>
+                                <Tag key={tag} className="tag-enhanced" style={{ background: 'var(--color-primary)', border: 'none', color: 'var(--color-text-inverse)' }}>
                                   {tag}
                                 </Tag>
                               ))}
@@ -1308,9 +1308,9 @@ function Connections() {
             border: '1px solid var(--color-border)',
             lineHeight: 1.8
           }}>
-            <div><span style={{ color: '#00b96b' }}>键值对:</span> 名称: xxx / 地址: xxx / 端口: 22 / 用户: xxx / 密码: xxx</div>
-            <div><span style={{ color: '#1890ff' }}>SSH URL:</span> ssh://user@host:port 或 user@host</div>
-            <div><span style={{ color: '#faad14' }}>一行式:</span> 名称|地址|端口|用户|密码</div>
+            <div><span style={{ color: 'var(--color-primary)' }}>键值对:</span> 名称: xxx / 地址: xxx / 端口: 22 / 用户: xxx / 密码: xxx</div>
+            <div><span style={{ color: 'var(--color-info)' }}>SSH URL:</span> ssh://user@host:port 或 user@host</div>
+            <div><span style={{ color: 'var(--color-warning)' }}>一行式:</span> 名称|地址|端口|用户|密码</div>
           </div>
         </div>
 

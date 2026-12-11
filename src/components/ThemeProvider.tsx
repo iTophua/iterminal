@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { ConfigProvider, theme as antdTheme, App as AntdApp } from 'antd'
+import type { AliasToken, SeedToken } from 'antd/es/theme/interface'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { setTheme as setAppTheme } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { useThemeStore, getSystemTheme } from '../stores/themeStore'
 import { useTerminalStore } from '../stores/terminalStore'
-import { themes } from '../styles/themes/app-themes'
+import { readableOn, tintColor, themes } from '../styles/themes/app-themes'
 import { COCKPIT_THEMES, buildCockpitThemeDefinition } from '../styles/themes/cockpit-themes'
 import type { AppTheme, ThemeName, ThemeVariableSet } from '../types/theme'
 
@@ -192,10 +193,6 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     return () => window.removeEventListener('storage', handleStorageChange)
   }, [])
   
-  if (!hydrated) {
-    return null
-  }
-  
   const themeColors = currentThemeDef.colors[colorMode]
   const bgBase = themeColors['--color-bg-base']
   const bgContainer = themeColors['--color-bg-container']
@@ -205,13 +202,74 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   const colorTextQuaternary = themeColors['--color-text-quaternary'] || (colorMode === 'dark' ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.25)')
   const colorBorder = themeColors['--color-border']
   const colorBorderSecondary = themeColors['--color-border-secondary']
+  // antd 与用 CSS 变量画的自定义元素共用同一组值，界面上不会同时出现两种主色
+  const primary = currentThemeDef.antdPrimary[colorMode]
+  const primaryHover = themeColors['--color-primary-hover']
+  const primaryActive = themeColors['--color-primary-active']
+  const success = themeColors['--color-success']
+  const error = themeColors['--color-error']
+  const warning = themeColors['--color-warning']
+  const info = themeColors['--color-info']
+  // 主色底上的文字色。同一模式下状态色和主色的明暗方向一致，实心的状态标签、角标也用它
+  const inverse = themeColors['--color-text-inverse']
+
+  // antd 的算法会按调色板给主色、状态色另取一档（文字档取得更浅）。这里在算法算完之后
+  // 把这些值钉回主题给的，按钮、开关和自定义元素才是同一个颜色，链接也跟随主题
+  const antdAlgorithm = useMemo(() => {
+    const base = colorMode === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm
+    return (seed: SeedToken): AliasToken => {
+      // antd 的类型把算法返回值标成 MapToken，运行时其实带全部别名 token
+      const token = base(seed) as AliasToken
+      for (const [name, color] of Object.entries({ Success: success, Warning: warning, Error: error, Info: info })) {
+        // 状态色的填充档和文字档都用主题给的值；浅底、描边取它自身的半透明
+        Object.assign(token, {
+          [`color${name}`]: color,
+          [`color${name}Hover`]: color,
+          [`color${name}Active`]: color,
+          [`color${name}Text`]: color,
+          [`color${name}TextHover`]: color,
+          [`color${name}TextActive`]: color,
+          [`color${name}Bg`]: tintColor(color, 0.1),
+          [`color${name}BgHover`]: tintColor(color, 0.16),
+          [`color${name}Border`]: tintColor(color, 0.3),
+          [`color${name}BorderHover`]: tintColor(color, 0.45),
+        })
+      }
+      // 只有 error 有的两个填充态
+      Object.assign(token, {
+        colorErrorBgFilledHover: tintColor(error, 0.1),
+        colorErrorBgActive: tintColor(error, 0.16),
+      })
+      return {
+        ...token,
+        colorPrimary: primary,
+        colorPrimaryHover: primaryHover,
+        colorPrimaryActive: primaryActive,
+        colorLink: primary,
+        colorLinkHover: primaryHover,
+        colorLinkActive: primaryActive,
+        colorTextLightSolid: inverse,
+      }
+    }
+  }, [colorMode, primary, primaryHover, primaryActive, success, warning, error, info, inverse])
+
+  // 读取持久化的主题之前不渲染。必须放在所有 hook 之后，否则两次渲染的 hook 数量不一致
+  if (!hydrated) {
+    return null
+  }
 
   return (
     <ConfigProvider
       theme={{
-        algorithm: colorMode === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+        algorithm: antdAlgorithm,
         token: {
-          colorPrimary: currentThemeDef.antdPrimary,
+          // 种子色：antd 内部按色板派生的零散颜色（预设色板等）从这里取色相。
+          // 主色、状态色的填充/文字/浅底已在上面的算法里钉成主题给的值
+          colorPrimary: primary,
+          colorSuccess: success,
+          colorWarning: warning,
+          colorError: error,
+          colorInfo: info,
           colorBgBase: bgBase,
           colorBgContainer: bgContainer,
           colorBgElevated: bgElevated,
@@ -231,16 +289,16 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
         },
         components: {
           Tree: {
-            nodeSelectedBg: `${currentThemeDef.antdPrimary}26`,
+            nodeSelectedBg: `${primary}26`,
             nodeSelectedColor: colorMode === 'dark' ? '#fff' : 'rgba(0, 0, 0, 0.88)',
-            directoryNodeSelectedBg: `${currentThemeDef.antdPrimary}26`,
+            directoryNodeSelectedBg: `${primary}26`,
             directoryNodeSelectedColor: colorMode === 'dark' ? '#fff' : 'rgba(0, 0, 0, 0.88)',
           },
           Tabs: {
-            itemSelectedColor: currentThemeDef.antdPrimary,
-            itemHoverColor: currentThemeDef.antdPrimaryHover[colorMode],
-            itemActiveColor: currentThemeDef.antdPrimary,
-            inkBarColor: currentThemeDef.antdPrimary,
+            itemSelectedColor: primary,
+            itemHoverColor: primaryHover,
+            itemActiveColor: primary,
+            inkBarColor: primary,
           },
           Card: {
             colorBgContainer: bgElevated,
@@ -260,19 +318,22 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
             defaultColor: colorText,
             defaultBorderColor: colorBorder,
             defaultHoverBg: bgContainer,
-            defaultHoverBorderColor: currentThemeDef.antdPrimary,
-            defaultHoverColor: currentThemeDef.antdPrimaryHover[colorMode],
+            defaultHoverBorderColor: primary,
+            defaultHoverColor: primaryHover,
             defaultActiveBg: bgBase,
-            defaultActiveBorderColor: currentThemeDef.antdPrimaryActive[colorMode],
-            primaryShadow: `0 2px 8px ${currentThemeDef.antdPrimary}40`,
+            defaultActiveBorderColor: primaryActive,
+            primaryShadow: `0 2px 8px ${primary}40`,
+            // 实心按钮上的文字：按底色亮度选黑或白
+            primaryColor: inverse,
+            dangerColor: readableOn(error),
           },
           Input: {
             colorBgContainer: bgContainer,
             colorBorder: colorBorder,
             colorText: colorText,
-            activeBorderColor: currentThemeDef.antdPrimary,
-            hoverBorderColor: currentThemeDef.antdPrimaryHover[colorMode],
-            activeShadow: `0 0 0 2px ${currentThemeDef.antdPrimary}20`,
+            activeBorderColor: primary,
+            hoverBorderColor: primaryHover,
+            activeShadow: `0 0 0 2px ${primary}20`,
             borderRadius: 6,
           },
           Modal: {
@@ -289,11 +350,11 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
           Menu: {
             itemBg: 'transparent',
             itemColor: colorTextSecondary,
-            itemHoverBg: `${currentThemeDef.antdPrimary}10`,
-            itemHoverColor: currentThemeDef.antdPrimary,
-            itemSelectedBg: `${currentThemeDef.antdPrimary}15`,
-            itemSelectedColor: currentThemeDef.antdPrimary,
-            itemActiveBg: `${currentThemeDef.antdPrimary}08`,
+            itemHoverBg: `${primary}10`,
+            itemHoverColor: primary,
+            itemSelectedBg: `${primary}15`,
+            itemSelectedColor: primary,
+            itemActiveBg: `${primary}08`,
             subMenuItemBg: 'transparent',
             itemBorderRadius: 6,
             itemMarginInline: 8,
@@ -303,13 +364,13 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
             colorBgContainer: bgContainer,
             colorBorder: colorBorder,
             colorText: colorText,
-            activeBorderColor: currentThemeDef.antdPrimary,
-            hoverBorderColor: currentThemeDef.antdPrimaryHover[colorMode],
-            activeOutlineColor: `${currentThemeDef.antdPrimary}20`,
+            activeBorderColor: primary,
+            hoverBorderColor: primaryHover,
+            activeOutlineColor: `${primary}20`,
             borderRadius: 6,
-            optionSelectedBg: `${currentThemeDef.antdPrimary}18`,
+            optionSelectedBg: `${primary}18`,
             optionSelectedColor: colorText,
-            optionActiveBg: `${currentThemeDef.antdPrimary}0D`,
+            optionActiveBg: `${primary}0D`,
             selectorBg: bgContainer,
           },
           Tag: {
@@ -319,23 +380,23 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
             borderRadius: 4,
           },
           Badge: {
-            colorError: '#ff4d4f',
-            colorSuccess: '#52c41a',
-            colorWarning: '#faad14',
-            colorInfo: currentThemeDef.antdPrimary,
+            colorError: error,
+            colorSuccess: success,
+            colorWarning: warning,
+            colorInfo: info,
           },
           Slider: {
-            trackBg: currentThemeDef.antdPrimary,
-            trackHoverBg: currentThemeDef.antdPrimaryHover[colorMode],
-            handleColor: currentThemeDef.antdPrimary,
-            handleActiveColor: currentThemeDef.antdPrimaryActive[colorMode],
-            dotActiveBorderColor: currentThemeDef.antdPrimary,
+            trackBg: primary,
+            trackHoverBg: primaryHover,
+            handleColor: primary,
+            handleActiveColor: primaryActive,
+            dotActiveBorderColor: primary,
             railBg: colorBorderSecondary,
             railHoverBg: colorBorder,
           },
           Switch: {
-            colorPrimary: currentThemeDef.antdPrimary,
-            colorPrimaryHover: currentThemeDef.antdPrimaryHover[colorMode],
+            colorPrimary: primary,
+            colorPrimaryHover: primaryHover,
           },
           Tooltip: {
             colorBgSpotlight: colorMode === 'dark' ? '#2a2a2a' : '#333',
@@ -348,18 +409,18 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
           Drawer: {
             colorBgElevated: bgContainer,
             colorIcon: colorTextSecondary,
-            colorIconHover: currentThemeDef.antdPrimary,
+            colorIconHover: primary,
           },
           Dropdown: {
             colorBgElevated: bgElevated,
-            controlItemBgHover: `${currentThemeDef.antdPrimary}10`,
-            controlItemBgActive: `${currentThemeDef.antdPrimary}18`,
+            controlItemBgHover: `${primary}10`,
+            controlItemBgActive: `${primary}18`,
           },
           Spin: {
-            colorPrimary: currentThemeDef.antdPrimary,
+            colorPrimary: primary,
           },
           Progress: {
-            colorInfo: currentThemeDef.antdPrimary,
+            colorInfo: primary,
             remainingColor: colorBorderSecondary,
           },
           Table: {
@@ -370,29 +431,30 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
             headerBg: bgElevated,
             headerColor: colorText,
             headerSplitColor: colorBorder,
-            rowHoverBg: `${currentThemeDef.antdPrimary}08`,
-            rowSelectedBg: `${currentThemeDef.antdPrimary}12`,
-            rowSelectedHoverBg: `${currentThemeDef.antdPrimary}18`,
+            rowHoverBg: `${primary}08`,
+            rowSelectedBg: `${primary}12`,
+            rowSelectedHoverBg: `${primary}18`,
             colorText: colorText,
             colorTextSecondary: colorTextSecondary,
             cellPaddingBlockSM: 4,
             cellPaddingInlineSM: 8,
           },
           Radio: {
-            colorPrimary: currentThemeDef.antdPrimary,
-            buttonCheckedBg: `${currentThemeDef.antdPrimary}20`,
-            buttonSolidCheckedBg: currentThemeDef.antdPrimary,
-            buttonSolidCheckedHoverBg: currentThemeDef.antdPrimaryHover[colorMode],
-            buttonSolidCheckedColor: '#ffffff',
+            colorPrimary: primary,
+            colorPrimaryHover: primaryHover,
+            buttonCheckedBg: `${primary}20`,
+            buttonSolidCheckedBg: primary,
+            buttonSolidCheckedHoverBg: primaryHover,
+            buttonSolidCheckedColor: inverse,
           },
           Checkbox: {
-            colorPrimary: currentThemeDef.antdPrimary,
-            colorPrimaryHover: currentThemeDef.antdPrimaryHover[colorMode],
-            colorPrimaryBorder: currentThemeDef.antdPrimary,
+            colorPrimary: primary,
+            colorPrimaryHover: primaryHover,
+            colorPrimaryBorder: primary,
           },
           Upload: {
-            colorPrimary: currentThemeDef.antdPrimary,
-            colorPrimaryHover: currentThemeDef.antdPrimaryHover[colorMode],
+            colorPrimary: primary,
+            colorPrimaryHover: primaryHover,
           },
           Skeleton: {
             color: colorBorderSecondary,

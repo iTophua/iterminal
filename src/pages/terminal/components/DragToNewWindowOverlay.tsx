@@ -38,7 +38,7 @@ export function DragToNewWindowOverlay({
       <div
         style={{
           background: 'var(--color-primary)',
-          color: 'var(--color-bg-base)',
+          color: 'var(--color-text-inverse)',
           padding: '12px 24px',
           borderRadius: 8,
           fontSize: 14,

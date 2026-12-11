@@ -26,10 +26,12 @@
       })();
     </script>
     <style>
+      /* 默认主题「默认」的回退值，只为主题脚本注入前避免闪屏。
+           与 src/styles/themes/app-themes.ts 保持一致，themes 的对比度测试会核对 */
       :root, [data-theme='light'] {
-        --color-primary: #00b96b;
-        --color-primary-hover: #00a35e;
-        --color-primary-active: #008f51;
+        --color-primary: #007a47;
+        --color-primary-hover: #007041;
+        --color-primary-active: #00673b;
         --color-bg-base: #f8faf9;
         --color-bg-surface: #f5f5f5;
         --color-bg-container: #ffffff;
@@ -37,15 +39,15 @@
         --color-bg-floating: #ffffff;
         --color-bg-overlay: #ffffff;
         --color-text: rgba(0, 0, 0, 0.88);
-        --color-text-secondary: rgba(0, 0, 0, 0.65);
-        --color-text-tertiary: rgba(0, 0, 0, 0.45);
-        --color-text-quaternary: rgba(0, 0, 0, 0.25);
-        --color-border: rgba(0, 0, 0, 0.12);
+        --color-text-secondary: rgba(0, 0, 0, 0.72);
+        --color-text-tertiary: rgba(0, 0, 0, 0.55);
+        --color-text-quaternary: rgba(0, 0, 0, 0.30);
+        --color-border: rgba(0, 0, 0, 0.29);
         --color-border-secondary: rgba(0, 0, 0, 0.06);
-        --color-success: #52c41a;
-        --color-error: #ff4d4f;
-        --color-warning: #faad14;
-        --color-info: #1677ff;
+        --color-success: #237804;
+        --color-error: #cf1322;
+        --color-warning: #8f5e00;
+        --color-info: #0958d9;
         --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
         --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.06), 0 2px 4px -2px rgba(0, 0, 0, 0.04);
       }
@@ -61,14 +63,14 @@
         --color-bg-overlay: #2c3832;
         --color-text: rgba(255, 255, 255, 0.88);
         --color-text-secondary: rgba(255, 255, 255, 0.65);
-        --color-text-tertiary: rgba(255, 255, 255, 0.45);
+        --color-text-tertiary: rgba(255, 255, 255, 0.48);
         --color-text-quaternary: rgba(255, 255, 255, 0.25);
-        --color-border: rgba(255, 255, 255, 0.12);
+        --color-border: rgba(255, 255, 255, 0.23);
         --color-border-secondary: rgba(255, 255, 255, 0.06);
         --color-success: #52c41a;
         --color-error: #ff4d4f;
         --color-warning: #faad14;
-        --color-info: #1677ff;
+        --color-info: #4096ff;
         --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.15);
         --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.2), 0 2px 4px -2px rgba(0, 0, 0, 0.15);
       }

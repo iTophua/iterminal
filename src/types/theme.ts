@@ -441,10 +441,8 @@ export interface AppThemeDefinition {
   name: string
   description: string
   material: ThemeMaterial
-  /** Ant Design 主题主色 */
-  antdPrimary: string
-  antdPrimaryHover: Record<AppTheme, string>
-  antdPrimaryActive: Record<AppTheme, string>
+  /** Ant Design 主题主色，按明暗各一档，与对应模式的 CSS 主色一致 */
+  antdPrimary: Record<AppTheme, string>
   colors: {
     light: ThemeVariableSet
     dark: ThemeVariableSet

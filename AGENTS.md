@@ -476,7 +476,9 @@ useAppInitialization 执行初始化步骤
 - 组件使用函数式组件 + hooks
 - 状态管理使用 Zustand
 - 连接数据通过 `src/services/database.ts` 存储到后端 SQLite
-- 样式内联，主题色 `#00b96b`，背景 `#1E1E1E`
+- 样式内联，颜色用主题变量 `var(--color-*)`，不写死色值；主题定义在 `src/styles/themes/`（`app-themes.ts` 每套配色 × 明暗，`cockpit-themes.ts` 驾驶舱）
+- 主题颜色有可读性底线，改完跑 `src/styles/themes/__tests__/contrast.test.ts`：文字各层 / 主色 / 状态色在三层背景上 ≥ 4.5:1，边框 ≥ 2:1
+- 主色、状态色的实心底上，文字用 `var(--color-text-inverse)`，不要写死 `#fff`（深色主题的主色偏亮，白字看不清）
 - TypeScript strict 模式
 
 **后端 (Rust + russh):**
