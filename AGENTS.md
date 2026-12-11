@@ -497,7 +497,8 @@ useAppInitialization 执行初始化步骤
 - **不要**使用 `entry.metadata().await` - russh-sftp 直接返回 FileAttributes
 - **不要**使用 `location.state` 传递分组 - 使用 URL 查询参数
 - **不要**频繁发送进度事件 - 限制在每 200ms 一次
-- **不要**在公开仓库修改 `license.rs` 的 `SECRET_KEY` - Pro 版在私有仓库
+- **不要**把商业版的 `license.rs`（带 `SECRET_KEY`）提交进公开仓库 - Pro 版在私有仓库，由 `build-pro.sh` 构建时临时注入再还原
+- **不要**用 `git add -A` / `git commit -a` - 按文件名显式 `git add`；商业版构建期间主仓库工作区里就是带密钥的 `license.rs`。提交前钩子（`.githooks/pre-commit`）和 CI 会用 `scripts/check-license-stub.sh` 校验它是 Free stub
 - **不要**跳过 License 连接数检查 - 免费版限制 3 个连接
 - **不要**直接构建商业版 - 使用 `../iterminal-pro/scripts/build-pro.sh`
 - **不要**为新窗口创建独立的简化版组件 - 复用 `Terminal.tsx`
@@ -540,11 +541,11 @@ npm run test:e2e
 - 连接数据存储在后端 SQLite，密码使用 AES-256-GCM 加密
 - Shell 输出通过 Events 推送，事件名格式 `shell-output-{shellId}`
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
-- 无 CI/CD 配置（无 .github 目录）
+- CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
 - 测试覆盖: 前端 135 tests, 后端 38 tests, E2E 18 tests
 - russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+；`app_instance.rs` 用标准库文件锁 `File::try_lock`，需要 Rust 1.89+（以 1.89 为准）
 - License 系统: 免费版 3 连接限制，付费版无限连接
-- 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)
+- 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)；克隆后先执行一次 `git config core.hooksPath .githooks` 启用提交前校验
 - MCP server 内置于应用可执行文件：`iterminal --mcp`（stdio）/ `--mcp-sse`，Rust 实现，运行不需要 Node.js；接入方式为设置页"复制安装指令"（agent 自安装，command 直接指向可执行文件）。旧版注册（node + ~/.iterminal/bin/mcp-launcher.mjs）由 app 启动时改写成转调原生 server（mcp_register.rs，只有正式构建维护）
 - 应用没开时，工具调用会在后台把它拉起来（mcp/autostart.rs）：GUI 进程启动时占 `~/.iterminal/app-<端口>.lock`（app_instance.rs），MCP 靠它区分「没启动」和「在运行但 MCP 服务没开」，后者尊重设置、不启动也不替用户开开关。只有工具调用会触发拉起（`ApiClient::for_tool_calls`），resources/list 不会；指定了 ITERMINAL_API_BASE（契约测试的假应用）时不拉起
 - 开发构建与正式版按同一套 `cfg!(debug_assertions)` 区分：API 端口 27150 / 27149、数据库 `iterminal-dev.db` / `iterminal.db`、token 文件 `~/.iterminal/mcp_token-dev` / `mcp_token`（路径函数在 api.rs 的 `mcp_token_file_path`，MCP 侧共用同一个）、实例锁 `app-<端口>.lock`。旧版启动器只有正式构建维护。两个构建可以同时运行，新增这类本机共享状态时要跟着分开

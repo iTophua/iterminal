@@ -35,6 +35,10 @@ jobs:
           node-version: '24'
           cache: pnpm
 
+      # 商业版打包会把带签名密钥的 license.rs 临时换进工作区，构建期间提交就会漏进公开仓库（a4e8f88 漏过一次）
+      - name: license.rs 必须是 Free stub
+        run: bash scripts/check-license-stub.sh
+
       - name: 安装依赖
         run: pnpm install
 

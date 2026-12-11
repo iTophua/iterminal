@@ -1,0 +1,4 @@
+#!/bin/bash
+# 提交前校验 license.rs 是 Free stub。钩子目录不在版本库里，所以放在这里、用 core.hooksPath 指过来；
+# 克隆后执行一次：git config core.hooksPath .githooks
+bash scripts/check-license-stub.sh --staged
