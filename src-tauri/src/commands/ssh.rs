@@ -1024,6 +1024,10 @@ pub async fn get_shell(id: String, app: AppHandle) -> Result<String, String> {
     let connection_id = id.clone();
 
     tokio::spawn(async move {
+        let mut detector = crate::commands::zmodem::ZmodemDetector::new();
+        let mut zm_in_tx: Option<mpsc::Sender<Vec<u8>>> = None;
+        let mut zm_out_rx: Option<mpsc::Receiver<Vec<u8>>> = None;
+
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => break,
@@ -1034,7 +1038,35 @@ pub async fn get_shell(id: String, app: AppHandle) -> Result<String, String> {
                     }
                 }
 
+                zm_bytes = async {
+                    match zm_out_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match zm_bytes {
+                        Some(bytes) => {
+                            if let Err(e) = channel.data(&bytes[..]).await {
+                                eprintln!("ZMODEM write error for {}: {}", shell_id_clone, e);
+                                zm_in_tx = None;
+                                zm_out_rx = None;
+                                detector.reset();
+                            }
+                        }
+                        None => {
+                            // ZMODEM 会话结束，切回普通终端模式
+                            zm_in_tx = None;
+                            zm_out_rx = None;
+                            detector.reset();
+                        }
+                    }
+                }
+
                 Some(data) = write_rx.recv() => {
+                    // ZMODEM 进行中忽略普通键盘输入（避免干扰二进制协议流）
+                    if zm_in_tx.is_some() {
+                        continue;
+                    }
                     if let Err(e) = channel.data(&data[..]).await {
                         eprintln!("Write error for {}: {}", shell_id_clone, e);
                         cleanup_connection(&connection_id).await;
@@ -1049,9 +1081,44 @@ pub async fn get_shell(id: String, app: AppHandle) -> Result<String, String> {
                 msg = channel.wait() => {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
-                            let data_str = String::from_utf8_lossy(&data).to_string();
-                            let event_name = format!("shell-output-{}", shell_id_clone);
-                            let _ = app_handle.emit(&event_name, &data_str);
+                            if let Some(tx) = zm_in_tx.as_ref() {
+                                if tx.send(data.to_vec()).await.is_ok() {
+                                    continue;
+                                }
+                                zm_in_tx = None;
+                                zm_out_rx = None;
+                                detector.reset();
+                            }
+
+                            match detector.feed(&data) {
+                                crate::commands::zmodem::DetectOutput::Normal(out) => {
+                                    if !out.is_empty() {
+                                        let data_str = String::from_utf8_lossy(&out).to_string();
+                                        let event_name = format!("shell-output-{}", shell_id_clone);
+                                        let _ = app_handle.emit(&event_name, &data_str);
+                                    }
+                                }
+                                crate::commands::zmodem::DetectOutput::Triggered { leading, kind, wire } => {
+                                    if !leading.is_empty() {
+                                        let data_str = String::from_utf8_lossy(&leading).to_string();
+                                        let event_name = format!("shell-output-{}", shell_id_clone);
+                                        let _ = app_handle.emit(&event_name, &data_str);
+                                    }
+                                    let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(64);
+                                    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(64);
+                                    zm_in_tx = Some(in_tx);
+                                    zm_out_rx = Some(out_rx);
+                                    crate::commands::zmodem::spawn_session(
+                                        shell_id_clone.clone(),
+                                        connection_id.clone(),
+                                        kind,
+                                        wire,
+                                        in_rx,
+                                        out_tx,
+                                        app_handle.clone(),
+                                    );
+                                }
+                            }
                         }
                         Some(ChannelMsg::Eof) => {
                             let event_name = format!("shell-output-{}", shell_id_clone);

@@ -54,6 +54,8 @@ rmcp = { version = "0.16", default-features = false, features = ["server"] }
 futures = "0.3"
 # 本地终端（Local Shell）：跨平台 PTY（macOS zsh / Linux bash / Windows PowerShell）
 portable-pty = "0.8"
+# ZMODEM（rz / sz）：纯状态机、零额外依赖，直接驱动 SSH 字节流
+zmodem2 = "0.7"
 
 [features]
 default = ["custom-protocol"]

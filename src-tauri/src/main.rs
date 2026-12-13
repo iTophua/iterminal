@@ -173,6 +173,8 @@ fn main() {
             iterminal::commands::sync::test_webdav_sync,
             iterminal::commands::sync::push_webdav_sync,
             iterminal::commands::sync::pull_webdav_sync,
+            iterminal::commands::zmodem::zmodem_respond,
+            iterminal::commands::zmodem::zmodem_cancel,
         ])
         .setup(|app| {
             if let Err(e) = iterminal::commands::db::init_database(app.handle().clone()) {

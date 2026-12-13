@@ -13,6 +13,7 @@ const McpLogs = lazy(() => import('./pages/McpLogs'))
 const TerminalWindowPage = lazy(() => import('./pages/TerminalWindow'))
 import { useTerminalStore, type SplitPane } from './stores/terminalStore'
 import { useUpdateStore } from './stores/updateStore'
+import { ZmodemHandler } from './components/ZmodemHandler'
 // 设置弹窗提升到全局层：驾驶舱布局隐藏侧边栏后仍可打开设置
 const SettingsPanel = lazy(() => import('./components/SettingsPanel'))
 import { invoke } from '@tauri-apps/api/core'
@@ -550,6 +551,7 @@ function MainApp() {
       <SessionSaver />
       <MenuActionHandler />
       <McpConnectionHandler />
+      <ZmodemHandler />
       <Suspense fallback={null}>
         <SettingsPanel visible={settingsVisible} onClose={() => useTerminalStore.getState().setSettingsVisible(false)} />
       </Suspense>

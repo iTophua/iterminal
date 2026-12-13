@@ -18,3 +18,4 @@ pub mod system;
 pub mod updater;
 pub mod window;
 pub mod window_theme;
+pub mod zmodem;
