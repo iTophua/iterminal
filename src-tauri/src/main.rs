@@ -87,6 +87,7 @@ fn main() {
             iterminal::commands::sftp::discard_transfer_partial,
             iterminal::commands::sftp::is_directory,
             iterminal::commands::sftp::is_local_directory,
+            iterminal::commands::sftp::list_local_directory,
             iterminal::commands::sftp::search_files,
             iterminal::commands::sftp::extract_file,
             iterminal::commands::system::get_system_fonts,

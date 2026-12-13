@@ -15,6 +15,7 @@ import {
   FolderAddOutlined,
   SearchOutlined,
   CloseOutlined,
+  ColumnWidthOutlined,
   UnorderedListOutlined,
   PartitionOutlined,
 } from '@ant-design/icons'
@@ -31,6 +32,7 @@ import {
   ConflictModal,
 } from './fileManager/Modals'
 import { ContextMenu } from './fileManager/ContextMenu'
+import { DualPaneView } from './fileManager/DualPaneView'
 import { FileList } from './fileManager/FileList'
 import { useFileManager } from './fileManager/hooks/useFileManager'
 import { useFileOperations } from './fileManager/hooks/useFileOperations'
@@ -59,6 +61,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
   })
   const [sortField, setSortField] = useState<'name' | 'size' | 'modified' | null>(null)
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
+  const [dualPane, setDualPane] = useState(false)
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('iterminal:file-manager-dual-pane', { detail: dualPane }))
+    return () => {
+      window.dispatchEvent(new CustomEvent('iterminal:file-manager-dual-pane', { detail: false }))
+    }
+  }, [dualPane])
 
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -390,6 +400,23 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
             }}
           />
         </Tooltip>
+        <Tooltip title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}>
+          <Button
+            size="small"
+            type={dualPane ? 'primary' : 'default'}
+            icon={<ColumnWidthOutlined />}
+            onClick={() => setDualPane(v => !v)}
+            style={
+              dualPane
+                ? undefined
+                : {
+                    background: 'transparent',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text-tertiary)',
+                  }
+            }
+          />
+        </Tooltip>
         <div style={{ flex: 1 }} />
         <Tooltip title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}>
           <Button
@@ -511,7 +538,23 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
         </div>
       )}
 
-      <div ref={treeContainerRef} style={{ flex: 1, minHeight: 0 }}>
+      <div ref={treeContainerRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {dualPane ? (
+          <DualPaneView
+            connectionId={connectionId}
+            remotePath={currentPath}
+            remoteNodes={viewMode === 'tree' && treeData.length === 1 && treeData[0].children ? treeData[0].children : treeData}
+            remoteLoading={loading}
+            showHidden={showHidden}
+            onRemoteNavigate={(path) => {
+              store.setCurrentPath(connectionId, path)
+              loadDirectory(path, true)
+            }}
+            onRemoteRefresh={refreshCurrent}
+            onUploadFile={transfer.uploadFile}
+            onUploadFolder={transfer.uploadFolder}
+          />
+        ) : (
         <FileList
           loading={loading}
           treeData={treeData}
@@ -533,6 +576,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
           }}
           dragTargetPath={dragDrop.dragTargetPath}
         />
+        )}
       </div>
 
       <ContextMenu

@@ -2501,6 +2501,89 @@ pub async fn is_local_directory(path: String) -> Result<bool, String> {
     Ok(metadata.is_dir())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_directory: bool,
+    pub size: u64,
+    pub modified: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalDirListing {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub entries: Vec<LocalFileEntry>,
+}
+
+/// 列出本地目录内容（供 SFTP 本地-远程双栏视图使用）
+#[tauri::command]
+pub async fn list_local_directory(
+    path: Option<String>,
+    show_hidden: Option<bool>,
+) -> Result<LocalDirListing, String> {
+    let show_hidden = show_hidden.unwrap_or(false);
+    let target = match path.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
+        _ => dirs::home_dir().ok_or_else(|| "无法定位本地主目录".to_string())?,
+    };
+
+    let canonical = tokio::fs::canonicalize(&target)
+        .await
+        .unwrap_or(target);
+
+    let mut read_dir = tokio::fs::read_dir(&canonical)
+        .await
+        .map_err(|e| format!("读取本地目录失败: {e}"))?;
+
+    let mut entries = Vec::new();
+    while let Some(entry) = read_dir
+        .next_entry()
+        .await
+        .map_err(|e| format!("遍历本地目录失败: {e}"))?
+    {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| chrono::DateTime::from_timestamp(d.as_secs() as i64, 0))
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+
+        entries.push(LocalFileEntry {
+            name,
+            path: entry.path().to_string_lossy().to_string(),
+            is_directory: meta.is_dir(),
+            size: if meta.is_dir() { 0 } else { meta.len() },
+            modified,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_directory
+            .cmp(&a.is_directory)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    let parent_path = canonical
+        .parent()
+        .map(|p| p.to_string_lossy().to_string());
+
+    Ok(LocalDirListing {
+        current_path: canonical.to_string_lossy().to_string(),
+        parent_path,
+        entries,
+    })
+}
+
 pub async fn close_sftp_session(connection_id: &str) {
     SFTP_SESSIONS.write().await.remove(connection_id);
 }

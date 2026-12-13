@@ -544,6 +544,15 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
 
   // AI 面板可拖拽宽度（其他面板仍用固定 360）
   const [aiPanelWidth, setAiPanelWidth] = useState(440)
+  const [fileManagerDualPane, setFileManagerDualPane] = useState(false)
+
+  useEffect(() => {
+    const onDualPane = (e: Event) => {
+      setFileManagerDualPane(Boolean((e as CustomEvent<boolean>).detail))
+    }
+    window.addEventListener('iterminal:file-manager-dual-pane', onDualPane)
+    return () => window.removeEventListener('iterminal:file-manager-dual-pane', onDualPane)
+  }, [])
   const [aiResizing, setAiResizing] = useState(false)
   const aiResizingRef = useRef(false)
   const aiPanelWidthRef = useRef(aiPanelWidth)
@@ -3076,8 +3085,10 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         width: (() => {
           const anyOpen = monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible
           if (!anyOpen) return 0
-          // AI 面板用可拖拽宽度，其他面板固定 360
-          return (aiChatVisible && aiEnabled) ? aiPanelWidth : 360
+          // AI 面板用可拖拽宽度，双栏文件管理用 680，其他面板固定 360
+          if (aiChatVisible && aiEnabled) return aiPanelWidth
+          if (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane) return 680
+          return 360
         })(),
         height: '100%',
         flexShrink: 0,
