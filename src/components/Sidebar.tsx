@@ -1,10 +1,11 @@
-import { Layout, Menu, Badge } from 'antd'
+import { Layout, Menu, Badge, Tooltip } from 'antd'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { CloudServerOutlined, DesktopOutlined, CodeOutlined, SwapOutlined, SettingOutlined, GithubOutlined, ThunderboltOutlined, FileTextOutlined } from '@ant-design/icons'
-import { useState, useEffect, useMemo } from 'react'
+import { CloudServerOutlined, DesktopOutlined, CodeOutlined, SwapOutlined, SettingOutlined, GithubOutlined, ThunderboltOutlined, FileTextOutlined, RocketOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
+import { useEffect, useMemo } from 'react'
 import { open } from '@tauri-apps/plugin-shell'
 import { useTerminalStore } from '../stores/terminalStore'
 import { useTransferStore } from '../stores/transferStore'
+import { useUpdateStore } from '../stores/updateStore'
 import { STORAGE_KEYS } from '../config/constants'
 
 const { Sider } = Layout
@@ -12,17 +13,21 @@ const { Sider } = Layout
 function Sidebar() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [collapsed, setCollapsed] = useState(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED)
-    return saved ? JSON.parse(saved) : false
-  })
-
+  const collapsed = useTerminalStore(state => state.sidebarCollapsed)
+  const setSidebarCollapsed = useTerminalStore(state => state.setSidebarCollapsed)
   const connections = useTerminalStore(state => state.allConnections)
   const connectedCount = useTerminalStore(state => state.connectedConnections.length)
   const transferringCount = useTransferStore(state => state.transferringCount)
-  const storeSidebarCollapsed = useTerminalStore(state => state.sidebarCollapsed)
-  const setSidebarCollapsed = useTerminalStore(state => state.setSidebarCollapsed)
   const setSettingsVisible = useTerminalStore(state => state.setSettingsVisible)
+  const updateInfo = useUpdateStore(state => state.updateInfo)
+  const updateStatus = useUpdateStore(state => state.status)
+  const hasUpdate = Boolean(updateInfo?.has_update)
+
+  const openAboutUpdate = () => {
+    localStorage.setItem('iterminal_settings_category', 'about')
+    window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
+    setSettingsVisible(true)
+  }
 
   const groups = useMemo(() => {
     const uniqueGroups = [...new Set(connections.map(c => c.group))]
@@ -38,14 +43,22 @@ function Sidebar() {
   }, [connections])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, JSON.stringify(collapsed))
-  }, [collapsed])
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED)
+      if (saved !== null) {
+        const parsed = JSON.parse(saved)
+        if (typeof parsed === 'boolean' && parsed !== collapsed) {
+          setSidebarCollapsed(parsed)
+        }
+      }
+    } catch {}
+    // 仅挂载时从 localStorage 恢复一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
-    if (storeSidebarCollapsed !== collapsed) {
-      setCollapsed(storeSidebarCollapsed)
-    }
-  }, [storeSidebarCollapsed, collapsed])
+    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, JSON.stringify(collapsed))
+  }, [collapsed])
 
   const selectedKey = useMemo(() => {
     if (location.pathname !== '/connections') {
@@ -147,73 +160,126 @@ function Sidebar() {
     color: 'var(--color-text)',
   }
 
+  const isMac = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().indexOf('MAC') >= 0
+
+  const toggleCollapse = () => {
+    setSidebarCollapsed(!collapsed)
+  }
+
   return (
     <Sider
-      width={160}
-      collapsedWidth={48}
+      width={196}
+      collapsedWidth={0}
       collapsible
       collapsed={collapsed}
-      onCollapse={(collapsed) => setCollapsed(collapsed)}
+      onCollapse={(next) => setSidebarCollapsed(next)}
       style={{
-        background: 'var(--color-bg-elevated)',
-        borderRight: '1px solid var(--color-border)',
+        background: 'transparent',
+        borderRight: 'none',
+        flexShrink: 0,
+        overflow: 'hidden',
       }}
       trigger={null}
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-        {/* 标题和折叠按钮 */}
+        {/* 顶部拖拽区：macOS 红绿灯落在左上角（收起宽度 78px 完全包住红绿灯不盖卡片） */}
         <div
+          data-tauri-drag-region
           style={{
-            height: 48,
+            height: isMac && collapsed ? 68 : 42,
             display: 'flex',
-            alignItems: 'center',
+            alignItems: isMac && collapsed ? 'flex-end' : 'center',
             justifyContent: collapsed ? 'center' : 'space-between',
-            padding: collapsed ? 0 : '0 16px',
-            borderBottom: '1px solid var(--color-border)',
-            cursor: 'pointer',
+            padding: collapsed
+              ? (isMac ? '0 0 4px 0' : '0')
+              : (isMac ? '0 8px 0 76px' : '0 12px'),
             flexShrink: 0,
-          }}
-          onClick={() => {
-            const newState = !collapsed
-            setCollapsed(newState)
-            setSidebarCollapsed(newState)
-          }}
+            userSelect: 'none',
+            WebkitAppRegion: 'drag',
+          } as React.CSSProperties}
         >
-          <div className="sidebar-logo" style={{ color: 'var(--color-primary)' }}>
-            <div className="sidebar-logo-icon">
-              <ThunderboltOutlined />
-            </div>
-            {!collapsed && (
-              <span className="gradient-text" style={{ fontSize: 16, fontWeight: 700 }}>
+          {!collapsed && !isMac && (
+            <div className="sidebar-logo" style={{ color: 'var(--color-primary)', pointerEvents: 'none' }}>
+              <div className="sidebar-logo-icon">
+                <ThunderboltOutlined />
+              </div>
+              <span className="gradient-text" style={{ fontSize: 15, fontWeight: 700 }}>
                 iTerminal
               </span>
-            )}
-          </div>
-          {!collapsed && (
-            <span style={{ color: 'var(--color-text-tertiary)', fontSize: 13, transition: 'transform 0.3s ease', transform: collapsed ? 'rotate(180deg)' : 'none' }}>←</span>
+            </div>
           )}
+          <Tooltip title={collapsed ? '展开侧栏' : '收起侧栏'} placement="right">
+            <button
+              type="button"
+              className="classic-sidebar-toggle"
+              onClick={toggleCollapse}
+              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            >
+              {collapsed ? <MenuUnfoldOutlined style={{ fontSize: 14 }} /> : <MenuFoldOutlined style={{ fontSize: 14 }} />}
+            </button>
+          </Tooltip>
         </div>
 
         {/* 主导航菜单 */}
-        <div style={{ flex: 1, overflow: 'auto' }}>
+        <div style={{ flex: 1, overflow: 'auto', padding: '0 4px' }}>
           <Menu
             mode="inline"
             selectedKeys={[selectedKey]}
-            style={menuBaseStyle}
+            style={{ ...menuBaseStyle, background: 'transparent' }}
             items={mainMenuItems}
             onClick={(e) => handleMainMenuClick(e.key)}
           />
         </div>
 
-        {/* 底部分隔线 */}
-        <div style={{ borderTop: '1px solid var(--color-border)', margin: '0 12px' }} />
+        {/* 新版本提示条（有新版本时显示） */}
+        {hasUpdate && updateInfo && (
+          <div style={{ padding: collapsed ? '6px 8px' : '6px 10px', flexShrink: 0 }}>
+            <Tooltip
+              title={
+                updateStatus === 'ready'
+                  ? `v${updateInfo.latest_version} 已下载就绪，点击立即更新`
+                  : `发现新版本 v${updateInfo.latest_version}，点击查看更新`
+              }
+              placement="right"
+            >
+              <button
+                type="button"
+                onClick={openAboutUpdate}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: collapsed ? 'center' : 'flex-start',
+                  gap: 6,
+                  padding: collapsed ? '6px 0' : '6px 10px',
+                  borderRadius: 8,
+                  border: '1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)',
+                  background: 'var(--color-primary-subtle)',
+                  color: 'var(--color-primary)',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <Badge dot color="var(--color-success)" offset={collapsed ? [0, 0] : undefined}>
+                  <RocketOutlined style={{ fontSize: 13, color: 'var(--color-primary)' }} />
+                </Badge>
+                {!collapsed && (
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {updateStatus === 'ready' ? `v${updateInfo.latest_version} 就绪` : `新版本 v${updateInfo.latest_version}`}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          </div>
+        )}
 
         {/* 底部菜单：设置 + GitHub */}
-        <div style={{ flexShrink: 0 }}>
+        <div style={{ flexShrink: 0, padding: '4px 4px 8px' }}>
           <Menu
             mode="inline"
             selectedKeys={[]}
-            style={menuBaseStyle}
+            style={{ ...menuBaseStyle, background: 'transparent' }}
             items={bottomMenuItems}
             onClick={(e) => handleBottomMenuClick(e.key)}
           />

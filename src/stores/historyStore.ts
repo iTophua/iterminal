@@ -1,11 +1,15 @@
 import { create } from 'zustand'
 import { CommandRecord } from '../types/history'
-import { loadCommandHistory, saveCommandToHistory, clearCommandHistory, matchHistory, sortHistory, readShellHistory } from '../services/historyService'
+import { loadCommandHistory, loadAllCommandHistory, saveCommandToHistory, clearCommandHistory, matchHistory, sortHistory, readShellHistory } from '../services/historyService'
 import { shouldSaveCommand } from '../constants/commandBlacklist'
 import { buildImportedHistory } from '../utils/shellHistory'
 
 interface HistoryState {
   caches: Map<string, CommandRecord[]>
+  /** 跨所有连接的全局命令历史缓存：打通各环境的命令建议 */
+  globalCache: CommandRecord[]
+  globalLoaded: boolean
+  globalLoading: boolean
   loading: Map<string, boolean>
   suggestions: CommandRecord[]
   selectedIndex: number
@@ -17,6 +21,7 @@ interface HistoryState {
   importAttempts: Map<string, boolean>
 
   loadHistory: (connectionId: string) => Promise<void>
+  loadGlobalHistory: () => Promise<void>
   addCommand: (connectionId: string, text: string) => Promise<void>
   clearConnectionHistory: (connectionId: string) => void
   /** 读取服务器上的 shell 历史，导入为该连接的命令提示候选 */
@@ -33,6 +38,9 @@ interface HistoryState {
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
   caches: new Map(),
+  globalCache: [],
+  globalLoaded: false,
+  globalLoading: false,
   loading: new Map(),
   suggestions: [],
   selectedIndex: 0,
@@ -41,7 +49,28 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   importedHistory: new Map(),
   importAttempts: new Map(),
 
+  loadGlobalHistory: async () => {
+    const { globalLoaded, globalLoading } = get()
+    if (globalLoaded || globalLoading) return
+
+    set({ globalLoading: true })
+    try {
+      const history = await loadAllCommandHistory()
+      set({
+        globalCache: sortHistory(history),
+        globalLoaded: true,
+        globalLoading: false,
+      })
+    } catch (error) {
+      console.error('[HistoryStore] Failed to load global history:', error)
+      set({ globalLoading: false })
+    }
+  },
+
   loadHistory: async (connectionId: string) => {
+    // 同步预热全环境命令历史（只加载一次）
+    void get().loadGlobalHistory()
+
     const { caches, loading } = get()
     
     // 已有缓存，不重复加载
@@ -105,8 +134,19 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       
       const newCaches = new Map(state.caches)
       newCaches.set(connectionId, sortedCache)
+
+      // 同步更新全局历史，让其他环境立刻也能获得该命令建议
+      const globalIdx = state.globalCache.findIndex(r => r.text === cleanText)
+      const nextGlobal = globalIdx >= 0
+        ? state.globalCache.map((r, i) =>
+            i === globalIdx ? { ...r, timestamp: Date.now(), count: r.count + 1 } : r
+          )
+        : [{ text: cleanText, timestamp: Date.now(), count: 1 }, ...state.globalCache]
       
-      return { caches: newCaches }
+      return {
+        caches: newCaches,
+        globalCache: sortHistory(nextGlobal).slice(0, 2000),
+      }
     })
     
     saveCommandToHistory(connectionId, cleanText).catch(err => {

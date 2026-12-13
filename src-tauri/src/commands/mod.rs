@@ -13,5 +13,6 @@ pub mod sftp;
 pub mod ssh;
 pub mod ssh_config;
 pub mod system;
+pub mod updater;
 pub mod window;
 pub mod window_theme;

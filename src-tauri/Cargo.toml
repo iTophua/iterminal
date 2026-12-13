@@ -1,6 +1,6 @@
 [package]
 name = "iterminal"
-version = "2.3.3"
+version = "0.1.0"
 description = "SSH Connection Manager"
 authors = ["iTerminal"]
 edition = "2021"

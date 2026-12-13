@@ -13,6 +13,16 @@ export async function loadCommandHistory(connectionId: string): Promise<CommandR
   }
 }
 
+export async function loadAllCommandHistory(): Promise<CommandRecord[]> {
+  try {
+    const records = await invoke<CommandRecord[]>('get_all_command_history')
+    return (records || []).filter(cmd => !cmd.text.includes('\t'))
+  } catch (error) {
+    console.error('[HistoryService] Failed to load global history:', error)
+    return []
+  }
+}
+
 /**
  * 读取服务器上的 shell 历史文件（~/.bash_history 等）的末尾内容。
  * 文件不存在时后端直接跳过，返回的列表里没有它。

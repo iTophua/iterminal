@@ -905,12 +905,42 @@ pub fn update_connection_order(order: Vec<(String, i32)>) -> Result<bool, String
 }
 
 const MAX_HISTORY_PER_CONNECTION: i32 = 1000;
+const MAX_GLOBAL_HISTORY: i32 = 2000;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct CommandHistoryRecord {
     pub text: String,
     pub timestamp: i64,
     pub count: i32,
+}
+
+#[tauri::command]
+pub fn get_all_command_history() -> Result<Vec<CommandHistoryRecord>, String> {
+    let conn = get_db()?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT text, MAX(timestamp) AS timestamp, SUM(count) AS count
+             FROM command_history
+             GROUP BY text
+             ORDER BY timestamp DESC
+             LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let records = stmt
+        .query_map(rusqlite::params![MAX_GLOBAL_HISTORY], |row| {
+            Ok(CommandHistoryRecord {
+                text: row.get(0)?,
+                timestamp: row.get(1)?,
+                count: row.get(2)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    Ok(records)
 }
 
 #[tauri::command]

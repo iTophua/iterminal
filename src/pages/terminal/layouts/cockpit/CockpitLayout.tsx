@@ -11,6 +11,7 @@ import {
   FileTextOutlined,
   FolderOutlined,
   RobotOutlined,
+  RocketOutlined,
   SearchOutlined,
   SettingOutlined,
   ShrinkOutlined,
@@ -28,6 +29,7 @@ import {
 } from '../../../../stores/terminalStore'
 import { useHistoryStore } from '../../../../stores/historyStore'
 import { useLicenseStore } from '../../../../stores/licenseStore'
+import { useUpdateStore } from '../../../../stores/updateStore'
 import { useTransferStore } from '../../../../stores/transferStore'
 import { listSnippets } from '../../../../services/snippets'
 import { getAllSessions } from '../../../../utils/paneUtils'
@@ -133,6 +135,15 @@ export function CockpitLayout({
   const setActiveSession = useTerminalStore(s => s.setActiveSession)
   const setSettingsVisible = useTerminalStore(s => s.setSettingsVisible)
   const transferTasks = useTerminalStore(s => s.transferTasks)
+  const updateInfo = useUpdateStore(s => s.updateInfo)
+  const updateStatus = useUpdateStore(s => s.status)
+  const hasUpdate = Boolean(updateInfo?.has_update)
+
+  const openAboutUpdate = useCallback(() => {
+    localStorage.setItem('iterminal_settings_category', 'about')
+    window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
+    setSettingsVisible(true)
+  }, [setSettingsVisible])
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const [canvasSize, setCanvasSize] = useState({ w: 900, h: 600 })
@@ -370,6 +381,21 @@ export function CockpitLayout({
           <button className="ck-icon-btn" title="连接管理" onClick={openManage}>
             <AppstoreOutlined style={{ fontSize: 14 }} />
           </button>
+          {hasUpdate && updateInfo && (
+            <button
+              className="ck-icon-btn on"
+              title={
+                updateStatus === 'ready'
+                  ? `v${updateInfo.latest_version} 已下载就绪，点击立即更新`
+                  : `发现新版本 v${updateInfo.latest_version}，点击查看更新`
+              }
+              onClick={openAboutUpdate}
+              style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, fontWeight: 500 }}
+            >
+              <RocketOutlined style={{ fontSize: 12 }} />
+              <span>{updateStatus === 'ready' ? '更新就绪' : `v${updateInfo.latest_version}`}</span>
+            </button>
+          )}
           <button className="ck-icon-btn" title="设置" onClick={() => setSettingsVisible(true)}>
             <SettingOutlined style={{ fontSize: 14 }} />
           </button>

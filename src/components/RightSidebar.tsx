@@ -57,10 +57,10 @@ export function RightSidebar({
     <div
       className="right-sidebar"
       style={{
-        width: 32,
+        width: 34,
         height: '100%',
-        background: 'var(--color-bg-elevated)',
-        borderLeft: '1px solid var(--color-border)',
+        background: 'color-mix(in srgb, var(--color-bg-elevated) 55%, var(--color-bg-container))',
+        borderLeft: '1px solid var(--hairline-border)',
         display: 'flex',
         flexDirection: 'column',
         flexShrink: 0,
@@ -89,7 +89,7 @@ export function RightSidebar({
         <div
           style={{
             height: 1,
-            background: 'var(--color-border)',
+            background: 'var(--hairline-border)',
             margin: '0 6px',
           }}
         />
@@ -102,7 +102,7 @@ export function RightSidebar({
           alignItems: 'center',
           padding: showFullscreen ? '8px 0' : '36px 0 8px 0',
           gap: 8,
-          background: 'var(--color-bg-elevated)',
+          background: 'transparent',
         }}
       >
         {connectionId && (

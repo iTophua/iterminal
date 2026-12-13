@@ -1,7 +1,7 @@
 import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Layout, Modal, Button, Space, Spin, message } from 'antd'
+import { Layout, Modal, Button, Space, Spin, Tooltip, message } from 'antd'
+import { MenuUnfoldOutlined } from '@ant-design/icons'
 import Sidebar from './components/Sidebar'
-import { TitleBar } from './components/TitleBar'
 // Connections 是首屏页面，保持静态 import；其余页面懒加载以减小启动 bundle。
 import Connections from './pages/Connections'
 import { lazy, Suspense, useEffect, useState, useRef } from 'react'
@@ -12,6 +12,7 @@ const Transfers = lazy(() => import('./pages/Transfers'))
 const McpLogs = lazy(() => import('./pages/McpLogs'))
 const TerminalWindowPage = lazy(() => import('./pages/TerminalWindow'))
 import { useTerminalStore, type SplitPane } from './stores/terminalStore'
+import { useUpdateStore } from './stores/updateStore'
 // 设置弹窗提升到全局层：驾驶舱布局隐藏侧边栏后仍可打开设置
 const SettingsPanel = lazy(() => import('./components/SettingsPanel'))
 import { invoke } from '@tauri-apps/api/core'
@@ -411,6 +412,7 @@ function SessionSaver() {
 function AnimatedPage({ show, children, padding = false }: { show: boolean; children: React.ReactNode; padding?: boolean }) {
   return (
     <div
+      className={padding ? 'classic-padded-page' : undefined}
       style={{
         position: 'absolute',
         top: 0,
@@ -531,8 +533,15 @@ function MainApp() {
   // 驾驶舱布局：终端页时驾驶舱接管整个窗口（隐藏全局侧边栏/底栏，保留窗口标题栏）
   const layoutMode = useTerminalStore(s => s.layoutMode)
   const settingsVisible = useTerminalStore(s => s.settingsVisible)
+  const sidebarCollapsed = useTerminalStore(s => s.sidebarCollapsed)
+  const setSidebarCollapsed = useTerminalStore(s => s.setSidebarCollapsed)
   const location = useLocation()
   const cockpitTakesOver = layoutMode === 'cockpit' && location.pathname === '/terminal'
+  const isMac = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().indexOf('MAC') >= 0
+
+  useEffect(() => {
+    void useUpdateStore.getState().initOnStartup()
+  }, [])
 
   return (
     <>
@@ -541,53 +550,42 @@ function MainApp() {
       <SessionSaver />
       <MenuActionHandler />
       <McpConnectionHandler />
-      {!cockpitTakesOver && <TitleBar />}
       <Suspense fallback={null}>
         <SettingsPanel visible={settingsVisible} onClose={() => useTerminalStore.getState().setSettingsVisible(false)} />
       </Suspense>
-      <Layout style={{
-        minHeight: cockpitTakesOver ? '100vh' : 'calc(100vh - 28px)',
-        background: 'var(--color-bg-container)',
-        position: 'relative',
-        zIndex: 1,
-        display: 'flex',
-        flexDirection: 'column',
-      }}>
-
-        <Layout style={{ flex: 1, display: 'flex' }}>
-          {!cockpitTakesOver && <Sidebar />}
-
-          <MainContent />
-        </Layout>
-
-        {!cockpitTakesOver && (
-        <div className="footer-bar" style={{
-          height: 32,
+      <Layout
+        className={cockpitTakesOver ? undefined : 'classic-shell'}
+        style={{
+          height: '100vh',
+          background: cockpitTakesOver ? 'var(--color-bg-container)' : undefined,
+          position: 'relative',
+          zIndex: 1,
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: 'var(--color-text-tertiary)',
-          fontSize: 12,
-          gap: 8,
-        }}>
-          <span style={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            background: 'var(--color-primary)',
-            display: 'inline-block',
-            opacity: 0.7,
-          }} />
-          <span className="gradient-text" style={{ fontWeight: 500, letterSpacing: 0.3 }}>iTerminal - SSH 连接管理器 ©2026</span>
-          <span style={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            background: 'var(--color-primary)',
-            display: 'inline-block',
-            opacity: 0.7,
-          }} />
-        </div>
+          flexDirection: 'row',
+          overflow: 'hidden',
+        }}
+      >
+        {!cockpitTakesOver && <Sidebar />}
+
+        {cockpitTakesOver ? (
+          <MainContent />
+        ) : (
+          <div
+            className={`classic-main-card${sidebarCollapsed ? ' classic-main-card--collapsed' : ''}${isMac ? ' classic-main-card--mac' : ''}`}
+          >
+            {sidebarCollapsed && (
+              <Tooltip title="展开侧栏" placement="right">
+                <button
+                  type="button"
+                  className="classic-sidebar-toggle classic-floating-expand-btn"
+                  onClick={() => setSidebarCollapsed(false)}
+                >
+                  <MenuUnfoldOutlined style={{ fontSize: 14 }} />
+                </button>
+              </Tooltip>
+            )}
+            <MainContent />
+          </div>
         )}
       </Layout>
     </>

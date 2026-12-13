@@ -466,14 +466,18 @@ body {
 }
 
 /* Card 类型 Tabs 激活状态样式 */
+.ant-tabs-card > .ant-tabs-nav::before {
+  border-bottom-color: var(--hairline-border) !important;
+}
+
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active {
   background: var(--color-bg-container) !important;
   border-bottom-color: var(--color-bg-container) !important;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab {
-  background: var(--color-bg-elevated) !important;
-  border-color: var(--color-border) !important;
+  background: transparent !important;
+  border-color: var(--hairline-border) !important;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
@@ -482,6 +486,7 @@ body {
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover {
   color: var(--color-primary-hover) !important;
+  background: var(--state-hover-bg) !important;
 }
 
 /* Terminal container */
@@ -1091,16 +1096,16 @@ body {
    ============================================ */
 
 .connection-tabs-bar {
-  border-bottom: 1px solid var(--color-border);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  border-bottom: 1px solid var(--hairline-border);
+  box-shadow: none;
 }
 
 .connection-tabs-bar .ant-tabs-tab {
   padding: 4px 10px !important;
-  margin: 0 1px 0 0 !important;
+  margin: 0 2px 0 0 !important;
   font-size: 13px;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0 !important;
-  transition: all 0.2s ease;
+  border-radius: 6px 6px 0 0 !important;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .connection-tabs-bar .ant-tabs-tab:not(.ant-tabs-tab-active) {
@@ -1122,11 +1127,11 @@ body {
   height: 2px !important;
   border-radius: 1px;
   background: var(--color-primary) !important;
-  box-shadow: 0 0 8px var(--color-primary-glow);
+  box-shadow: none;
 }
 
 .connection-tabs-bar .ant-tabs-nav::before {
-  border-bottom-color: var(--color-border) !important;
+  border-bottom: none !important;
 }
 
 /* ============================================
@@ -1134,26 +1139,13 @@ body {
    ============================================ */
 
 .ant-tabs-tab {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.15s ease, color 0.15s ease;
   position: relative;
   overflow: hidden;
 }
 
 .ant-tabs-tab::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  width: 0;
-  height: 2px;
-  background: var(--color-primary);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  transform: translateX(-50%);
-  box-shadow: 0 0 8px var(--color-primary);
-}
-
-.ant-tabs-tab-active::after {
-  width: 100%;
+  display: none;
 }
 
 /* ============================================
@@ -2449,4 +2441,168 @@ body {
 }
 .cm-scroller::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ==================== 经典布局：左侧外壳包右侧悬浮卡片 ==================== */
+:root {
+  --hairline-border: color-mix(in srgb, var(--color-border) 38%, transparent);
+}
+
+[data-theme="dark"] {
+  --hairline-border: color-mix(in srgb, var(--color-border) 28%, transparent);
+}
+
+.classic-shell {
+  background: var(--color-bg-elevated);
+  border-radius: 12px;
+}
+
+.classic-main-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 4px 4px 4px 0;
+  border-radius: 10px;
+  background: var(--color-bg-container);
+  border: 1px solid var(--hairline-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.classic-main-card.classic-main-card--collapsed {
+  margin: 4px;
+}
+
+.classic-floating-expand-btn {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  z-index: 60;
+}
+
+.classic-main-card--mac .classic-floating-expand-btn {
+  left: 74px;
+}
+
+/* 左侧收起时，连接 tab 栏与红绿灯/展开按钮同行，不另起一行 */
+.classic-main-card--collapsed .connection-tabs-bar {
+  padding-left: 42px !important;
+}
+
+.classic-main-card--collapsed.classic-main-card--mac .connection-tabs-bar {
+  padding-left: 108px !important;
+}
+
+/* 左侧收起时，非终端页（连接/传输/MCP日志）顶部留出红绿灯与展开按钮空间 */
+.classic-main-card--collapsed .classic-padded-page {
+  padding-top: 40px !important;
+}
+
+/* ==================== 无障碍与系统偏好 ==================== */
+:root {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.xterm-helper-textarea:focus-visible,
+.cm-content:focus-visible {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+[data-theme="dark"] .classic-main-card {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.classic-sidebar-toggle {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  -webkit-app-region: no-drag;
+}
+
+.classic-sidebar-toggle:hover {
+  background: var(--color-bg-spotlight);
+  color: var(--color-text);
+}
+
+/* ==================== 设置弹窗：统一外壳包右侧悬浮卡片 ==================== */
+.settings-modal-shell {
+  display: flex;
+  height: 540px;
+  background: var(--color-bg-elevated);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-modal-sidebar {
+  width: 156px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 0 10px;
+  background: transparent;
+}
+
+.settings-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  padding: 2px 18px 12px;
+  user-select: none;
+}
+
+.settings-modal-card {
+  flex: 1;
+  min-width: 0;
+  margin: 6px 6px 6px 0;
+  padding: 20px 8px;
+  border-radius: 10px;
+  background: var(--color-bg-container);
+  border: 1px solid var(--hairline-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
+  overflow-y: auto;
+}
+
+[data-theme="dark"] .settings-modal-card {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.settings-modal .ant-modal-content {
+  padding: 0 !important;
+  overflow: hidden;
+  background: var(--color-bg-elevated) !important;
+  border-radius: 12px !important;
+}
+
+.settings-modal .ant-modal-close {
+  top: 12px;
+  inset-inline-end: 14px;
 }

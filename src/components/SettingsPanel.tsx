@@ -1,13 +1,15 @@
-import { Modal, Select, Slider, Typography, Button, Menu, Spin, Radio, Divider, Switch, message, Input, Tag, Space, Tooltip } from 'antd'
+import { Modal, Select, Slider, Typography, Button, Menu, Spin, Radio, Divider, Switch, message, Input, Tag, Space, Tooltip, Badge } from 'antd'
 import { useTerminalStore, type TerminalSettings, type ShortcutSettings, formatShortcutForDisplay } from '../stores/terminalStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useLicenseStore } from '../stores/licenseStore'
 import { useHistoryStore } from '../stores/historyStore'
+import { useUpdateStore } from '../stores/updateStore'
 
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, CloudServerOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import KnownHostsSettings from './KnownHostsSettings'
+import AboutSettings from './AboutSettings'
 import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
 import { COCKPIT_THEME_LIST } from '../styles/themes/cockpit-themes'
@@ -85,6 +87,19 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
     setActiveCategory(category)
     localStorage.setItem('iterminal_settings_category', category)
   }, [])
+
+  const hasUpdate = useUpdateStore(s => Boolean(s.updateInfo?.has_update))
+
+  useEffect(() => {
+    const onOpenCategory = (e: Event) => {
+      const category = (e as CustomEvent<SettingCategory>).detail
+      if (category) {
+        handleCategoryChange(category)
+      }
+    }
+    window.addEventListener('iterminal:open-settings-category', onOpenCategory)
+    return () => window.removeEventListener('iterminal:open-settings-category', onOpenCategory)
+  }, [handleCategoryChange])
   // 设置改动即时生效：直接写入 store（它负责持久化），不再有「保存 / 取消」。
   // 两个滑块拖动时先用草稿值预览，松手才真正应用到所有终端——字体、回滚缓冲区一变终端就要重排
   const [fontSizeDraft, setFontSizeDraft] = useState<number | null>(null)
@@ -1663,69 +1678,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
       case 'shortcuts':
         return renderShortcutsSettings()
       case 'about':
-        return (
-          <div style={{ padding: '0 16px' }}>
-            <div style={{ textAlign: 'center', marginBottom: 24 }}>
-              <div style={{ fontSize: 48, marginBottom: 12 }}>🖥️</div>
-              <Text strong style={{ fontSize: 20, color: 'var(--color-text)' }}>iTerminal</Text>
-              <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>v{appVersion || '...'}</Text>
-            </div>
-
-            <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-            <div style={{ marginBottom: 16 }}>
-              <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-                一款现代化的 SSH 连接管理工具，支持多会话终端、文件管理、系统监控。
-              </Text>
-            </div>
-
-            <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-            <div style={{ marginBottom: 16 }}>
-              <Text style={{ color: 'var(--color-text)', fontWeight: 500, display: 'block', marginBottom: 8 }}>
-                技术栈
-              </Text>
-              <Text type="secondary" style={{ fontSize: 13 }}>
-                Tauri 2 + React 19 + TypeScript + Rust + russh
-              </Text>
-            </div>
-
-            <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-            <div style={{ marginBottom: 16 }}>
-              <Text style={{ color: 'var(--color-text)', fontWeight: 500, display: 'block', marginBottom: 8 }}>
-                开源协议
-              </Text>
-              <Text type="secondary" style={{ fontSize: 13 }}>MIT License</Text>
-            </div>
-
-            <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-            <div>
-              <Text style={{ color: 'var(--color-text)', fontWeight: 500, display: 'block', marginBottom: 8 }}>
-                相关链接
-              </Text>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <a
-                  href="https://github.com/iTophua/iterminal"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: 'var(--color-primary)', fontSize: 13 }}
-                >
-                  🔗 GitHub 仓库
-                </a>
-                <a
-                  href="https://github.com/iTophua/iterminal/issues"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: 'var(--color-primary)', fontSize: 13 }}
-                >
-                  🐛 问题反馈
-                </a>
-              </div>
-            </div>
-          </div>
-        )
+        return <AboutSettings appVersion={appVersion} />
       default:
         return (
           <div style={{ padding: '0 16px', textAlign: 'center', color: 'var(--color-text-tertiary)', marginTop: 40 }}>
@@ -1738,23 +1691,18 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   return (
     <Modal
       className="settings-modal"
-      title="系统设置"
+      title={null}
       open={visible}
       onCancel={onClose}
       footer={null}
-      width={700}
+      width={760}
       styles={{
         body: { padding: 0 },
-        header: { borderBottom: '1px solid var(--color-border)' },
       }}
     >
-      <div style={{ display: 'flex', minHeight: 400 }}>
-        <div style={{
-          width: 140,
-          borderRight: '1px solid var(--color-border)',
-          padding: '12px 0',
-          background: 'var(--color-bg-container)',
-        }}>
+      <div className="settings-modal-shell">
+        <div className="settings-modal-sidebar">
+          <div className="settings-modal-title">系统设置</div>
           <Menu
             mode="vertical"
             selectedKeys={[activeCategory]}
@@ -1764,17 +1712,21 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
               background: 'transparent',
               border: 'none',
               color: 'var(--color-text)',
-              paddingInline: 0,
+              paddingInline: 6,
             }}
             items={SETTING_CATEGORIES.map(item => ({
               key: item.key,
-              icon: <span style={{ marginLeft: 8, display: 'inline-flex' }}>{item.icon}</span>,
-              label: item.label,
-              style: { paddingInline: 16, marginInline: 0 },
+              icon: <span style={{ display: 'inline-flex' }}>{item.icon}</span>,
+              label: item.key === 'about' && hasUpdate ? (
+                <Badge dot offset={[6, 2]} color="var(--color-primary)">
+                  <span>{item.label}</span>
+                </Badge>
+              ) : item.label,
+              style: { paddingInline: 12, marginInline: 0, borderRadius: 8 },
             }))}
           />
         </div>
-        <div style={{ flex: 1, padding: '16px 0', background: 'var(--color-bg-elevated)', maxHeight: 450, overflow: 'auto' }}>
+        <div className="settings-modal-card">
           {renderContent()}
         </div>
       </div>

@@ -145,6 +145,7 @@ fn main() {
             iterminal::commands::db::get_recent_connections,
             iterminal::commands::db::update_connection_order,
             iterminal::commands::db::get_command_history,
+            iterminal::commands::db::get_all_command_history,
             iterminal::commands::db::save_command,
             iterminal::commands::db::clear_command_history,
             iterminal::commands::db::cleanup_command_history,
@@ -155,6 +156,12 @@ fn main() {
             iterminal::commands::window::close_terminal_window,
             iterminal::commands::window::get_terminal_window_data,
             iterminal::commands::window_theme::set_window_background_color,
+            iterminal::commands::updater::check_for_updates,
+            iterminal::commands::updater::get_release_notes,
+            iterminal::commands::updater::download_update,
+            iterminal::commands::updater::get_pending_update,
+            iterminal::commands::updater::dismiss_pending_update,
+            iterminal::commands::updater::install_downloaded_update,
         ])
         .setup(|app| {
             if let Err(e) = iterminal::commands::db::init_database(app.handle().clone()) {

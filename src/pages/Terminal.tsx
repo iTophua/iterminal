@@ -1024,11 +1024,20 @@ const handlePointerUp = () => {
             }, true)
           }
 
-          // 命令提示引擎：候选来自该连接的命令历史（本应用执行过的 + 导入的服务器历史）
+          // 命令提示引擎：打通所有环境的命令历史（当前连接优先，归并全环境历史与各连接导入的服务器历史）
           const ghostEngine = new GhostTextEngine(terminal, {
             getSuggestions: input => {
-              const { caches, importedHistory } = useHistoryStore.getState()
-              return findSuggestions(input, caches.get(connId), importedHistory.get(connId))
+              const { caches, importedHistory, globalCache } = useHistoryStore.getState()
+              const otherImported = Array.from(importedHistory.entries())
+                .filter(([id]) => id !== connId)
+                .map(([, list]) => list)
+              return findSuggestions(
+                input,
+                caches.get(connId),
+                importedHistory.get(connId),
+                globalCache,
+                ...otherImported,
+              )
             },
           })
           ghostEnginesRef.current[key] = ghostEngine
@@ -3050,7 +3059,9 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         flexShrink: 0,
         overflow: 'hidden',
         transition: aiResizing ? 'none' : 'width 0.2s ease',
-        borderLeft: '1px solid var(--color-border)',
+        borderLeft: (monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible)
+          ? '1px solid var(--hairline-border)'
+          : 'none',
         position: 'relative',
       }}>
         {/* AI 面板专属拖拽手柄（仅 AI 面板打开时显示） */}
