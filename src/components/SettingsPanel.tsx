@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom'
 import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, CloudServerOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import KnownHostsSettings from './KnownHostsSettings'
 import AboutSettings from './AboutSettings'
+import HighlightRulesSettings from './HighlightRulesSettings'
 import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
 import { COCKPIT_THEME_LIST } from '../styles/themes/cockpit-themes'
@@ -564,6 +565,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           {PREVIEW_TEXT}
         </div>
       </div>
+
+      <HighlightRulesSettings />
     </div>
   )
 

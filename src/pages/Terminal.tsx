@@ -69,6 +69,7 @@ import { getAllSessions, getActiveSessionInPane, findPaneBySessionId, hasSplitCh
 import { recordConnectionHistory } from '../services/database'
 import { connectSsh, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import { createCommandTracker, CommandTracker } from '../utils/shellOutputParser'
+import { highlightTerminalChunk, isHighlightEnabled } from '../utils/terminalHighlight'
 import { matchShortcut } from '../utils/shortcutUtils'
 import { applyXtermImePatch } from '../utils/xtermImePatch'
 import { getXtermCellMetrics, isAlternateBuffer } from '../utils/xtermMetrics'
@@ -1246,7 +1247,11 @@ const handlePointerUp = () => {
               }
 
               // 回调在数据解析完成时触发，此时缓冲区已更新，可以读屏；按帧合并，见 scheduleGhostRender
-              term.write(event.payload, () => scheduleGhostRender(key))
+              const renderPayload =
+                typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
+                  ? highlightTerminalChunk(event.payload)
+                  : event.payload
+              term.write(renderPayload, () => scheduleGhostRender(key))
 
               if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
               const tracker = commandTrackersRef.current[key]
@@ -1424,7 +1429,11 @@ const handlePointerUp = () => {
               return
             }
 
-            term.write(event.payload)
+            const renderPayload =
+              typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
+                ? highlightTerminalChunk(event.payload)
+                : event.payload
+            term.write(renderPayload)
 
             if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
             const tracker = commandTrackersRef.current[key]
