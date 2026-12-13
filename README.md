@@ -97,7 +97,7 @@ iTerminal 内置原生 Rust MCP Server（支持 stdio 与 SSE），可直接接�
 - [x] **ZMODEM (`rz` / `sz`) 传输**：在不支持直连 SFTP 的跳板机/堡垒机场景下自动检测握手并弹窗收发文件
 - [x] **SFTP 断点续传**：大文件上传/下载中断（取消、断网、应用退出）后，点「重试」自动从断点继续传；源文件变了会自动从头传
 - [x] **SFTP 本地-远程双栏视图**：左右并排浏览本地与远程目录，支持一键上传与下载
-- [x] **多设备端到端加密同步**：支持 WebDAV（坚果云/Nextcloud/群晖等）经 AES-256-GCM 端到端加密上传与拉取主机配置
+- [x] **多设备端到端加密同步**：支持同步文件夹（iCloud Drive / OneDrive 等）、GitHub 私有 Gist、WebDAV 三种方式，统一经 AES-256-GCM 端到端加密上传与拉取主机配置
 - [ ] **正式代码签名与公证**：Apple Developer 公证（macOS）与代码签名（Windows），消除系统拦截提示
 
 ---

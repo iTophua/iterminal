@@ -542,13 +542,24 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     togglePortForward,
   } = useRightPanels(activeConnectionId, fileManagerVisible, setFileManagerVisible)
 
-  // AI 面板可拖拽宽度（其他面板仍用固定 360）
+  // AI 面板 & 双栏文件管理面板可拖拽宽度
   const [aiPanelWidth, setAiPanelWidth] = useState(440)
   const [fileManagerDualPane, setFileManagerDualPane] = useState(false)
+  const [fileManagerExpanded, setFileManagerExpanded] = useState(false)
+  const [dualPaneWidth, setDualPaneWidth] = useState(760)
+  const dualPaneWidthRef = useRef(dualPaneWidth)
+  dualPaneWidthRef.current = dualPaneWidth
 
   useEffect(() => {
     const onDualPane = (e: Event) => {
-      setFileManagerDualPane(Boolean((e as CustomEvent<boolean>).detail))
+      const detail = (e as CustomEvent<boolean | { dualPane: boolean; expanded: boolean }>).detail
+      if (typeof detail === 'boolean') {
+        setFileManagerDualPane(detail)
+        if (!detail) setFileManagerExpanded(false)
+      } else if (detail) {
+        setFileManagerDualPane(Boolean(detail.dualPane))
+        setFileManagerExpanded(Boolean(detail.expanded))
+      }
     }
     window.addEventListener('iterminal:file-manager-dual-pane', onDualPane)
     return () => window.removeEventListener('iterminal:file-manager-dual-pane', onDualPane)
@@ -557,6 +568,29 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const aiResizingRef = useRef(false)
   const aiPanelWidthRef = useRef(aiPanelWidth)
   aiPanelWidthRef.current = aiPanelWidth
+
+  const startDualPaneResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    aiResizingRef.current = true
+    setAiResizing(true)
+    const startX = e.clientX
+    const startWidth = dualPaneWidthRef.current
+    const onMove = (ev: MouseEvent) => {
+      if (!aiResizingRef.current) return
+      const delta = startX - ev.clientX
+      const maxW = Math.max(600, window.innerWidth - 260)
+      const newWidth = Math.max(540, Math.min(maxW, startWidth + delta))
+      setDualPaneWidth(newWidth)
+    }
+    const onUp = () => {
+      aiResizingRef.current = false
+      setAiResizing(false)
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }, [])
 
   const startAiResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
@@ -2952,8 +2986,9 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     <div style={{ height: '100%', position: 'relative', overflow: 'hidden', display: 'flex' }}>
       <div style={{
         flex: 1,
+        minWidth: 0,
         height: '100%',
-        display: 'flex',
+        display: (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && fileManagerExpanded) ? 'none' : 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
       }}>
@@ -3085,30 +3120,33 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         width: (() => {
           const anyOpen = monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible
           if (!anyOpen) return 0
-          // AI 面板用可拖拽宽度，双栏文件管理用 680，其他面板固定 360
+          // AI 面板用可拖拽宽度，双栏文件管理支持全宽/可拖拽，其他面板固定 360
           if (aiChatVisible && aiEnabled) return aiPanelWidth
-          if (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane) return 680
+          if (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane) {
+            return fileManagerExpanded ? '100%' : dualPaneWidth
+          }
           return 360
         })(),
+        flex: activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && fileManagerExpanded ? 1 : undefined,
         height: '100%',
         flexShrink: 0,
         overflow: 'hidden',
         transition: aiResizing ? 'none' : 'width 0.2s ease',
-        borderLeft: (monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible)
+        borderLeft: (monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible) && !fileManagerExpanded
           ? '1px solid var(--hairline-border)'
           : 'none',
         position: 'relative',
       }}>
-        {/* AI 面板专属拖拽手柄（仅 AI 面板打开时显示） */}
-        {aiChatVisible && aiEnabled && (
+        {/* AI 面板 / 双栏文件管理面板左侧拖拽手柄 */}
+        {((aiChatVisible && aiEnabled) || (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && !fileManagerExpanded)) && (
           <div
-            onMouseDown={startAiResize}
+            onMouseDown={aiChatVisible && aiEnabled ? startAiResize : startDualPaneResize}
             style={{
               position: 'absolute',
               left: 0,
               top: 0,
               bottom: 0,
-              width: 4,
+              width: 5,
               cursor: 'col-resize',
               zIndex: 10,
             }}

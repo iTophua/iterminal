@@ -18,6 +18,8 @@ import {
   ColumnWidthOutlined,
   UnorderedListOutlined,
   PartitionOutlined,
+  ExpandOutlined,
+  CompressOutlined,
 } from '@ant-design/icons'
 import { useTerminalStore } from '../stores/terminalStore'
 import { TreeNode } from './fileManager/types'
@@ -62,13 +64,22 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
   const [sortField, setSortField] = useState<'name' | 'size' | 'modified' | null>(null)
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [dualPane, setDualPane] = useState(false)
+  const [dualPaneExpanded, setDualPaneExpanded] = useState(false)
 
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('iterminal:file-manager-dual-pane', { detail: dualPane }))
+    window.dispatchEvent(
+      new CustomEvent('iterminal:file-manager-dual-pane', {
+        detail: { dualPane, expanded: dualPane && dualPaneExpanded },
+      })
+    )
     return () => {
-      window.dispatchEvent(new CustomEvent('iterminal:file-manager-dual-pane', { detail: false }))
+      window.dispatchEvent(
+        new CustomEvent('iterminal:file-manager-dual-pane', {
+          detail: { dualPane: false, expanded: false },
+        })
+      )
     }
-  }, [dualPane])
+  }, [dualPane, dualPaneExpanded])
 
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -256,7 +267,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
       }}
       style={{
         position: 'relative',
-        width: 360,
+        width: '100%',
         height: '100%',
         background: dragDrop.isDragOver ? 'rgba(0, 185, 107, 0.05)' : 'var(--color-bg-container)',
         borderLeft: dragDrop.isDragOver ? '3px solid var(--color-primary)' : 'none',
@@ -299,33 +310,94 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
           justifyContent: 'space-between',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ color: 'var(--color-text)', fontSize: 14, fontWeight: 500 }}>文件管理</span>
-          <Tooltip title={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}>
+          {!dualPane && (
+            <Tooltip title={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}>
+              <Button
+                size="small"
+                icon={viewMode === 'tree' ? <UnorderedListOutlined /> : <PartitionOutlined />}
+                onClick={() => {
+                  const newMode = viewMode === 'tree' ? 'list' : 'tree'
+                  setViewMode(newMode)
+                  localStorage.setItem('iterminal_file_view_mode', newMode)
+                }}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text-tertiary)',
+                }}
+              />
+            </Tooltip>
+          )}
+          <Tooltip title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}>
             <Button
               size="small"
-              icon={viewMode === 'tree' ? <UnorderedListOutlined /> : <PartitionOutlined />}
+              type={dualPane ? 'primary' : 'default'}
+              icon={<ColumnWidthOutlined />}
               onClick={() => {
-                const newMode = viewMode === 'tree' ? 'list' : 'tree'
-                setViewMode(newMode)
-                localStorage.setItem('iterminal_file_view_mode', newMode)
+                setDualPane(v => {
+                  if (v) setDualPaneExpanded(false)
+                  return !v
+                })
               }}
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text-tertiary)',
-              }}
-            />
+              style={
+                dualPane
+                  ? undefined
+                  : {
+                      background: 'transparent',
+                      border: '1px solid var(--color-border)',
+                      color: 'var(--color-text-tertiary)',
+                    }
+              }
+            >
+              {dualPane ? '双栏' : null}
+            </Button>
           </Tooltip>
         </div>
-        <Button
-          size="small"
-          icon={<ArrowRightOutlined />}
-          onClick={onClose}
-          style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }}
-        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {dualPane && (
+            <>
+              <Tooltip title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={showHidden ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+                  onClick={() => setShowHidden(!showHidden)}
+                  style={{ color: showHidden ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}
+                />
+              </Tooltip>
+              <Tooltip title="在远程当前目录新建文件夹">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<FolderAddOutlined />}
+                  onClick={() => fileOps.setNewFolderVisible(true)}
+                  style={{ color: 'var(--color-text-tertiary)' }}
+                />
+              </Tooltip>
+              <Tooltip title={dualPaneExpanded ? '还原分屏宽度' : '全宽展开双栏'}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={dualPaneExpanded ? <CompressOutlined /> : <ExpandOutlined />}
+                  onClick={() => setDualPaneExpanded(v => !v)}
+                  style={{ color: dualPaneExpanded ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}
+                />
+              </Tooltip>
+            </>
+          )}
+          <Button
+            size="small"
+            icon={<ArrowRightOutlined />}
+            onClick={onClose}
+            style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }}
+          />
+        </div>
       </div>
 
+      {!dualPane && (
+      <>
       <div
         style={{
           padding: '8px 12px',
@@ -398,23 +470,6 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
               border: '1px solid var(--color-border)',
               color: 'var(--color-text-tertiary)',
             }}
-          />
-        </Tooltip>
-        <Tooltip title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}>
-          <Button
-            size="small"
-            type={dualPane ? 'primary' : 'default'}
-            icon={<ColumnWidthOutlined />}
-            onClick={() => setDualPane(v => !v)}
-            style={
-              dualPane
-                ? undefined
-                : {
-                    background: 'transparent',
-                    border: '1px solid var(--color-border)',
-                    color: 'var(--color-text-tertiary)',
-                  }
-            }
           />
         </Tooltip>
         <div style={{ flex: 1 }} />
@@ -537,11 +592,12 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
           />
         </div>
       )}
+      </>
+      )}
 
       <div ref={treeContainerRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {dualPane ? (
           <DualPaneView
-            connectionId={connectionId}
             remotePath={currentPath}
             remoteNodes={viewMode === 'tree' && treeData.length === 1 && treeData[0].children ? treeData[0].children : treeData}
             remoteLoading={loading}
@@ -550,9 +606,12 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
               store.setCurrentPath(connectionId, path)
               loadDirectory(path, true)
             }}
+            onRemoteHome={goHome}
             onRemoteRefresh={refreshCurrent}
             onUploadFile={transfer.uploadFile}
             onUploadFolder={transfer.uploadFolder}
+            onDownloadFile={transfer.downloadFileTo}
+            onDownloadFolder={transfer.downloadFolderTo}
           />
         ) : (
         <FileList

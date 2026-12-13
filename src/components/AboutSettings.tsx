@@ -10,6 +10,7 @@ import {
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-shell'
 import { useUpdateStore, type ReleaseNote, type ReleaseNotesPage } from '../stores/updateStore'
+import appIcon from '../../src-tauri/icons/128x128@2x.png'
 
 const { Text } = Typography
 
@@ -84,7 +85,19 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
     <div style={{ padding: '0 16px' }}>
       {/* 头部版本信息 */}
       <div style={{ textAlign: 'center', marginBottom: 20 }}>
-        <div style={{ fontSize: 44, marginBottom: 8 }}>🖥️</div>
+        <img
+          src={appIcon}
+          alt="iTerminal"
+          width={64}
+          height={64}
+          draggable={false}
+          style={{
+            display: 'block',
+            margin: '0 auto 10px',
+            borderRadius: 14,
+            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.14)',
+          }}
+        />
         <Text strong style={{ fontSize: 20, color: 'var(--color-text)' }}>iTerminal</Text>
         <div style={{ marginTop: 6, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8 }}>
           <Text type="secondary">v{appVersion || '...'}</Text>

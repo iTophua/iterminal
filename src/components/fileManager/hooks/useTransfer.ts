@@ -680,6 +680,171 @@ export function useTransfer({
     handleDownload(selectedNode.path, selectedNode.title)
   }, [selectedNode, handleDownload, handleDownloadFolder, message])
 
+  const downloadFileTo = useCallback(
+    (remotePath: string, savePath: string, fileName: string, onComplete?: () => void) => {
+      const taskId = generateTaskId()
+      const now = Date.now()
+      const conn = connection
+
+      useTransferStore.getState().addRecord({
+        id: taskId,
+        connectionId,
+        connectionName: conn?.name || 'Unknown',
+        connectionHost: conn?.host || '',
+        type: 'download',
+        localPath: savePath,
+        remotePath,
+        fileName,
+        fileSize: 0,
+        transferred: 0,
+        status: 'pending',
+        startTime: now,
+      })
+
+      useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
+
+      listen<{ transferred: number; total: number }>(
+        `transfer-progress-${taskId}`,
+        (event) => {
+          const state = useTransferStore.getState()
+          const speed = calculateSpeed(taskId, event.payload.transferred)
+          state.updateProgress(taskId, event.payload.transferred, event.payload.total, undefined, undefined, speed)
+        }
+      ).then((unlistenProgress) => {
+        listen<{ success: boolean; cancelled: boolean; error?: string }>(
+          `transfer-complete-${taskId}`,
+          (event) => {
+            unlistenProgress()
+            speedSamplesRef.current.delete(taskId)
+            const result = event.payload
+            if (result.cancelled) {
+              useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
+            } else if (result.success) {
+              useTransferStore.getState().updateRecord(taskId, { status: 'completed', endTime: Date.now() })
+              message.success(`下载完成: ${fileName}`)
+              onComplete?.()
+            } else {
+              useTransferStore.getState().updateRecord(taskId, {
+                status: 'failed',
+                error: result.error || 'Unknown error',
+              })
+              message.error(`下载失败: ${result.error}`)
+            }
+          }
+        ).then((unlistenComplete) => {
+          const failWithError = (err: string) => {
+            useTransferStore.getState().updateRecord(taskId, { status: 'failed', error: err })
+            message.error(`下载失败: ${err}`)
+          }
+          const timeoutInterval = setupTransferTimeout(taskId, unlistenProgress, unlistenComplete, failWithError)
+          invoke('download_file', {
+            taskId,
+            connectionId,
+            remotePath,
+            localPath: savePath,
+          })
+            .catch((err) => {
+              clearInterval(timeoutInterval)
+              unlistenProgress()
+              unlistenComplete()
+              useTransferStore.getState().updateRecord(taskId, { status: 'failed', error: String(err) })
+              message.error(`下载失败: ${err}`)
+            })
+            .finally(() => {
+              clearInterval(timeoutInterval)
+            })
+        })
+      })
+    },
+    [connectionId, connection, message, calculateSpeed, setupTransferTimeout]
+  )
+
+  const downloadFolderTo = useCallback(
+    (remotePath: string, savePath: string, folderName: string, onComplete?: () => void) => {
+      const taskId = generateTaskId()
+      const now = Date.now()
+      const conn = connection
+
+      useTransferStore.getState().addRecord({
+        id: taskId,
+        connectionId,
+        connectionName: conn?.name || 'Unknown',
+        connectionHost: conn?.host || '',
+        type: 'download',
+        localPath: savePath,
+        remotePath,
+        fileName: folderName,
+        fileSize: 0,
+        transferred: 0,
+        status: 'pending',
+        startTime: now,
+      })
+
+      useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
+
+      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+        `transfer-progress-${taskId}`,
+        (event) => {
+          const state = useTransferStore.getState()
+          const speed = calculateSpeed(taskId, event.payload.transferred)
+          state.updateProgress(
+            taskId,
+            event.payload.transferred,
+            event.payload.total,
+            event.payload.totalFiles,
+            event.payload.completedFiles,
+            speed
+          )
+        }
+      ).then((unlistenProgress) => {
+        listen<{ success: boolean; cancelled: boolean; error?: string }>(
+          `transfer-complete-${taskId}`,
+          (event) => {
+            unlistenProgress()
+            speedSamplesRef.current.delete(taskId)
+            const result = event.payload
+            if (result.cancelled) {
+              useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
+            } else if (result.success) {
+              useTransferStore.getState().updateRecord(taskId, { status: 'completed', endTime: Date.now() })
+              message.success(`下载完成: ${folderName}`)
+              onComplete?.()
+            } else {
+              useTransferStore.getState().updateRecord(taskId, {
+                status: 'failed',
+                error: result.error || 'Unknown error',
+              })
+              message.error(`下载失败: ${result.error}`)
+            }
+          }
+        ).then((unlistenComplete) => {
+          const failWithError = (err: string) => {
+            useTransferStore.getState().updateRecord(taskId, { status: 'failed', error: err })
+            message.error(`下载失败: ${err}`)
+          }
+          const timeoutInterval = setupTransferTimeout(taskId, unlistenProgress, unlistenComplete, failWithError)
+          invoke('download_folder', {
+            taskId,
+            connectionId,
+            remotePath,
+            localPath: savePath,
+          })
+            .catch((err) => {
+              clearInterval(timeoutInterval)
+              unlistenProgress()
+              unlistenComplete()
+              useTransferStore.getState().updateRecord(taskId, { status: 'failed', error: String(err) })
+              message.error(`下载失败: ${err}`)
+            })
+            .finally(() => {
+              clearInterval(timeoutInterval)
+            })
+        })
+      })
+    },
+    [connectionId, connection, message, calculateSpeed, setupTransferTimeout]
+  )
+
   return {
     handleUploadFile,
     handleUploadFolder,
@@ -688,6 +853,8 @@ export function useTransfer({
     handleDownloadSelected,
     uploadFile,
     uploadFolder,
+    downloadFileTo,
+    downloadFolderTo,
     conflictModalVisible,
     conflictFile,
     resolveConflictDialog,

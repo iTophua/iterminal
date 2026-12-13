@@ -476,7 +476,7 @@ async fn run_send(
 
     let total_files = paths.len();
     let mut file_index = 0usize;
-    let mut current: Option<(std::fs::File, String, u64)> = None;
+    let mut current: Option<(std::fs::File, String, u64)>;
     let mut sent_files: Vec<String> = Vec::new();
     let mut finished_requested = false;
 
