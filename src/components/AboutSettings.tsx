@@ -57,7 +57,6 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
   const error = useUpdateStore(s => s.error)
   const setAutoDownload = useUpdateStore(s => s.setAutoDownload)
   const checkUpdates = useUpdateStore(s => s.checkUpdates)
-  const downloadUpdate = useUpdateStore(s => s.downloadUpdate)
   const installNow = useUpdateStore(s => s.installNow)
 
   const [releases, setReleases] = useState<ReleaseNote[]>([])
@@ -93,6 +92,7 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
   const isChecking = status === 'checking'
   const isDownloading = status === 'downloading'
   const isReady = status === 'ready'
+  const isInstalling = status === 'installing'
 
   const toggleExpand = (tag: string) => {
     setExpandedTags(prev => ({ ...prev, [tag]: !prev[tag] }))
@@ -119,8 +119,12 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
         <div style={{ marginTop: 6, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8 }}>
           <Text type="secondary">v{appVersion || '...'}</Text>
           {hasUpdate && updateInfo && (
-            <Tag color={isReady ? 'success' : 'processing'} style={{ margin: 0 }}>
-              {isReady ? `v${updateInfo.latest_version} 已就绪` : `新版本 v${updateInfo.latest_version}`}
+            <Tag color={isReady || isInstalling ? 'success' : 'processing'} style={{ margin: 0 }}>
+              {isInstalling
+                ? `正在更新到 v${updateInfo.latest_version}`
+                : isReady
+                  ? `v${updateInfo.latest_version} 已下载`
+                  : `新版本 v${updateInfo.latest_version}`}
             </Tag>
           )}
           {status === 'up-to-date' && (
@@ -145,13 +149,17 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
           <div>
             <Text strong style={{ color: 'var(--color-text)' }}>软件更新</Text>
             <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 2 }}>
-              {isReady && updateInfo
-                ? `v${updateInfo.latest_version} 已下载完成，将在下次启动时自动更新`
-                : hasUpdate && updateInfo
-                  ? `发现新版本 v${updateInfo.latest_version}（发布于 ${formatDate(updateInfo.published_at)}）`
-                  : status === 'up-to-date'
-                    ? '当前已是最新版本'
-                    : '检查 GitHub Releases 获取最新版本'}
+              {isInstalling && updateInfo
+                ? `正在安装 v${updateInfo.latest_version}，应用马上重启`
+                : isReady && updateInfo
+                  ? `v${updateInfo.latest_version} 已下载完成。点「立即更新」马上安装并重启，不点的话下次启动自动更新`
+                  : hasUpdate && updateInfo
+                    ? `发现新版本 v${updateInfo.latest_version}（发布于 ${formatDate(updateInfo.published_at)}）`
+                    : status === 'up-to-date'
+                      ? '当前已是最新版本'
+                      : status === 'unsupported'
+                        ? '开发构建不支持在线更新'
+                        : '从 GitHub Releases 检查新版本'}
             </Text>
           </div>
 
@@ -160,32 +168,23 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
               size="small"
               icon={<ReloadOutlined />}
               loading={isChecking}
-              disabled={isDownloading}
+              disabled={isDownloading || isInstalling}
               onClick={() => void checkUpdates({ silent: false })}
             >
               检查更新
             </Button>
 
-            {hasUpdate && isReady && (
+            {/* 一个按钮走完：还没下载就先下载，然后安装并重启 */}
+            {hasUpdate && (
               <Button
                 size="small"
                 type="primary"
-                icon={<RocketOutlined />}
+                icon={isInstalling ? <RocketOutlined /> : <CloudDownloadOutlined />}
+                loading={isDownloading || isInstalling}
+                disabled={isChecking}
                 onClick={() => void installNow()}
               >
-                立即更新
-              </Button>
-            )}
-
-            {hasUpdate && !isReady && (
-              <Button
-                size="small"
-                type="primary"
-                icon={<CloudDownloadOutlined />}
-                loading={isDownloading}
-                onClick={() => void downloadUpdate({ installAfterDownload: true, silent: false })}
-              >
-                {isDownloading ? '下载中...' : '立即下载更新'}
+                {isInstalling ? '正在安装...' : isDownloading ? `下载中 ${progress?.percent ?? 0}%` : '立即更新'}
               </Button>
             )}
           </div>
@@ -215,7 +214,7 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
           <div>
             <Text style={{ fontSize: 13, color: 'var(--color-text)' }}>自动下载更新</Text>
             <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-              发现新版本时后台静默下载，下次启动自动更新（也可随时手动点击立即更新）
+              发现新版本时后台静默下载，下次启动自动安装（也可随时点「立即更新」马上装）
             </Text>
           </div>
           <Switch checked={autoDownload} onChange={setAutoDownload} />

@@ -99,11 +99,20 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      # 在线更新需要带签名的更新包。这一项只在 CI 开：本机打包没有签名私钥，开了会直接报错
+      - name: Enable updater artifacts
+        shell: bash
+        run: echo '{"bundle":{"createUpdaterArtifacts":true}}' > updater-build.json
+
       - name: Build Tauri app
-        run: pnpm exec tauri build --target ${{ matrix.target }} ${{ matrix.os == 'macos-latest' && '--bundles app' || '' }}
+        run: pnpm exec tauri build --target ${{ matrix.target }} ${{ matrix.os == 'macos-latest' && '--bundles app' || '' }} --config updater-build.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: false
+          # 给更新包签名用的私钥，只存在于仓库 Secret 里；公钥写在 tauri.conf.json
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # 密钥没有设密码。显式给空值，免得 CLI 去等终端输入
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
 
       # DMG 不走 Tauri 的 bundle_dmg.sh（AppleScript 驱动 Finder 排图标，慢且依赖 GUI），
       # 用 scripts/make-dmg.sh 直接 hdiutil 生成，无背景图与图标摆位
@@ -111,6 +120,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: bash scripts/make-dmg.sh "src-tauri/target/${{ matrix.target }}/release/bundle/macos/iTerminal.app"
 
+      # *.tar.gz 和 *.sig 是在线更新用的：应用下载 tar.gz，用 .sig 校验后再安装
       - name: Upload artifacts (macOS)
         if: matrix.os == 'macos-latest'
         uses: actions/upload-artifact@v4
@@ -118,6 +128,8 @@ jobs:
           name: iterminal-${{ matrix.target }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.tar.gz
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.sig
 
       - name: Upload artifacts (Windows)
         if: matrix.os == 'windows-latest'
@@ -127,6 +139,7 @@ jobs:
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.sig
 
       - name: Upload artifacts (Linux)
         if: matrix.os == 'ubuntu-22.04'
@@ -135,7 +148,10 @@ jobs:
           name: iterminal-${{ matrix.target }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.sig
             src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.tar.gz
+            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.sig
 
   release:
     needs: build
@@ -160,6 +176,11 @@ jobs:
 
       - name: List artifacts
         run: ls -laR artifacts
+
+      # 在线更新用的清单：应用靠它发现新版本，并按平台拿到更新包地址和签名。缺平台会直接失败
+      - name: Build update manifest
+        shell: bash
+        run: node scripts/build-update-manifest.mjs artifacts "$GITHUB_REF_NAME" release-notes.md > artifacts/latest.json
 
       - name: Create Release
         uses: softprops/action-gh-release@v1

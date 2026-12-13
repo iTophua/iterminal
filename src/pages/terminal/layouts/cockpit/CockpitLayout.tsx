@@ -137,13 +137,13 @@ export function CockpitLayout({
   const transferTasks = useTerminalStore(s => s.transferTasks)
   const updateInfo = useUpdateStore(s => s.updateInfo)
   const updateStatus = useUpdateStore(s => s.status)
+  const updateProgress = useUpdateStore(s => s.progress)
   const hasUpdate = Boolean(updateInfo?.has_update)
 
-  const openAboutUpdate = useCallback(() => {
-    localStorage.setItem('iterminal_settings_category', 'about')
-    window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
-    setSettingsVisible(true)
-  }, [setSettingsVisible])
+  // 点更新入口：直接下载并更新，不打开「关于」。进度和状态显示在这个入口自己身上
+  const startUpdate = useCallback(() => {
+    void useUpdateStore.getState().installNow()
+  }, [])
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const [canvasSize, setCanvasSize] = useState({ w: 900, h: 600 })
@@ -385,15 +385,27 @@ export function CockpitLayout({
             <button
               className="ck-icon-btn on"
               title={
-                updateStatus === 'ready'
-                  ? `v${updateInfo.latest_version} 已下载就绪，点击立即更新`
-                  : `发现新版本 v${updateInfo.latest_version}，点击查看更新`
+                updateStatus === 'installing'
+                  ? '正在安装更新，应用马上重启'
+                  : updateStatus === 'downloading'
+                    ? '正在下载更新'
+                    : updateStatus === 'ready'
+                      ? `v${updateInfo.latest_version} 已下载，点击立即更新`
+                      : `发现新版本 v${updateInfo.latest_version}，点击直接下载并更新`
               }
-              onClick={openAboutUpdate}
+              onClick={startUpdate}
               style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, fontWeight: 500 }}
             >
               <RocketOutlined style={{ fontSize: 12 }} />
-              <span>{updateStatus === 'ready' ? '更新就绪' : `v${updateInfo.latest_version}`}</span>
+              <span>
+                {updateStatus === 'installing'
+                  ? '正在更新'
+                  : updateStatus === 'downloading'
+                    ? `下载中 ${updateProgress?.percent ?? 0}%`
+                    : updateStatus === 'ready'
+                      ? '更新就绪'
+                      : `v${updateInfo.latest_version}`}
+              </span>
             </button>
           )}
           <button className="ck-icon-btn" title="设置" onClick={() => setSettingsVisible(true)}>

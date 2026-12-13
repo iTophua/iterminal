@@ -36,6 +36,7 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             iterminal::commands::ssh::connect_ssh,
             iterminal::commands::ssh::disconnect_ssh,
@@ -159,12 +160,11 @@ fn main() {
             iterminal::commands::window::close_terminal_window,
             iterminal::commands::window::get_terminal_window_data,
             iterminal::commands::window_theme::set_window_background_color,
+            iterminal::commands::updater::updates_enabled,
             iterminal::commands::updater::check_for_updates,
             iterminal::commands::updater::get_release_notes,
             iterminal::commands::updater::download_update,
-            iterminal::commands::updater::get_pending_update,
-            iterminal::commands::updater::dismiss_pending_update,
-            iterminal::commands::updater::install_downloaded_update,
+            iterminal::commands::updater::install_update,
             iterminal::commands::local_shell::open_local_shell,
             iterminal::commands::local_shell::write_local_shell,
             iterminal::commands::local_shell::resize_local_shell,

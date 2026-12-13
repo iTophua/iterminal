@@ -1,0 +1,2 @@
+iTerminal updater signature test payload
+line two of the update package

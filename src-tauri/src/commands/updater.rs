@@ -1,20 +1,39 @@
-use chrono::Utc;
-use futures::StreamExt;
+//! 在线更新。
+//!
+//! 检查、下载、安装都走 Tauri 官方更新器，更新包带签名：下载完由更新器校验一次；
+//! 装之前我们自己再校验一次——更新器的 install() 不校验（它假定下载完立刻装），
+//! 而这里的包要在磁盘上留到下次启动。
+//! 历史版本的更新记录另外从 GitHub Releases 读。
+//!
+//! 流程：发现新版本 → 后台下载并缓存 → 用户点「立即更新」马上装并重启；
+//! 没点的话下次启动自动装。
+
+use base64::Engine as _;
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::AsyncWriteExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const GITHUB_REPO: &str = "iTophua/iterminal";
-const PENDING_FILE_NAME: &str = "pending.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpdateAsset {
-    pub name: String,
-    pub download_url: String,
-    pub size: u64,
-}
+const CACHE_DIR_NAME: &str = "updates";
+const CACHE_FILE_NAME: &str = "update.bin";
+const CACHE_META_NAME: &str = "cached.json";
+const AUTO_INSTALL_STATE_NAME: &str = "auto-install.json";
+/// 更新过程的流水。更新失败时用户看不到控制台，排查全靠这份日志
+const LOG_FILE_NAME: &str = "updater.log";
+/// 日志超过这个大小就从头写
+const LOG_MAX_BYTES: u64 = 256 * 1024;
+/// 0.1.1 及之前的更新器留下的标记文件，见到就清掉
+const LEGACY_PENDING_FILE_NAME: &str = "pending.json";
+/// 启动时自动安装最多试这么多次。再不行就放弃并清掉缓存，免得每次启动都重启一遍
+const MAX_AUTO_INSTALL_ATTEMPTS: u32 = 2;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// Linux 的 AppImage 有几十 MB，慢网络上要下很久，总超时放宽
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
@@ -25,8 +44,32 @@ pub struct UpdateCheckResult {
     pub release_notes: String,
     pub published_at: String,
     pub html_url: String,
-    pub asset: Option<UpdateAsset>,
+    /// 已经后台下载好、并且就是最新版本的那个更新包
     pub downloaded_file: Option<String>,
+}
+
+/// 后台下载好的更新包
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedUpdate {
+    pub version: String,
+    pub file_path: String,
+    pub file_size: u64,
+}
+
+/// 启动时自动安装的尝试记录，按目标版本记。更新真正生效之后才清零，
+/// 这样「装了却没生效」的情况不会每隔一次启动就重启一遍
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AutoInstallState {
+    version: String,
+    attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateDownloadProgress {
+    pub version: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub percent: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,29 +90,6 @@ pub struct ReleaseNotesPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingUpdate {
-    pub version: String,
-    pub file_path: String,
-    pub file_size: u64,
-    pub downloaded_at: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct UpdateDownloadProgress {
-    pub version: String,
-    pub downloaded: u64,
-    pub total: u64,
-    pub percent: u8,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
-}
-
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
@@ -79,68 +99,23 @@ struct GithubRelease {
     html_url: String,
     draft: bool,
     prerelease: bool,
-    #[serde(default)]
-    assets: Vec<GithubAsset>,
-}
-
-fn current_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn normalize_version(v: &str) -> String {
     v.trim().trim_start_matches(['v', 'V']).to_string()
 }
 
-/// 解析主.次.修订版本号（忽略 pre-release / build metadata 后缀，仅用于基础比较）
-fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
-    let clean = normalize_version(v);
-    let core = clean.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+/// 只有正式构建才更新。开发构建跑的是 target/debug 下的裸二进制，更新器会把它所在的
+/// 整个目录当成应用去替换，所以开发构建里下载和安装一律拒绝
+fn updates_supported() -> bool {
+    cfg!(not(debug_assertions))
 }
 
-/// 判断 candidate 是否严格高于 current
-pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    match (parse_semver(current), parse_semver(candidate)) {
-        (Some(cur), Some(cand)) => cand > cur,
-        _ => normalize_version(candidate) != normalize_version(current),
-    }
-}
-
-fn select_asset_for_platform(assets: &[GithubAsset], os: &str, arch: &str) -> Option<UpdateAsset> {
-    let pick = |pred: &dyn Fn(&GithubAsset) -> bool| -> Option<UpdateAsset> {
-        assets.iter().find(|a| pred(a)).map(|a| UpdateAsset {
-            name: a.name.clone(),
-            download_url: a.browser_download_url.clone(),
-            size: a.size,
-        })
-    };
-
-    match os {
-        "macos" => {
-            if arch == "aarch64" {
-                pick(&|a| {
-                    let n = a.name.to_lowercase();
-                    n.ends_with(".dmg") && (n.contains("aarch64") || n.contains("arm64"))
-                })
-                .or_else(|| pick(&|a| a.name.to_lowercase().ends_with(".dmg")))
-            } else {
-                pick(&|a| {
-                    let n = a.name.to_lowercase();
-                    n.ends_with(".dmg") && (n.contains("x64") || n.contains("x86_64"))
-                })
-                .or_else(|| pick(&|a| a.name.to_lowercase().ends_with(".dmg")))
-            }
-        }
-        "windows" => pick(&|a| a.name.to_lowercase().ends_with("-setup.exe"))
-            .or_else(|| pick(&|a| a.name.to_lowercase().ends_with(".exe")))
-            .or_else(|| pick(&|a| a.name.to_lowercase().ends_with(".msi"))),
-        "linux" => pick(&|a| a.name.to_lowercase().ends_with(".appimage"))
-            .or_else(|| pick(&|a| a.name.to_lowercase().ends_with(".deb"))),
-        _ => None,
+fn ensure_supported() -> Result<(), String> {
+    if updates_supported() {
+        Ok(())
+    } else {
+        Err("开发构建不支持在线更新".to_string())
     }
 }
 
@@ -154,47 +129,385 @@ fn updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
                 .ok_or_else(|| "无法定位应用数据目录".to_string())
         })
         .map_err(|e| format!("无法定位更新目录: {e}"))?;
-    let dir = base.join("updates");
+    let dir = base.join(CACHE_DIR_NAME);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
     Ok(dir)
 }
 
-fn pending_file_path(dir: &Path) -> PathBuf {
-    dir.join(PENDING_FILE_NAME)
+/// 往更新日志里追加一行。写不进去也不影响更新本身
+fn log_event(dir: &Path, event: impl std::fmt::Display) {
+    use std::io::Write;
+    let path = dir.join(LOG_FILE_NAME);
+    if std::fs::metadata(&path).map(|m| m.len() > LOG_MAX_BYTES).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    let _ = writeln!(file, "{} {event}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
 }
 
-fn read_pending(dir: &Path) -> Option<PendingUpdate> {
-    let path = pending_file_path(dir);
-    let content = std::fs::read_to_string(&path).ok()?;
-    let pending: PendingUpdate = serde_json::from_str(&content).ok()?;
-    let file = Path::new(&pending.file_path);
-    if !file.is_file() {
-        let _ = std::fs::remove_file(&path);
-        return None;
+fn cache_file(dir: &Path) -> PathBuf {
+    dir.join(CACHE_FILE_NAME)
+}
+
+fn cache_meta(dir: &Path) -> PathBuf {
+    dir.join(CACHE_META_NAME)
+}
+
+/// 读缓存的更新包。文件被删过或没下完整，都当作没有
+fn read_cached(dir: &Path) -> Option<CachedUpdate> {
+    let meta: CachedUpdate = serde_json::from_str(&std::fs::read_to_string(cache_meta(dir)).ok()?).ok()?;
+    let size = std::fs::metadata(cache_file(dir)).ok()?.len();
+    (meta.file_size > 0 && size == meta.file_size).then(|| CachedUpdate {
+        // 路径不信元数据里的，一律按固定位置找
+        file_path: cache_file(dir).to_string_lossy().to_string(),
+        ..meta
+    })
+}
+
+/// 写入缓存：先写临时文件再改名，中途断电也不会留下半个包
+fn write_cached(dir: &Path, bytes: &[u8], version: &str) -> Result<CachedUpdate, String> {
+    let part = dir.join(format!("{CACHE_FILE_NAME}.part"));
+    std::fs::write(&part, bytes).map_err(|e| format!("写入更新包失败: {e}"))?;
+    std::fs::rename(&part, cache_file(dir)).map_err(|e| format!("保存更新包失败: {e}"))?;
+
+    let cached = CachedUpdate {
+        version: version.to_string(),
+        file_path: cache_file(dir).to_string_lossy().to_string(),
+        file_size: bytes.len() as u64,
+    };
+    let json = serde_json::to_string_pretty(&cached).map_err(|e| e.to_string())?;
+    std::fs::write(cache_meta(dir), json).map_err(|e| format!("写入更新记录失败: {e}"))?;
+    Ok(cached)
+}
+
+/// 只清缓存的包。自动安装的尝试记录留着，否则「装了却没生效」时计数会被自己绕过去
+fn clear_cached(dir: &Path) {
+    let _ = std::fs::remove_file(cache_file(dir));
+    let _ = std::fs::remove_file(cache_meta(dir));
+    let _ = std::fs::remove_file(dir.join(format!("{CACHE_FILE_NAME}.part")));
+}
+
+fn auto_install_state_file(dir: &Path) -> PathBuf {
+    dir.join(AUTO_INSTALL_STATE_NAME)
+}
+
+fn read_auto_install_state(dir: &Path) -> Option<AutoInstallState> {
+    serde_json::from_str(&std::fs::read_to_string(auto_install_state_file(dir)).ok()?).ok()
+}
+
+/// 记一次启动时的自动安装尝试，返回这次是否还在允许的次数内。
+/// 目标版本变了（或者记录丢了）就从头数
+fn count_auto_install_attempt(dir: &Path, version: &str) -> bool {
+    let mut state = read_auto_install_state(dir)
+        .filter(|s| s.version == version)
+        .unwrap_or(AutoInstallState {
+            version: version.to_string(),
+            attempts: 0,
+        });
+    state.attempts += 1;
+    if let Ok(json) = serde_json::to_string(&state) {
+        let _ = std::fs::write(auto_install_state_file(dir), json);
     }
-    if pending.file_size > 0 {
-        let actual_size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-        if actual_size != pending.file_size {
-            let _ = std::fs::remove_file(&path);
-            return None;
+    state.attempts <= MAX_AUTO_INSTALL_ATTEMPTS
+}
+
+/// 清掉旧版更新器留下的东西：pending.json 和当时下载的安装包
+fn clean_legacy_files(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(LEGACY_PENDING_FILE_NAME));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_ours = matches!(&*name, CACHE_META_NAME | AUTO_INSTALL_STATE_NAME | LOG_FILE_NAME)
+            || name.starts_with(CACHE_FILE_NAME);
+        if !is_ours && entry.file_type().map(|t| !t.is_dir()).unwrap_or(false) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
-    Some(pending)
 }
 
-fn write_pending(dir: &Path, pending: &PendingUpdate) -> Result<(), String> {
-    let path = pending_file_path(dir);
-    let json = serde_json::to_string_pretty(pending).map_err(|e| format!("序列化更新信息失败: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("写入待更新记录失败: {e}"))
+/// 把更新器的错误翻译成给用户看的话
+fn updater_err(err: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error as E;
+    match err {
+        E::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            "没有权限替换应用。请把 iTerminal 放进「应用程序」文件夹后再试".to_string()
+        }
+        E::Minisign(_) => "更新包签名校验失败，已拒绝安装".to_string(),
+        E::TargetNotFound(target) => format!("这个平台（{target}）还没有对应的更新包"),
+        E::TargetsNotFound(targets) => format!("这个平台（{}）还没有对应的更新包", targets.join(" / ")),
+        E::ReleaseNotFound => "更新服务器没有返回版本信息".to_string(),
+        E::BinaryNotFoundInArchive => "更新包里找不到应用".to_string(),
+        E::Network(m) => format!("网络错误：{m}"),
+        E::Reqwest(ref e) if e.is_timeout() => "连接更新服务器超时".to_string(),
+        e => format!("更新失败：{e}"),
+    }
 }
 
-fn clear_pending_marker(dir: &Path) {
-    let _ = std::fs::remove_file(pending_file_path(dir));
+async fn fetch_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    app.updater_builder()
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .map_err(updater_err)?
+        .check()
+        .await
+        .map_err(updater_err)
+}
+
+fn percent_of(done: u64, total: u64) -> u8 {
+    if total == 0 {
+        0
+    } else {
+        (done.saturating_mul(100) / total).min(100) as u8
+    }
+}
+
+/// 更新公钥，写在 tauri.conf.json 的 plugins.updater.pubkey
+fn updater_pubkey(app: &AppHandle) -> Result<String, String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "更新配置里缺少公钥".to_string())
+}
+
+/// 用公钥校验更新包。公钥和签名在配置、清单里都是 base64（Tauri CLI 写出来就是这样），
+/// 解码一次才是 minisign 的内容——和更新器 download() 里的做法一致
+fn verify_signature(pubkey: &str, signature: &str, bytes: &[u8]) -> Result<(), String> {
+    let decode = |s: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(s.trim())
+            .ok()
+            .and_then(|d| String::from_utf8(d).ok())
+            .ok_or_else(|| "更新签名格式不对".to_string())
+    };
+    let public_key = PublicKey::decode(&decode(pubkey)?).map_err(|_| "更新公钥无效".to_string())?;
+    let signature = Signature::decode(&decode(signature)?).map_err(|_| "更新签名无效".to_string())?;
+    public_key
+        .verify(bytes, &signature, true)
+        .map_err(|_| "更新包签名校验失败，已拒绝安装".to_string())
+}
+
+/// 更新功能在当前构建里是否可用（前端据此决定要不要检查、要不要显示更新入口）
+#[tauri::command]
+pub fn updates_enabled() -> bool {
+    updates_supported()
+}
+
+/// 检查最新版本
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    ensure_supported()?;
+    let dir = updates_dir(&app)?;
+    clean_legacy_files(&dir);
+
+    let current = app.package_info().version.to_string();
+    let update = match fetch_update(&app).await {
+        Ok(update) => update,
+        Err(err) => {
+            log_event(&dir, format!("检查更新失败：{err}"));
+            return Err(err);
+        }
+    };
+    let Some(update) = update else {
+        log_event(&dir, format!("检查更新：v{current} 已是最新"));
+        // 已经是最新：清掉过期的缓存；自动安装的尝试记录也清零（说明上次更新真的生效了）
+        clear_cached(&dir);
+        let _ = std::fs::remove_file(auto_install_state_file(&dir));
+        return Ok(UpdateCheckResult {
+            release_name: format!("iTerminal v{current}"),
+            current_version: current.clone(),
+            latest_version: current,
+            has_update: false,
+            release_notes: String::new(),
+            published_at: String::new(),
+            html_url: format!("https://github.com/{GITHUB_REPO}/releases"),
+            downloaded_file: None,
+        });
+    };
+
+    // 缓存的不是最新那个版本（比如中间跳版本发布了）就不能再用
+    let cached = read_cached(&dir).filter(|c| c.version == update.version);
+    if cached.is_none() {
+        clear_cached(&dir);
+    }
+    log_event(
+        &dir,
+        format!(
+            "检查更新：当前 v{}，发现 v{}，{}",
+            update.current_version,
+            update.version,
+            if cached.is_some() { "更新包已经在缓存里" } else { "还没下载" }
+        ),
+    );
+
+    Ok(UpdateCheckResult {
+        current_version: update.current_version.clone(),
+        latest_version: update.version.clone(),
+        has_update: true,
+        release_name: format!("iTerminal v{}", update.version),
+        release_notes: update.body.clone().unwrap_or_default(),
+        published_at: update
+            .date
+            .and_then(|d| chrono::DateTime::from_timestamp(d.unix_timestamp(), 0))
+            .map(|d| d.to_rfc3339())
+            .unwrap_or_default(),
+        html_url: format!("https://github.com/{GITHUB_REPO}/releases/tag/v{}", update.version),
+        downloaded_file: cached.map(|c| c.file_path),
+    })
+}
+
+/// 下载更新包并缓存，过程中通过 update-download-progress 事件推送进度。
+/// 下载完更新器已经校验过签名，校验不过不会走到写缓存那一步
+#[tauri::command]
+pub async fn download_update(app: AppHandle) -> Result<CachedUpdate, String> {
+    ensure_supported()?;
+    let dir = updates_dir(&app)?;
+
+    let mut update = match fetch_update(&app).await {
+        Ok(Some(update)) => update,
+        Ok(None) => return Err("当前已是最新版本".to_string()),
+        Err(err) => {
+            log_event(&dir, format!("下载前检查更新失败：{err}"));
+            return Err(err);
+        }
+    };
+    update.timeout = Some(DOWNLOAD_TIMEOUT);
+
+    let version = update.version.clone();
+    let started = std::time::Instant::now();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let total = Arc::new(AtomicU64::new(0));
+    let last_percent = Arc::new(AtomicU64::new(u64::MAX));
+    let on_chunk = {
+        let app = app.clone();
+        let version = version.clone();
+        let downloaded = downloaded.clone();
+        let total = total.clone();
+        let last_percent = last_percent.clone();
+        move |chunk_len, content_length| {
+            if let Some(len) = content_length {
+                total.store(len, Ordering::SeqCst);
+            }
+            let done = downloaded.fetch_add(chunk_len as u64, Ordering::SeqCst) + chunk_len as u64;
+            let len = total.load(Ordering::SeqCst);
+            let percent = percent_of(done, len);
+            if u64::from(percent) != last_percent.swap(u64::from(percent), Ordering::SeqCst) {
+                let _ = app.emit(
+                    "update-download-progress",
+                    UpdateDownloadProgress {
+                        version: version.clone(),
+                        downloaded: done,
+                        total: len,
+                        percent,
+                    },
+                );
+            }
+        }
+    };
+
+    let bytes = match update.download(on_chunk, || {}).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let err = updater_err(err);
+            log_event(&dir, format!("下载 v{version} 失败：{err}"));
+            return Err(err);
+        }
+    };
+    log_event(
+        &dir,
+        format!(
+            "下载 v{version} 完成：{} 字节，签名校验通过，用时 {:.1} 秒",
+            bytes.len(),
+            started.elapsed().as_secs_f32()
+        ),
+    );
+
+    let cached = write_cached(&dir, &bytes, &version)?;
+    let _ = app.emit(
+        "update-download-progress",
+        UpdateDownloadProgress {
+            version: version.to_string(),
+            downloaded: bytes.len() as u64,
+            total: bytes.len() as u64,
+            percent: 100,
+        },
+    );
+    Ok(cached)
+}
+
+/// 安装已经下载好的更新包并重启应用。
+///
+/// `automatic` 为 true 表示是启动时的自动安装：同一个版本连续试的次数有上限，超了就放弃。
+/// 装不上（签名不对、没有权限替换应用……）时会把缓存的包清掉，下次重新下载。
+/// Windows 上安装程序会自己重启应用，这个命令不会返回
+#[tauri::command]
+pub async fn install_update(automatic: bool, app: AppHandle) -> Result<(), String> {
+    ensure_supported()?;
+    let dir = updates_dir(&app)?;
+
+    let Some(cached) = read_cached(&dir) else {
+        return Err("更新包还没下载好".to_string());
+    };
+    let update = match fetch_update(&app).await {
+        Ok(Some(update)) => update,
+        Ok(None) => return Err("当前已是最新版本".to_string()),
+        Err(err) => {
+            log_event(&dir, format!("安装前检查更新失败：{err}"));
+            return Err(err);
+        }
+    };
+    if update.version != cached.version {
+        clear_cached(&dir);
+        return Err(format!("有更新的版本 v{}，请重新下载", update.version));
+    }
+
+    if automatic && !count_auto_install_attempt(&dir, &update.version) {
+        clear_cached(&dir);
+        log_event(&dir, format!("自动安装 v{}：连续失败次数已达上限，放弃", update.version));
+        return Err(format!(
+            "自动更新连续 {} 次没有成功，已放弃。请在「关于」里手动更新",
+            MAX_AUTO_INSTALL_ATTEMPTS
+        ));
+    }
+
+    log_event(
+        &dir,
+        format!(
+            "安装 v{}（{}）",
+            update.version,
+            if automatic { "启动时自动" } else { "用户点的" }
+        ),
+    );
+    let bytes = std::fs::read(&cached.file_path).map_err(|e| format!("读取更新包失败: {e}"))?;
+    // 缓存的包在磁盘上留过一段时间，装之前用公钥重新校验，不信任下载时的结果
+    if let Err(err) = verify_signature(&updater_pubkey(&app)?, &update.signature, &bytes) {
+        clear_cached(&dir);
+        log_event(&dir, format!("安装 v{} 失败：{err}", update.version));
+        return Err(err);
+    }
+    if let Err(err) = update.install(&bytes) {
+        let err = updater_err(err);
+        clear_cached(&dir);
+        log_event(&dir, format!("安装 v{} 失败：{err}", update.version));
+        return Err(err);
+    }
+
+    clear_cached(&dir);
+    log_event(&dir, format!("安装 v{} 完成，重启应用", update.version));
+    app.restart()
 }
 
 fn build_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
-        .user_agent(format!("iTerminal/{}", current_version()))
+        .user_agent(format!("iTerminal/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15));
     if let Some(secs) = timeout_secs {
         builder = builder.timeout(Duration::from_secs(secs));
@@ -202,74 +515,6 @@ fn build_http_client(timeout_secs: Option<u64>) -> Result<reqwest::Client, Strin
     builder
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
-}
-
-fn sanitize_file_name(name: &str) -> Result<String, String> {
-    let file_name = Path::new(name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| "无效的安装包文件名".to_string())?;
-    if file_name.is_empty() || file_name == "." || file_name == ".." {
-        return Err("无效的安装包文件名".to_string());
-    }
-    Ok(file_name.to_string())
-}
-
-/// 检查最新版本（GitHub Releases）
-#[tauri::command]
-pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
-    let client = build_http_client(Some(20))?;
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("检查更新失败（网络请求异常）: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("检查更新失败（HTTP {}）", resp.status().as_u16()));
-    }
-
-    let release: GithubRelease = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析版本信息失败: {e}"))?;
-
-    let cur = current_version();
-    let latest = normalize_version(&release.tag_name);
-    let has_update = is_newer_version(&cur, &latest);
-    let asset = select_asset_for_platform(
-        &release.assets,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    );
-
-    let mut downloaded_file = None;
-    if let Ok(dir) = updates_dir(&app) {
-        if let Some(pending) = read_pending(&dir) {
-            if !is_newer_version(&cur, &pending.version) {
-                // 当前版本已经更新到 >= pending，清理旧记录与旧包
-                let _ = std::fs::remove_file(&pending.file_path);
-                clear_pending_marker(&dir);
-            } else if normalize_version(&pending.version) == latest {
-                downloaded_file = Some(pending.file_path);
-            }
-        }
-    }
-
-    Ok(UpdateCheckResult {
-        current_version: cur,
-        latest_version: latest,
-        has_update,
-        release_name: release.name.unwrap_or_else(|| release.tag_name.clone()),
-        release_notes: release.body.unwrap_or_default(),
-        published_at: release.published_at.unwrap_or_default(),
-        html_url: release.html_url,
-        asset,
-        downloaded_file,
-    })
 }
 
 /// 分页获取历史版本更新记录
@@ -324,288 +569,180 @@ pub async fn get_release_notes(
     })
 }
 
-/// 下载安装包到本地更新目录，并通过事件推送进度，完成后写入 pending.json
-#[tauri::command]
-pub async fn download_update(
-    version: String,
-    download_url: String,
-    file_name: String,
-    expected_size: Option<u64>,
-    app: AppHandle,
-) -> Result<String, String> {
-    if !download_url.starts_with("https://") {
-        return Err("仅允许从 HTTPS 地址下载更新包".to_string());
-    }
-
-    let safe_name = sanitize_file_name(&file_name)?;
-    let dir = updates_dir(&app)?;
-    let target_path = dir.join(&safe_name);
-    let norm_version = normalize_version(&version);
-
-    // 如果已完整下载，直接复用并更新 pending 记录
-    if target_path.is_file() {
-        let existing_size = std::fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
-        if expected_size.map_or(existing_size > 0, |exp| exp == 0 || existing_size == exp) {
-            let path_str = target_path.to_string_lossy().to_string();
-            write_pending(
-                &dir,
-                &PendingUpdate {
-                    version: norm_version.clone(),
-                    file_path: path_str.clone(),
-                    file_size: existing_size,
-                    downloaded_at: Utc::now().to_rfc3339(),
-                },
-            )?;
-            let _ = app.emit(
-                "update-download-progress",
-                UpdateDownloadProgress {
-                    version: norm_version,
-                    downloaded: existing_size,
-                    total: existing_size,
-                    percent: 100,
-                },
-            );
-            return Ok(path_str);
-        }
-    }
-
-    let client = build_http_client(None)?;
-    let resp = client
-        .get(&download_url)
-        .send()
-        .await
-        .map_err(|e| format!("下载更新包失败: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
-    }
-
-    let total = resp.content_length().or(expected_size).unwrap_or(0);
-    let part_path = dir.join(format!("{safe_name}.part"));
-    let mut file = tokio::fs::File::create(&part_path)
-        .await
-        .map_err(|e| format!("创建临时下载文件失败: {e}"))?;
-
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_percent: u8 = 255;
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| {
-            let _ = std::fs::remove_file(&part_path);
-            format!("下载流中断: {e}")
-        })?;
-        file.write_all(&bytes).await.map_err(|e| {
-            let _ = std::fs::remove_file(&part_path);
-            format!("写入下载文件失败: {e}")
-        })?;
-        downloaded += bytes.len() as u64;
-
-        let percent = if total > 0 {
-            ((downloaded.saturating_mul(100)) / total).min(100) as u8
-        } else {
-            0
-        };
-        if percent != last_percent {
-            last_percent = percent;
-            let _ = app.emit(
-                "update-download-progress",
-                UpdateDownloadProgress {
-                    version: norm_version.clone(),
-                    downloaded,
-                    total,
-                    percent,
-                },
-            );
-        }
-    }
-
-    file.flush()
-        .await
-        .map_err(|e| format!("刷新下载文件失败: {e}"))?;
-    drop(file);
-
-    tokio::fs::rename(&part_path, &target_path)
-        .await
-        .map_err(|e| format!("保存下载文件失败: {e}"))?;
-
-    let path_str = target_path.to_string_lossy().to_string();
-    write_pending(
-        &dir,
-        &PendingUpdate {
-            version: norm_version.clone(),
-            file_path: path_str.clone(),
-            file_size: downloaded,
-            downloaded_at: Utc::now().to_rfc3339(),
-        },
-    )?;
-
-    let _ = app.emit(
-        "update-download-progress",
-        UpdateDownloadProgress {
-            version: norm_version,
-            downloaded,
-            total: total.max(downloaded),
-            percent: 100,
-        },
-    );
-
-    Ok(path_str)
-}
-
-/// 获取已下载待安装的新版本（若当前版本已 >= pending，自动清理并返回 None）
-#[tauri::command]
-pub async fn get_pending_update(app: AppHandle) -> Result<Option<PendingUpdate>, String> {
-    let dir = updates_dir(&app)?;
-    let Some(pending) = read_pending(&dir) else {
-        return Ok(None);
-    };
-
-    if !is_newer_version(&current_version(), &pending.version) {
-        let _ = std::fs::remove_file(&pending.file_path);
-        clear_pending_marker(&dir);
-        return Ok(None);
-    }
-
-    Ok(Some(pending))
-}
-
-/// 清除待自动更新标记（保留已下载文件，避免下次启动重复弹出）
-#[tauri::command]
-pub async fn dismiss_pending_update(app: AppHandle) -> Result<(), String> {
-    let dir = updates_dir(&app)?;
-    clear_pending_marker(&dir);
-    Ok(())
-}
-
-/// 打开已下载的安装包以执行更新
-#[tauri::command]
-pub async fn install_downloaded_update(
-    file_path: Option<String>,
-    app: AppHandle,
-) -> Result<(), String> {
-    let dir = updates_dir(&app)?;
-    let target = match file_path {
-        Some(p) if !p.trim().is_empty() => PathBuf::from(p),
-        _ => read_pending(&dir)
-            .map(|p| PathBuf::from(p.file_path))
-            .ok_or_else(|| "未找到已下载的安装包".to_string())?,
-    };
-
-    if !target.is_file() {
-        clear_pending_marker(&dir);
-        return Err("安装包文件不存在，请重新下载".to_string());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&target)
-            .spawn()
-            .map_err(|e| format!("无法打开安装包: {e}"))?;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &target.to_string_lossy()])
-            .spawn()
-            .map_err(|e| format!("无法启动安装程序: {e}"))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if target
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("appimage"))
-            .unwrap_or(false)
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&target) {
-                let mut perms = meta.permissions();
-                perms.set_mode(perms.mode() | 0o111);
-                let _ = std::fs::set_permissions(&target, perms);
-            }
-        }
-        let open_target = target.parent().unwrap_or(&target);
-        std::process::Command::new("xdg-open")
-            .arg(open_target)
-            .spawn()
-            .map_err(|e| format!("无法打开安装包目录: {e}"))?;
-    }
-
-    // 消费自动更新标记，防止下次启动重复触发
-    clear_pending_marker(&dir);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_is_newer_version() {
-        assert!(is_newer_version("2.3.3", "2.3.4"));
-        assert!(is_newer_version("2.3.3", "v2.4.0"));
-        assert!(is_newer_version("2.3.3", "3.0.0"));
-        assert!(!is_newer_version("2.3.3", "2.3.3"));
-        assert!(!is_newer_version("2.3.3", "v2.3.2"));
-        assert!(!is_newer_version("2.10.0", "2.9.9"));
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "iterminal-updater-test-{}-{tag}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
-    fn test_select_asset_macos_arm64() {
-        let assets = vec![
-            GithubAsset {
-                name: "iTerminal_2.4.0_x64.dmg".into(),
-                browser_download_url: "https://example.com/x64.dmg".into(),
-                size: 100,
-            },
-            GithubAsset {
-                name: "iTerminal_2.4.0_aarch64.dmg".into(),
-                browser_download_url: "https://example.com/arm64.dmg".into(),
-                size: 200,
-            },
-        ];
-        let picked = select_asset_for_platform(&assets, "macos", "aarch64").unwrap();
-        assert_eq!(picked.name, "iTerminal_2.4.0_aarch64.dmg");
+    fn cached_update_round_trips() {
+        let dir = temp_dir("roundtrip");
+        let cached = write_cached(&dir, b"update-bytes", "9.9.9").unwrap();
+
+        let read = read_cached(&dir).unwrap();
+        assert_eq!(read.version, "9.9.9");
+        assert_eq!(read.file_size, b"update-bytes".len() as u64);
+        assert_eq!(std::fs::read(&cached.file_path).unwrap(), b"update-bytes");
+        // 写完不留临时文件
+        assert!(!dir.join("update.bin.part").exists());
+
+        clear_cached(&dir);
+        assert!(read_cached(&dir).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn test_select_asset_windows_and_linux() {
-        let assets = vec![
-            GithubAsset {
-                name: "iTerminal_2.4.0_x64-setup.exe".into(),
-                browser_download_url: "https://example.com/setup.exe".into(),
-                size: 300,
-            },
-            GithubAsset {
-                name: "iTerminal_2.4.0_amd64.AppImage".into(),
-                browser_download_url: "https://example.com/appimage".into(),
-                size: 400,
-            },
-        ];
+    fn tampered_or_truncated_cache_is_not_used() {
+        let dir = temp_dir("tampered");
+        write_cached(&dir, b"0123456789", "9.9.9").unwrap();
+
+        // 少一个字节
+        std::fs::write(cache_file(&dir), b"012345678").unwrap();
+        assert!(read_cached(&dir).is_none());
+
+        // 长度没变但内容被换过：长度校验看不出来，靠安装时的签名校验兜底
+        std::fs::write(cache_file(&dir), b"9876543210").unwrap();
+        assert!(read_cached(&dir).is_some());
+
+        // 文件被删
+        std::fs::remove_file(cache_file(&dir)).unwrap();
+        assert!(read_cached(&dir).is_none());
+
+        // 元数据坏了
+        std::fs::write(cache_file(&dir), b"0123456789").unwrap();
+        std::fs::write(cache_meta(&dir), "not json").unwrap();
+        assert!(read_cached(&dir).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cached_path_comes_from_dir_not_from_metadata() {
+        let dir = temp_dir("path");
+        write_cached(&dir, b"0123456789", "9.9.9").unwrap();
+        // 元数据里的路径被人改到别处，读出来仍然指向缓存目录里的文件
+        std::fs::write(
+            cache_meta(&dir),
+            r#"{"version":"9.9.9","file_path":"/etc/hosts","file_size":10}"#,
+        )
+        .unwrap();
+
+        assert_eq!(read_cached(&dir).unwrap().file_path, cache_file(&dir).to_string_lossy());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn auto_install_gives_up_after_too_many_tries_of_the_same_version() {
+        let dir = temp_dir("attempts");
+        for allowed in 1..=MAX_AUTO_INSTALL_ATTEMPTS {
+            assert!(count_auto_install_attempt(&dir, "9.9.9"), "第 {allowed} 次应该放行");
+        }
+        assert!(!count_auto_install_attempt(&dir, "9.9.9"));
+
+        // 清缓存不会把计数一起清掉，否则每次都从头数、上限就没用了
+        clear_cached(&dir);
+        assert!(!count_auto_install_attempt(&dir, "9.9.9"));
+
+        // 换了目标版本（或者更新已经生效、记录被清）从头数
+        assert!(count_auto_install_attempt(&dir, "9.9.10"));
+        std::fs::remove_file(auto_install_state_file(&dir)).unwrap();
+        assert!(count_auto_install_attempt(&dir, "9.9.9"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_updater_files_are_cleaned_but_cache_is_kept() {
+        let dir = temp_dir("legacy");
+        std::fs::write(dir.join("pending.json"), "{}").unwrap();
+        std::fs::write(dir.join("iTerminal_0.1.1_aarch64.dmg"), "old").unwrap();
+        std::fs::write(dir.join("iTerminal_0.1.1_x64-setup.exe.part"), "old").unwrap();
+        write_cached(&dir, b"0123456789", "9.9.9").unwrap();
+        assert!(count_auto_install_attempt(&dir, "9.9.9"));
+
+        clean_legacy_files(&dir);
+
+        assert!(!dir.join("pending.json").exists());
+        assert!(!dir.join("iTerminal_0.1.1_aarch64.dmg").exists());
+        assert!(!dir.join("iTerminal_0.1.1_x64-setup.exe.part").exists());
+        assert!(read_cached(&dir).is_some());
+        assert!(auto_install_state_file(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn percent_never_exceeds_100_and_handles_unknown_total() {
+        assert_eq!(percent_of(0, 0), 0);
+        assert_eq!(percent_of(50, 200), 25);
+        assert_eq!(percent_of(200, 200), 100);
+        assert_eq!(percent_of(300, 200), 100);
+    }
+
+    // 夹具用一次性的测试密钥对生成，和正式签名密钥无关：
+    //   pnpm exec tauri signer generate -w test.key --ci
+    //   pnpm exec tauri signer sign --private-key-path test.key --password "" body.txt
+    const FIXTURE_PUBKEY: &str = include_str!("../../tests/fixtures/updater/pubkey.txt");
+    const FIXTURE_SIGNATURE: &str = include_str!("../../tests/fixtures/updater/body.txt.sig");
+    const FIXTURE_BODY: &str = include_str!("../../tests/fixtures/updater/body.txt");
+
+    #[test]
+    fn signature_is_verified_against_the_public_key() {
+        assert_eq!(verify_signature(FIXTURE_PUBKEY, FIXTURE_SIGNATURE, FIXTURE_BODY.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn tampered_package_is_rejected_before_install() {
+        // 长度不变，只改了一个字符
+        let tampered = FIXTURE_BODY.replace("line two", "line twp");
+        assert_eq!(tampered.len(), FIXTURE_BODY.len());
         assert_eq!(
-            select_asset_for_platform(&assets, "windows", "x86_64").unwrap().name,
-            "iTerminal_2.4.0_x64-setup.exe"
+            verify_signature(FIXTURE_PUBKEY, FIXTURE_SIGNATURE, tampered.as_bytes()),
+            Err("更新包签名校验失败，已拒绝安装".to_string())
         );
+        // 少一个字节
+        assert!(verify_signature(FIXTURE_PUBKEY, FIXTURE_SIGNATURE, &FIXTURE_BODY.as_bytes()[..70]).is_err());
+    }
+
+    #[test]
+    fn wrong_signature_or_key_is_rejected() {
+        // 换一段别的 base64 当签名
         assert_eq!(
-            select_asset_for_platform(&assets, "linux", "x86_64").unwrap().name,
-            "iTerminal_2.4.0_amd64.AppImage"
+            verify_signature(FIXTURE_PUBKEY, FIXTURE_PUBKEY, FIXTURE_BODY.as_bytes()),
+            Err("更新签名无效".to_string())
+        );
+        // 签名被多编码一次（发版清单脚本最初的错误）
+        let twice = base64::engine::general_purpose::STANDARD.encode(FIXTURE_SIGNATURE.trim());
+        assert_eq!(
+            verify_signature(FIXTURE_PUBKEY, &twice, FIXTURE_BODY.as_bytes()),
+            Err("更新签名无效".to_string())
+        );
+        // 公钥不对：拿签名当公钥用
+        assert_eq!(
+            verify_signature(FIXTURE_SIGNATURE, FIXTURE_SIGNATURE, FIXTURE_BODY.as_bytes()),
+            Err("更新公钥无效".to_string())
+        );
+        // 根本不是 base64
+        assert_eq!(
+            verify_signature("not base64 !!", FIXTURE_SIGNATURE, FIXTURE_BODY.as_bytes()),
+            Err("更新签名格式不对".to_string())
         );
     }
 
     #[test]
-    fn test_sanitize_file_name() {
-        assert_eq!(
-            sanitize_file_name("iTerminal_2.4.0_aarch64.dmg").unwrap(),
-            "iTerminal_2.4.0_aarch64.dmg"
-        );
-        assert_eq!(
-            sanitize_file_name("../evil/iTerminal.dmg").unwrap(),
-            "iTerminal.dmg"
-        );
-        assert!(sanitize_file_name("").is_err());
+    fn never_updates_in_a_dev_build() {
+        // 测试跑在 debug profile 下，正好就是「开发构建」
+        assert!(!updates_supported());
+        assert!(ensure_supported().is_err());
     }
 }

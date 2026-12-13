@@ -1,6 +1,6 @@
 [package]
 name = "iterminal"
-version = "0.1.1"
+version = "0.1.0"
 description = "SSH Connection Manager"
 authors = ["iTerminal"]
 edition = "2021"
@@ -37,7 +37,6 @@ urlencoding = "2.1"
 # 数据库和加密
 rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
-base64 = "0.22"
 lazy_static = "1.4"
 shellexpand = "3.1"
 # License 签名（Free stub 不使用，Pro 构建注入 license.rs 后使用）
@@ -56,6 +55,13 @@ futures = "0.3"
 portable-pty = "0.8"
 # ZMODEM（rz / sz）：纯状态机、零额外依赖，直接驱动 SSH 字节流
 zmodem2 = "0.7"
+# 在线更新。锁死 2.12.0：2.13 起要求 tauri ≥ 2.13，会连带升级整个框架；
+# 要升它，先把 tauri 一起升，并在三个平台上回归
+tauri-plugin-updater = "=2.12.0"
+# 安装前自己再校验一次缓存包的签名：更新器的 install() 不校验，它假定下载完立刻装。
+# 版本与更新器锁定的保持一致，不引入新的依赖
+minisign-verify = "=0.2.5"
+base64 = "=0.22.1"
 
 [features]
 default = ["custom-protocol"]

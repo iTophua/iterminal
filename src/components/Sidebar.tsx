@@ -21,12 +21,12 @@ function Sidebar() {
   const setSettingsVisible = useTerminalStore(state => state.setSettingsVisible)
   const updateInfo = useUpdateStore(state => state.updateInfo)
   const updateStatus = useUpdateStore(state => state.status)
+  const updateProgress = useUpdateStore(state => state.progress)
   const hasUpdate = Boolean(updateInfo?.has_update)
 
-  const openAboutUpdate = () => {
-    localStorage.setItem('iterminal_settings_category', 'about')
-    window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
-    setSettingsVisible(true)
+  // 点更新入口：直接下载并更新，不打开「关于」。进度和状态显示在这个入口自己身上
+  const startUpdate = () => {
+    void useUpdateStore.getState().installNow()
   }
 
   const groups = useMemo(() => {
@@ -231,20 +231,24 @@ function Sidebar() {
           />
         </div>
 
-        {/* 新版本提示条（有新版本时显示） */}
+        {/* 新版本提示条（有新版本时显示）：点一下直接下载并更新 */}
         {hasUpdate && updateInfo && (
           <div style={{ padding: collapsed ? '6px 8px' : '6px 10px', flexShrink: 0 }}>
             <Tooltip
               title={
-                updateStatus === 'ready'
-                  ? `v${updateInfo.latest_version} 已下载就绪，点击立即更新`
-                  : `发现新版本 v${updateInfo.latest_version}，点击查看更新`
+                updateStatus === 'installing'
+                  ? '正在安装更新，应用马上重启'
+                  : updateStatus === 'downloading'
+                    ? '正在下载更新'
+                    : updateStatus === 'ready'
+                      ? `v${updateInfo.latest_version} 已下载，点击立即更新`
+                      : `发现新版本 v${updateInfo.latest_version}，点击直接下载并更新`
               }
               placement="right"
             >
               <button
                 type="button"
-                onClick={openAboutUpdate}
+                onClick={startUpdate}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -266,7 +270,13 @@ function Sidebar() {
                 </Badge>
                 {!collapsed && (
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {updateStatus === 'ready' ? `v${updateInfo.latest_version} 就绪` : `新版本 v${updateInfo.latest_version}`}
+                    {updateStatus === 'installing'
+                      ? '正在更新'
+                      : updateStatus === 'downloading'
+                        ? `下载中 ${updateProgress?.percent ?? 0}%`
+                        : updateStatus === 'ready'
+                          ? `v${updateInfo.latest_version} 就绪`
+                          : `新版本 v${updateInfo.latest_version}`}
                   </span>
                 )}
               </button>

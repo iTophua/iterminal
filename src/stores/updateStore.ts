@@ -1,16 +1,10 @@
 import { create } from 'zustand'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { open } from '@tauri-apps/plugin-shell'
-import { message } from 'antd'
+import { Modal, message } from 'antd'
+import { useTerminalStore } from './terminalStore'
 
 const AUTO_DOWNLOAD_STORAGE_KEY = 'iterminal_auto_download_update'
-
-export interface UpdateAsset {
-  name: string
-  download_url: string
-  size: number
-}
 
 export interface UpdateCheckResult {
   current_version: string
@@ -20,8 +14,15 @@ export interface UpdateCheckResult {
   release_notes: string
   published_at: string
   html_url: string
-  asset: UpdateAsset | null
+  /** 后台已经下载好、并且就是最新版本的那个更新包 */
   downloaded_file: string | null
+}
+
+/** 后台下载好的更新包 */
+export interface CachedUpdate {
+  version: string
+  file_path: string
+  file_size: number
 }
 
 export interface ReleaseNote {
@@ -40,13 +41,6 @@ export interface ReleaseNotesPage {
   has_more: boolean
 }
 
-export interface PendingUpdate {
-  version: string
-  file_path: string
-  file_size: number
-  downloaded_at: string
-}
-
 export interface UpdateDownloadProgress {
   version: string
   downloaded: number
@@ -54,14 +48,25 @@ export interface UpdateDownloadProgress {
   percent: number
 }
 
+/**
+ * unsupported：开发构建跑的是裸二进制，更新器替换不了，整个更新功能不启用
+ */
 export type UpdateStatus =
   | 'idle'
+  | 'unsupported'
   | 'checking'
   | 'available'
   | 'downloading'
   | 'ready'
+  | 'installing'
   | 'up-to-date'
   | 'error'
+
+interface CheckOptions {
+  silent?: boolean
+  /** 为 false 时只检查不触发后台下载（启动时判断有没有现成的包用） */
+  autoDownload?: boolean
+}
 
 interface UpdateState {
   status: UpdateStatus
@@ -74,8 +79,10 @@ interface UpdateState {
 
   setAutoDownload: (enabled: boolean) => void
   initOnStartup: () => Promise<void>
-  checkUpdates: (options?: { silent?: boolean }) => Promise<UpdateCheckResult | null>
-  downloadUpdate: (options?: { installAfterDownload?: boolean; silent?: boolean }) => Promise<void>
+  checkUpdates: (options?: CheckOptions) => Promise<UpdateCheckResult | null>
+  /** 下载更新包并缓存，返回是否已经有可安装的包 */
+  downloadUpdate: (options?: { silent?: boolean }) => Promise<boolean>
+  /** 需要的话先下载，然后安装并重启应用 */
   installNow: () => Promise<void>
 }
 
@@ -89,141 +96,34 @@ function loadAutoDownload(): boolean {
   }
 }
 
+/** 重启会断开连接中的会话，有会话时先让用户确认 */
+function confirmRestart(sessions: number, version: string): Promise<boolean> {
+  return new Promise(resolve => {
+    Modal.confirm({
+      title: `更新到 v${version} 并重启应用？`,
+      content: `重启会断开 ${sessions} 个连接中的会话。更新包会自动安装，应用随后自动重启。`,
+      okText: '立即更新',
+      cancelText: '稍后',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+}
+
 let progressUnlisten: UnlistenFn | null = null
 
-export const useUpdateStore = create<UpdateState>((set, get) => ({
-  status: 'idle',
-  updateInfo: null,
-  downloadedFile: null,
-  progress: null,
-  autoDownload: loadAutoDownload(),
-  error: null,
-  initialized: false,
+export const useUpdateStore = create<UpdateState>((set, get) => {
+  // 同一时刻只跑一个下载：后台静默下载进行中时用户点了「立即更新」，就等它下完
+  let inflightDownload: Promise<boolean> | null = null
 
-  setAutoDownload: (enabled: boolean) => {
-    try {
-      localStorage.setItem(AUTO_DOWNLOAD_STORAGE_KEY, String(enabled))
-    } catch {
-      // ignore storage error
-    }
-    set({ autoDownload: enabled })
-  },
-
-  initOnStartup: async () => {
-    if (get().initialized) return
-    set({ initialized: true })
-
-    // 1. 若上次已静默下载好新版本，启动时自动打开安装包完成更新
-    try {
-      const pending = await invoke<PendingUpdate | null>('get_pending_update')
-      if (pending) {
-        set({ downloadedFile: pending.file_path, status: 'ready' })
-        try {
-          await invoke('install_downloaded_update', { filePath: pending.file_path })
-          message.info(`已自动打开新版本 v${pending.version} 安装包，请按提示完成更新`)
-        } catch (err) {
-          console.warn('[updater] 启动自动安装失败:', err)
-        }
-      }
-    } catch (err) {
-      console.warn('[updater] 检查待更新包失败:', err)
-    }
-
-    // 2. 延迟静默检查最新版本，避免抢占首屏启动资源
-    setTimeout(() => {
-      void get().checkUpdates({ silent: true })
-    }, 3000)
-  },
-
-  checkUpdates: async (options) => {
-    const silent = options?.silent ?? false
-    if (get().status === 'checking' || get().status === 'downloading') {
-      return get().updateInfo
-    }
-
-    set({ status: 'checking', error: null })
-    try {
-      const result = await invoke<UpdateCheckResult>('check_for_updates')
-      if (!result.has_update) {
-        set({
-          status: 'up-to-date',
-          updateInfo: result,
-          downloadedFile: null,
-          progress: null,
-          error: null,
-        })
-        if (!silent) {
-          message.success(`当前已是最新版本 v${result.current_version}`)
-        }
-        return result
-      }
-
-      if (result.downloaded_file) {
-        set({
-          status: 'ready',
-          updateInfo: result,
-          downloadedFile: result.downloaded_file,
-          progress: { version: result.latest_version, downloaded: 1, total: 1, percent: 100 },
-          error: null,
-        })
-        return result
-      }
-
-      set({
-        status: 'available',
-        updateInfo: result,
-        downloadedFile: null,
-        progress: null,
-        error: null,
-      })
-
-      // 开启了自动下载：静默后台下载，下次启动自动更新（用户也可随时手动点立即更新）
-      if (get().autoDownload && result.asset) {
-        void get().downloadUpdate({ installAfterDownload: false, silent: true })
-      }
-      return result
-    } catch (err) {
-      const errMsg = String(err)
-      set({ status: 'error', error: errMsg })
-      if (!silent) {
-        message.error(errMsg)
-      }
-      return null
-    }
-  },
-
-  downloadUpdate: async (options) => {
-    const installAfterDownload = options?.installAfterDownload ?? false
-    const silent = options?.silent ?? false
+  const startDownload = async (silent: boolean): Promise<boolean> => {
     const info = get().updateInfo
-    if (!info || !info.has_update) return
-
-    // 若已下载完成且要求立即安装，直接安装
-    const existing = get().downloadedFile
-    if (existing && installAfterDownload) {
-      await get().installNow()
-      return
-    }
-
-    if (!info.asset) {
-      if (!silent) {
-        message.info('未找到当前平台的直接安装包，已为你打开发布页')
-        await open(info.html_url).catch(() => {})
-      }
-      return
-    }
-
-    if (get().status === 'downloading') return
+    if (!info?.has_update) return false
 
     set({
       status: 'downloading',
       error: null,
-      progress: {
-        version: info.latest_version,
-        downloaded: 0,
-        total: info.asset.size,
-        percent: 0,
-      },
+      progress: { version: info.latest_version, downloaded: 0, total: 0, percent: 0 },
     })
 
     try {
@@ -233,57 +133,178 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         })
       }
 
-      const filePath = await invoke<string>('download_update', {
-        version: info.latest_version,
-        downloadUrl: info.asset.download_url,
-        fileName: info.asset.name,
-        expectedSize: info.asset.size,
-      })
-
+      const cached = await invoke<CachedUpdate>('download_update')
       set({
         status: 'ready',
-        downloadedFile: filePath,
+        downloadedFile: cached.file_path,
         progress: {
-          version: info.latest_version,
-          downloaded: info.asset.size,
-          total: info.asset.size,
+          version: cached.version,
+          downloaded: cached.file_size,
+          total: cached.file_size,
           percent: 100,
         },
         error: null,
       })
-
-      if (installAfterDownload) {
-        await get().installNow()
-      } else if (!silent) {
-        message.success(`v${info.latest_version} 已下载完成，下次启动将自动更新，或点击「立即更新」`)
+      if (!silent) {
+        message.success(`v${cached.version} 已下载完成`)
       }
+      return true
     } catch (err) {
       const errMsg = String(err)
-      set({ status: 'error', error: errMsg })
+      set({ status: 'error', error: errMsg, progress: null })
       if (!silent) {
         message.error(errMsg)
       }
+      return false
     }
-  },
+  }
 
-  installNow: async () => {
-    const filePath = get().downloadedFile
-    const info = get().updateInfo
-    if (!filePath) {
-      // 尚未下载时，触发立即下载并在完成后自动安装
-      await get().downloadUpdate({ installAfterDownload: true, silent: false })
-      return
-    }
+  const installDownloadedOnStartup = async () => {
+    const result = await get().checkUpdates({ silent: true, autoDownload: false })
+    if (!result?.downloaded_file || get().status !== 'ready') return
 
+    message.info(`正在更新到 v${result.latest_version}，应用马上重启`)
+    set({ status: 'installing', error: null })
     try {
-      await invoke('install_downloaded_update', { filePath })
-      message.success(
-        info?.latest_version
-          ? `已打开 v${info.latest_version} 安装包，请按提示完成更新`
-          : '已打开安装包，请按提示完成更新'
-      )
+      // 装完应用会自己重启，正常走不到下一行
+      await invoke('install_update', { automatic: true })
     } catch (err) {
-      message.error(String(err))
+      // 连续失败几次后后端会放弃并清掉缓存，之后只能手动更新
+      console.warn('[updater] 启动自动安装失败:', err)
+      set({ status: 'available', downloadedFile: null, error: String(err) })
     }
-  },
-}))
+  }
+
+  return {
+    status: 'idle',
+    updateInfo: null,
+    downloadedFile: null,
+    progress: null,
+    autoDownload: loadAutoDownload(),
+    error: null,
+    initialized: false,
+
+    setAutoDownload: (enabled: boolean) => {
+      try {
+        localStorage.setItem(AUTO_DOWNLOAD_STORAGE_KEY, String(enabled))
+      } catch {
+        // ignore storage error
+      }
+      set({ autoDownload: enabled })
+    },
+
+    initOnStartup: async () => {
+      if (get().initialized) return
+      set({ initialized: true })
+
+      if (!(await invoke<boolean>('updates_enabled'))) {
+        set({ status: 'unsupported' })
+        return
+      }
+
+      // 1. 上次后台下载好的更新包：用户没点「立即更新」的话，这次启动自动装。
+      //    赶在用户开始干活之前做，装完应用会自己重启
+      try {
+        await installDownloadedOnStartup()
+      } catch (err) {
+        console.warn('[updater] 启动自动安装失败:', err)
+      }
+
+      // 2. 延迟静默检查最新版本，避免抢占首屏启动资源
+      setTimeout(() => {
+        void get().checkUpdates({ silent: true })
+      }, 3000)
+    },
+
+    checkUpdates: async (options) => {
+      const silent = options?.silent ?? false
+      if (['checking', 'downloading', 'installing'].includes(get().status)) {
+        return get().updateInfo
+      }
+
+      set({ status: 'checking', error: null })
+      try {
+        const result = await invoke<UpdateCheckResult>('check_for_updates')
+        if (!result.has_update) {
+          set({
+            status: 'up-to-date',
+            updateInfo: result,
+            downloadedFile: null,
+            progress: null,
+            error: null,
+          })
+          if (!silent) {
+            message.success(`当前已是最新版本 v${result.current_version}`)
+          }
+          return result
+        }
+
+        if (result.downloaded_file) {
+          set({
+            status: 'ready',
+            updateInfo: result,
+            downloadedFile: result.downloaded_file,
+            progress: { version: result.latest_version, downloaded: 1, total: 1, percent: 100 },
+            error: null,
+          })
+          return result
+        }
+
+        set({
+          status: 'available',
+          updateInfo: result,
+          downloadedFile: null,
+          progress: null,
+          error: null,
+        })
+
+        // 开了自动下载就在后台下：下好的包点「立即更新」马上装，不点就下次启动装
+        if (options?.autoDownload !== false && get().autoDownload) {
+          void get().downloadUpdate({ silent: true })
+        }
+        return result
+      } catch (err) {
+        const errMsg = String(err)
+        set({ status: 'error', error: errMsg })
+        if (!silent) {
+          message.error(errMsg)
+        }
+        return null
+      }
+    },
+
+    downloadUpdate: (options) => {
+      const silent = options?.silent ?? false
+      if (get().downloadedFile) return Promise.resolve(true)
+      if (!inflightDownload) {
+        inflightDownload = startDownload(silent).finally(() => {
+          inflightDownload = null
+        })
+      }
+      return inflightDownload
+    },
+
+    installNow: async () => {
+      const info = get().updateInfo
+      if (!info?.has_update || get().status === 'installing') return
+
+      // 还没下载好（或者用户关了自动下载）：先下载
+      if (!(await get().downloadUpdate({ silent: false }))) return
+
+      const sessions = useTerminalStore.getState().connectedConnections.length
+      if (sessions > 0 && !(await confirmRestart(sessions, info.latest_version))) return
+
+      set({ status: 'installing', error: null })
+      try {
+        // 装完应用会自己重启，正常走不到下一行
+        await invoke('install_update', { automatic: false })
+      } catch (err) {
+        const errMsg = String(err)
+        console.warn('[updater] 安装失败:', err)
+        // 缓存可能已被后端清掉，下次点的时候重新下载
+        set({ status: 'error', downloadedFile: null, error: errMsg })
+        message.error(errMsg)
+      }
+    },
+  }
+})
