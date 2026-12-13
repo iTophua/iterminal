@@ -787,6 +787,32 @@ function Connections() {
         <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
           新建连接
         </Button>
+        <Button
+          icon={<CodeOutlined />}
+          onClick={async () => {
+            try {
+              const shellId = await invoke<string>('open_local_shell', { cols: 80, rows: 24 })
+              addConnection(
+                {
+                  id: `local-${Date.now()}`,
+                  name: '本地终端',
+                  host: 'localhost',
+                  port: 0,
+                  username: 'local',
+                  group: '本地',
+                  tags: [],
+                  status: 'online',
+                },
+                shellId
+              )
+              navigate('/terminal')
+            } catch (err) {
+              message.error(`启动本地终端失败: ${err}`)
+            }
+          }}
+        >
+          本地终端
+        </Button>
         <Button icon={<ImportOutlined />} onClick={() => setIsQuickImportOpen(true)}>
           快速导入
         </Button>

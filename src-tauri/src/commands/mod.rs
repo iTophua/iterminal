@@ -6,6 +6,7 @@ pub mod db;
 pub mod docker;
 pub mod host_key;
 pub mod license;
+pub mod local_shell;
 pub mod mcp_register;
 pub mod port_forward;
 pub mod session_log;

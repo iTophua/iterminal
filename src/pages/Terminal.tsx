@@ -825,7 +825,7 @@ const handlePointerUp = () => {
           if (!chunk) break
           writeQueueRef.current[key] = ''
           try {
-            await invoke('write_shell', { id: shellId, data: chunk })
+            await invoke(shellId.startsWith('local-') ? 'write_local_shell' : 'write_shell', { id: shellId, data: chunk })
           } catch (err) {
             console.error('写入终端失败:', err)
           }
@@ -1196,7 +1196,7 @@ const handlePointerUp = () => {
           terminal.onResize(({ cols, rows }) => {
             const currentShellId = shellIdsRef.current[key]
             if (currentShellId) {
-              invoke('resize_shell', { id: currentShellId, cols, rows }).catch(err => {
+              invoke(currentShellId.startsWith('local-') ? 'resize_local_shell' : 'resize_shell', { id: currentShellId, cols, rows }).catch(err => {
                 console.error('调整终端大小失败:', err)
               })
             }
@@ -1309,7 +1309,9 @@ const handlePointerUp = () => {
           }
 
           try {
-            await invoke('start_shell_reader', { id: shellId })
+            if (!shellId.startsWith('local-')) {
+              await invoke('start_shell_reader', { id: shellId })
+            }
           } catch (err) {
             console.error('启动终端读取器失败:', err)
             messageRef.current.error('启动终端失败，请重试')
@@ -1635,7 +1637,7 @@ const handlePointerUp = () => {
     }
 
     if (sess?.shellId) {
-      await invoke('close_shell', { id: sess.shellId }).catch(() => {})
+      await invoke(sess.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: sess.shellId }).catch(() => {})
     }
     
     if (terminalInstances.current[key]) {
@@ -1680,7 +1682,7 @@ const handlePointerUp = () => {
         delete unlistenersRef.current[key]
       }
       
-      if (s.shellId) await invoke('close_shell', { id: s.shellId }).catch(() => {})
+      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
       if (terminalInstances.current[key]) {
         disposeTerminal(key)
         delete terminalInstances.current[key]
@@ -1980,7 +1982,7 @@ const handlePointerUp = () => {
         unlistenersRef.current[key]()
         delete unlistenersRef.current[key]
       }
-      if (s.shellId) await invoke('close_shell', { id: s.shellId }).catch(() => {})
+      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
       if (terminalInstances.current[key]) {
         disposeTerminal(key)
         delete terminalInstances.current[key]
@@ -2198,7 +2200,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         unlistenersRef.current[key]()
         delete unlistenersRef.current[key]
       }
-      if (s.shellId) await invoke('close_shell', { id: s.shellId }).catch(() => {})
+      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
       if (terminalInstances.current[key]) {
         disposeTerminal(key)
         delete terminalInstances.current[key]

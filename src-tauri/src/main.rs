@@ -163,6 +163,10 @@ fn main() {
             iterminal::commands::updater::get_pending_update,
             iterminal::commands::updater::dismiss_pending_update,
             iterminal::commands::updater::install_downloaded_update,
+            iterminal::commands::local_shell::open_local_shell,
+            iterminal::commands::local_shell::write_local_shell,
+            iterminal::commands::local_shell::resize_local_shell,
+            iterminal::commands::local_shell::close_local_shell,
         ])
         .setup(|app| {
             if let Err(e) = iterminal::commands::db::init_database(app.handle().clone()) {

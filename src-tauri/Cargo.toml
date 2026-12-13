@@ -52,6 +52,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # 原生 MCP server（`iterminal --mcp`）：协议层；stdio 与 SSE 的传输用通道桥接到它的 Sink/Stream 接口
 rmcp = { version = "0.16", default-features = false, features = ["server"] }
 futures = "0.3"
+# 本地终端（Local Shell）：跨平台 PTY（macOS zsh / Linux bash / Windows PowerShell）
+portable-pty = "0.8"
 
 [features]
 default = ["custom-protocol"]
