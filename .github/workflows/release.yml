@@ -10,7 +10,22 @@ permissions:
   contents: write
 
 jobs:
+  # 发版正文取自 CHANGELOG.md 里这个版本的记录（应用「关于」页显示的就是它）。
+  # 开头先单独校验它存在，没写就直接失败，不白跑十几分钟的构建
+  prepare:
+    name: 校验更新记录
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: CHANGELOG 里必须有本版本的更新记录
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +45,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      # Release 正文取自 CHANGELOG.md 里这个版本的记录（应用「关于」页显示的就是它）。
-      # 没写就直接失败，别白跑十几分钟的构建
-      - name: CHANGELOG 里必须有本版本的更新记录
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
 
       - name: Update version from tag
         if: startsWith(github.ref, 'refs/tags/v')
