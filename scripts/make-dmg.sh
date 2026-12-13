@@ -34,24 +34,37 @@ mkdir -p "$DMG_DIR"
 DMG_PATH="$DMG_DIR/iTerminal_${VERSION}_${ARCH}.dmg"
 
 STAGING=$(mktemp -d /tmp/iterminal-dmg.XXXXXX)
-trap 'rm -rf "$STAGING"' EXIT
+RW_DMG=$(mktemp -u /tmp/iterminal-rw.XXXXXX).dmg
+MOUNT_DIR=$(mktemp -d /tmp/iterminal-mnt.XXXXXX)
+cleanup() {
+  hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  rm -rf "$STAGING" "$RW_DMG" "$MOUNT_DIR"
+}
+trap cleanup EXIT
 
 ditto "$APP_PATH" "$STAGING/iTerminal.app"
 ln -s /Applications "$STAGING/Applications"
 
-# 设置挂载后的磁盘卷图标为应用图标（替代 macOS 默认灰色磁盘图标）
-if [ -f "src-tauri/icons/icon.icns" ]; then
-  cp "src-tauri/icons/icon.icns" "$STAGING/.VolumeIcon.icns"
-  if command -v SetFile >/dev/null 2>&1; then
-    SetFile -c icnC "$STAGING/.VolumeIcon.icns"
-    SetFile -a C "$STAGING"
-  fi
+# 先生成可读写镜像，挂载后在卷根目录本身写入 .VolumeIcon.icns 与 CustomIcon 标志
+# （hdiutil create -srcfolder 不会把源目录自身的 FinderInfo 标志复制到卷根目录）
+hdiutil create -volname iTerminal \
+  -srcfolder "$STAGING" \
+  -ov -format UDRW \
+  "$RW_DMG" >/dev/null
+
+if [ -f "src-tauri/icons/icon.icns" ] && command -v SetFile >/dev/null 2>&1; then
+  hdiutil attach -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MOUNT_DIR" "$RW_DMG" >/dev/null
+  cp "src-tauri/icons/icon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
+  SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns"
+  SetFile -a C "$MOUNT_DIR"
+  sync
+  hdiutil detach "$MOUNT_DIR" >/dev/null
 fi
 
 # UDZO + zlib-9 与 Tauri 原先的压缩一致；想再小约 1.5MB 可改 ULMO（需 macOS 10.15+）
-hdiutil create -volname iTerminal \
-  -srcfolder "$STAGING" \
-  -ov -format UDZO -imagekey zlib-level=9 \
-  "$DMG_PATH" >/dev/null
+rm -f "$DMG_PATH"
+hdiutil convert "$RW_DMG" \
+  -format UDZO -imagekey zlib-level=9 \
+  -o "$DMG_PATH" >/dev/null
 
 echo "$DMG_PATH"
