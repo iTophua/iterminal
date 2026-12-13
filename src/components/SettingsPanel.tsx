@@ -11,6 +11,7 @@ import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOut
 import KnownHostsSettings from './KnownHostsSettings'
 import AboutSettings from './AboutSettings'
 import HighlightRulesSettings from './HighlightRulesSettings'
+import SyncSettings from './SyncSettings'
 import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
 import { COCKPIT_THEME_LIST } from '../styles/themes/cockpit-themes'
@@ -36,12 +37,13 @@ drwxr-xr-x  12 user  staff   384 Mar 14 10:00 .
 user@server:~$ echo "Hello, Terminal!"
 Hello, Terminal!`
 
-type SettingCategory = 'appearance' | 'terminal' | 'security' | 'mcp' | 'ai' | 'license' | 'shortcuts' | 'about'
+type SettingCategory = 'appearance' | 'terminal' | 'security' | 'sync' | 'mcp' | 'ai' | 'license' | 'shortcuts' | 'about'
 
 const SETTING_CATEGORIES = [
   { key: 'appearance', label: '外观', icon: <BgColorsOutlined /> },
   { key: 'terminal', label: '终端', icon: <CodeOutlined /> },
   { key: 'security', label: '安全', icon: <SafetyCertificateOutlined /> },
+  { key: 'sync', label: '云同步', icon: <CloudDownloadOutlined /> },
   { key: 'mcp', label: 'MCP', icon: <CloudServerOutlined /> },
   { key: 'ai', label: 'AI 助手', icon: <RobotOutlined /> },
   { key: 'license', label: 'License', icon: <CrownOutlined /> },
@@ -1672,6 +1674,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         return renderTerminalSettings()
       case 'security':
         return <KnownHostsSettings />
+      case 'sync':
+        return <SyncSettings />
       case 'mcp':
         return renderMcpSettings()
       case 'ai':

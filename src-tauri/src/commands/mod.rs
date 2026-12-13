@@ -13,6 +13,7 @@ pub mod session_log;
 pub mod sftp;
 pub mod ssh;
 pub mod ssh_config;
+pub mod sync;
 pub mod system;
 pub mod updater;
 pub mod window;

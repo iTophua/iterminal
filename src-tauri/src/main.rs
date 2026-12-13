@@ -167,6 +167,11 @@ fn main() {
             iterminal::commands::local_shell::write_local_shell,
             iterminal::commands::local_shell::resize_local_shell,
             iterminal::commands::local_shell::close_local_shell,
+            iterminal::commands::sync::get_sync_config,
+            iterminal::commands::sync::save_sync_config,
+            iterminal::commands::sync::test_webdav_sync,
+            iterminal::commands::sync::push_webdav_sync,
+            iterminal::commands::sync::pull_webdav_sync,
         ])
         .setup(|app| {
             if let Err(e) = iterminal::commands::db::init_database(app.handle().clone()) {
