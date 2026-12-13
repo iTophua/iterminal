@@ -666,6 +666,163 @@ pub async fn write_file_content(
     Ok(true)
 }
 
+// ============ 断点续传 ============
+// 传输先写进 `<目标>.part`，传完才换成正式文件名；中途取消、出错或应用被杀，留下的是 .part。
+// 重试时靠本地的一份标记判断能不能接着传：标记里记着开始传输那一刻源文件的大小和修改时间，
+// 与现在的源文件一致才续传——源文件变了（重新打包、日志增长）就从头传。
+// 大小和时间都取自同一台机器的前后两次读数，所以不受本机与服务器时钟不同步的影响。
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartialMarker {
+    source_size: u64,
+    source_mtime: Option<u64>,
+}
+
+fn unix_seconds(meta: &std::fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+/// 能否从 `part_len` 处接着传。返回 Some(已传字节数)；None 表示要从头传。
+/// `part_len == source_size` 也算能续传（接着读会是 0 字节，直接走到收尾改名）。
+fn resume_offset(
+    marker: Option<&PartialMarker>,
+    source_size: u64,
+    source_mtime: Option<u64>,
+    part_len: u64,
+) -> Option<u64> {
+    let marker = marker?;
+    if marker.source_size != source_size {
+        return None;
+    }
+    // 两边都拿得到修改时间才比较；拿不到就只按大小判断
+    if let (Some(recorded), Some(current)) = (marker.source_mtime, source_mtime) {
+        if recorded != current {
+            return None;
+        }
+    }
+    if part_len == 0 || part_len > source_size {
+        return None;
+    }
+    Some(part_len)
+}
+
+fn partial_marker_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("iterminal"))
+        .join("transfer-partials")
+}
+
+fn partial_marker_path(app: &tauri::AppHandle, parts: &[&str]) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(parts.join("\u{1f}").as_bytes());
+    partial_marker_dir(app).join(format!("{}.json", hex::encode(digest)))
+}
+
+fn read_partial_marker(app: &tauri::AppHandle, parts: &[&str]) -> Option<PartialMarker> {
+    let raw = std::fs::read_to_string(partial_marker_path(app, parts)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_partial_marker(app: &tauri::AppHandle, parts: &[&str], marker: &PartialMarker) {
+    let path = partial_marker_path(app, parts);
+    if std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new("/"))).is_err() {
+        return;
+    }
+    if let Ok(raw) = serde_json::to_string(marker) {
+        let _ = std::fs::write(path, raw);
+    }
+}
+
+fn remove_partial_marker(app: &tauri::AppHandle, parts: &[&str]) {
+    let _ = std::fs::remove_file(partial_marker_path(app, parts));
+}
+
+/// 上传完成后把 `.part` 换成正式文件名。
+/// 标准的 SFTP rename 在目标已存在时会失败（OpenSSH），所以先把旧文件挪开；
+/// 新文件没就位时把旧文件还原，任何一步失败 `.part` 都原样保留。
+async fn publish_remote_part(
+    sftp: &Arc<SftpSession>,
+    part_path: &str,
+    remote_path: &str,
+) -> Result<(), String> {
+    let old_backup = format!("{remote_path}.iterminal-old");
+    // 上次异常退出可能留下同名备份，先清掉，否则下面的 rename 会因为目标存在而失败
+    let _ = sftp.remove_file(&old_backup).await;
+    let moved_old = sftp.rename(remote_path, &old_backup).await.is_ok();
+    match sftp.rename(part_path, remote_path).await {
+        Ok(_) => {
+            if moved_old {
+                let _ = sftp.remove_file(&old_backup).await;
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if moved_old {
+                let _ = sftp.rename(&old_backup, remote_path).await;
+            }
+            Err(format!(
+                "文件已传完，但重命名为正式文件名失败: {}",
+                e
+            ))
+        }
+    }
+}
+
+fn progress_payload(transferred: u64, total: u64, paused: bool, resumed_from: Option<u64>) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "transferred": transferred,
+        "total": total,
+        "percentage": if total > 0 { (transferred * 100 / total) as u8 } else { 0 },
+        "paused": paused
+    });
+    if let Some(from) = resumed_from {
+        payload["resumed_from"] = serde_json::json!(from);
+    }
+    payload
+}
+
+/// 放弃一次没传完的传输：删掉 `.part` 和对应的续传标记。返回是否删掉了文件。
+#[tauri::command]
+pub async fn discard_transfer_partial(
+    transfer_type: String,
+    connection_id: Option<String>,
+    local_path: Option<String>,
+    remote_path: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    let connection_id = connection_id.unwrap_or_default();
+
+    let removed = if transfer_type == "download" {
+        let local_path = local_path.filter(|p| !p.is_empty()).ok_or("缺少本地路径")?;
+        let part_path = format!("{local_path}.part");
+        let removed = tokio::fs::remove_file(&part_path).await.is_ok();
+        remove_partial_marker(
+            &app,
+            &["d", &connection_id, remote_path.as_deref().unwrap_or(""), &local_path],
+        );
+        removed
+    } else {
+        let remote_path = remote_path.filter(|p| !p.is_empty()).ok_or("缺少远程路径")?;
+        let remote_path = validate_path(&remote_path)?;
+        let part_path = format!("{remote_path}.part");
+        let sftp = get_sftp_session(&connection_id).await?;
+        let removed = sftp.remove_file(&part_path).await.is_ok();
+        remove_partial_marker(
+            &app,
+            &["u", &connection_id, &remote_path, local_path.as_deref().unwrap_or("")],
+        );
+        removed
+    };
+
+    Ok(removed)
+}
+
 #[tauri::command]
 pub async fn upload_file(
     connection_id: String,
@@ -693,8 +850,8 @@ pub async fn upload_file(
             }
         };
 
-        let total_size = match local_file.metadata().await {
-            Ok(m) => m.len(),
+        let local_meta = match local_file.metadata().await {
+            Ok(m) => m,
             Err(e) => {
                 let _ = app.emit(
                     &format!("transfer-complete-{}", task_id_clone),
@@ -703,11 +860,35 @@ pub async fn upload_file(
                 return;
             }
         };
+        let total_size = local_meta.len();
+        let local_mtime = unix_seconds(&local_meta);
+
+        // 正式路径上已有的同名文件可能只是旧版本，不能当成「上次没传完的」，所以只认 .part
+        let part_path = format!("{remote_path}.part");
+        let marker_parts: [&str; 4] = ["u", &connection_id, &remote_path, &local_path];
+        let part_len = sftp.metadata(&part_path).await.map(|a| a.len()).unwrap_or(0);
+        let resume_from = resume_offset(
+            read_partial_marker(&app, &marker_parts).as_ref(),
+            total_size,
+            local_mtime,
+            part_len,
+        )
+        .unwrap_or(0);
+        if resume_from == 0 {
+            write_partial_marker(&app, &marker_parts, &PartialMarker {
+                source_size: total_size,
+                source_mtime: local_mtime,
+            });
+        }
 
         let mut remote_file = match sftp
             .open_with_flags(
-                &remote_path,
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+                &part_path,
+                if resume_from > 0 {
+                    OpenFlags::CREATE | OpenFlags::WRITE
+                } else {
+                    OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
+                },
             )
             .await
         {
@@ -726,11 +907,29 @@ pub async fn upload_file(
             }
         };
 
+        if resume_from > 0
+            && (remote_file.seek(SeekFrom::Start(resume_from)).await.is_err()
+                || local_file.seek(SeekFrom::Start(resume_from)).await.is_err())
+        {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({ "success": false, "error": "定位断点位置失败" }),
+            );
+            return;
+        }
+
         let mut buffer = vec![0u8; 65536];
-        let mut transferred: u64 = 0;
+        let mut transferred: u64 = resume_from;
         let mut cancelled = false;
         let mut paused = false;
         let mut last_progress_update = std::time::Instant::now();
+
+        if resume_from > 0 {
+            let _ = app.emit(
+                &format!("transfer-progress-{}", task_id_clone),
+                progress_payload(resume_from, total_size, false, Some(resume_from)),
+            );
+        }
 
         loop {
             if TRANSFER_CANCELLED
@@ -813,16 +1012,40 @@ pub async fn upload_file(
 
         let _ = remote_file.flush().await;
         let _ = remote_file.shutdown().await;
+        drop(remote_file);
 
         TRANSFER_CANCELLED.write().await.remove(&task_id_clone);
         TRANSFER_PAUSED.write().await.remove(&task_id_clone);
 
+        // 取消：.part 和续传标记都留着，重试时从这里接着传
+        if cancelled {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({
+                    "success": false,
+                    "bytes_transferred": transferred,
+                    "cancelled": true,
+                    "resumable": true,
+                }),
+            );
+            return;
+        }
+
+        if let Err(e) = publish_remote_part(&sftp, &part_path, &remote_path).await {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({ "success": false, "error": e, "resumable": true }),
+            );
+            return;
+        }
+        remove_partial_marker(&app, &marker_parts);
+
         let _ = app.emit(
             &format!("transfer-complete-{}", task_id_clone),
             serde_json::json!({
-                "success": !cancelled,
+                "success": true,
                 "bytes_transferred": transferred,
-                "cancelled": cancelled
+                "cancelled": false
             }),
         );
     });
@@ -857,8 +1080,8 @@ pub async fn download_file(
             }
         };
 
-        let total_size = match remote_file.metadata().await {
-            Ok(m) => m.len(),
+        let remote_attrs = match remote_file.metadata().await {
+            Ok(m) => m,
             Err(e) => {
                 let _ = app.emit(
                     &format!("transfer-complete-{}", task_id_clone),
@@ -867,8 +1090,35 @@ pub async fn download_file(
                 return;
             }
         };
+        let total_size = remote_attrs.len();
+        let remote_mtime = remote_attrs.mtime.map(u64::from);
 
-        let mut local_file = match tokio::fs::File::create(&local_path).await {
+        let part_path = format!("{local_path}.part");
+        let marker_parts: [&str; 4] = ["d", &connection_id, &remote_path, &local_path];
+        let part_len = tokio::fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);
+        let resume_from = resume_offset(
+            read_partial_marker(&app, &marker_parts).as_ref(),
+            total_size,
+            remote_mtime,
+            part_len,
+        )
+        .unwrap_or(0);
+        if resume_from == 0 {
+            write_partial_marker(&app, &marker_parts, &PartialMarker {
+                source_size: total_size,
+                source_mtime: remote_mtime,
+            });
+        }
+
+        // 续传时接着 .part 往后写；从头传时新建
+        let mut open_options = tokio::fs::OpenOptions::new();
+        open_options.write(true).create(true);
+        if resume_from > 0 {
+            open_options.append(true);
+        } else {
+            open_options.truncate(true);
+        }
+        let mut local_file = match open_options.open(&part_path).await {
             Ok(f) => f,
             Err(e) => {
                 let _ = app.emit(
@@ -879,11 +1129,26 @@ pub async fn download_file(
             }
         };
 
+        if resume_from > 0 && remote_file.seek(SeekFrom::Start(resume_from)).await.is_err() {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({ "success": false, "error": "定位断点位置失败" }),
+            );
+            return;
+        }
+
         let mut buffer = vec![0u8; 65536];
-        let mut transferred: u64 = 0;
+        let mut transferred: u64 = resume_from;
         let mut cancelled = false;
         let mut paused = false;
         let mut last_progress_update = std::time::Instant::now();
+
+        if resume_from > 0 {
+            let _ = app.emit(
+                &format!("transfer-progress-{}", task_id_clone),
+                progress_payload(resume_from, total_size, false, Some(resume_from)),
+            );
+        }
 
         loop {
             if TRANSFER_CANCELLED
@@ -961,16 +1226,47 @@ pub async fn download_file(
 
         let _ = local_file.flush().await;
         let _ = remote_file.shutdown().await;
+        drop(local_file);
 
         TRANSFER_CANCELLED.write().await.remove(&task_id_clone);
         TRANSFER_PAUSED.write().await.remove(&task_id_clone);
 
+        // 取消：.part 和续传标记都留着，重试时从这里接着传
+        if cancelled {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({
+                    "success": false,
+                    "bytes_transferred": transferred,
+                    "cancelled": true,
+                    "resumable": true,
+                }),
+            );
+            return;
+        }
+
+        // 下完才换成正式文件名。Windows 上 rename 不能覆盖已有文件，先删掉旧的；
+        // 这一步之后即使改名失败，完整的数据仍在 .part 里，重试会直接走到这里
+        let _ = tokio::fs::remove_file(&local_path).await;
+        if let Err(e) = tokio::fs::rename(&part_path, &local_path).await {
+            let _ = app.emit(
+                &format!("transfer-complete-{}", task_id_clone),
+                serde_json::json!({
+                    "success": false,
+                    "error": format!("下载完成，但重命名为正式文件名失败: {}", e),
+                    "resumable": true,
+                }),
+            );
+            return;
+        }
+        remove_partial_marker(&app, &marker_parts);
+
         let _ = app.emit(
             &format!("transfer-complete-{}", task_id_clone),
             serde_json::json!({
-                "success": !cancelled,
+                "success": true,
                 "bytes_transferred": transferred,
-                "cancelled": cancelled
+                "cancelled": false
             }),
         );
     });
@@ -2491,5 +2787,37 @@ mod tests {
             modified: "2024-01-15".to_string(),
         };
         assert!(result.is_directory);
+    }
+
+    // ============ 断点续传 ============
+
+    #[test]
+    fn resume_continues_from_part_length_when_source_is_unchanged() {
+        let marker = PartialMarker { source_size: 1000, source_mtime: Some(1700000000) };
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 400), Some(400));
+        // 已经传满：也走续传，接着读 0 字节后直接收尾改名
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 1000), Some(1000));
+    }
+
+    #[test]
+    fn resume_restarts_when_source_changed_or_part_is_unusable() {
+        let marker = PartialMarker { source_size: 1000, source_mtime: Some(1700000000) };
+        // 源文件大小变了（重新打包、日志增长）
+        assert_eq!(resume_offset(Some(&marker), 1200, Some(1700000000), 400), None);
+        // 源文件修改时间变了
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000500), 400), None);
+        // 没有标记（从没传过、或标记被清掉）、断点文件为空或比源文件还大
+        assert_eq!(resume_offset(None, 1000, Some(1700000000), 400), None);
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 0), None);
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 1500), None);
+    }
+
+    #[test]
+    fn resume_falls_back_to_size_only_when_mtime_is_unknown() {
+        // 拿不到修改时间（任一边）时只比大小
+        let marker = PartialMarker { source_size: 1000, source_mtime: None };
+        assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 400), Some(400));
+        let marker = PartialMarker { source_size: 1000, source_mtime: Some(1700000000) };
+        assert_eq!(resume_offset(Some(&marker), 1000, None, 400), Some(400));
     }
 }

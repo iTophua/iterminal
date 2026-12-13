@@ -1,14 +1,22 @@
 import { useState } from 'react'
-import { List, Button, Tag, Empty, Select, Tabs, Dropdown, Space, Progress, Tooltip, App } from 'antd'
+import { List, Button, Tag, Empty, Select, Tabs, Dropdown, Space, Progress, Tooltip, Modal, App } from 'antd'
 import {
   DownloadOutlined, UploadOutlined, SwapOutlined, FilterOutlined,
-  CloseCircleOutlined, ReloadOutlined, PauseOutlined, CaretRightOutlined
+  CloseCircleOutlined, ReloadOutlined, PauseOutlined, CaretRightOutlined, DeleteOutlined
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { useTransferStore, RetentionPeriod } from '../stores/transferStore'
+import { useTransferStore, RetentionPeriod, type TransferRecord } from '../stores/transferStore'
 
 type FilterType = 'all' | 'upload' | 'download'
+
+/** 传输进度事件里与断点续传有关的字段 */
+interface TransferProgressPayload {
+  transferred: number
+  total: number
+  /** 大于 0 表示这次是从断点接着传的 */
+  resumed_from?: number
+}
 
 const RETENTION_OPTIONS = [
   { value: '1month' as const, label: '一个月' },
@@ -23,6 +31,9 @@ function Transfers() {
   const progress = useTransferStore(state => state.progress)
   const retentionPeriod = useTransferStore(state => state.retentionPeriod)
   const [filter, setFilter] = useState<FilterType>('all')
+  // 删除没传完的记录时，询问是否连断点文件一起删
+  const [discardTarget, setDiscardTarget] = useState<TransferRecord | null>(null)
+  const [discarding, setDiscarding] = useState(false)
 
   const filteredRecords = records.filter(record => {
     if (filter === 'all') return true
@@ -97,6 +108,40 @@ function Transfers() {
   const removeRecord = (id: string) => {
     useTransferStore.getState().removeRecord(id)
     message.success('记录已删除')
+  }
+
+  // 没传完的任务在磁盘上留有断点文件（.part），删除记录前问一下要不要一并清掉
+  const requestRemove = (record: TransferRecord) => {
+    if (record.status === 'failed' || record.status === 'cancelled') {
+      setDiscardTarget(record)
+      return
+    }
+    removeRecord(record.id)
+  }
+
+  const discardAndRemove = async () => {
+    if (!discardTarget) return
+    setDiscarding(true)
+    try {
+      const removed = await invoke<boolean>('discard_transfer_partial', {
+        transferType: discardTarget.type,
+        connectionId: discardTarget.connectionId,
+        localPath: discardTarget.localPath,
+        remotePath: discardTarget.remotePath,
+      })
+      removeRecord(discardTarget.id)
+      if (removed) {
+        message.success('已删除断点文件')
+      } else {
+        message.info('没有找到断点文件（任务可能还没开始写入，或已清理）')
+      }
+      setDiscardTarget(null)
+    } catch (err) {
+      // 删不掉断点文件时保留记录，方便连上服务器后再试
+      message.error(`删除断点文件失败: ${err}`)
+    } finally {
+      setDiscarding(false)
+    }
   }
 
   const clearCompleted = () => {
@@ -177,9 +222,14 @@ function Transfers() {
 
     useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-    const unlistenProgress = await listen<{ transferred: number; total: number }>(
+    let resumedNotified = false
+    const unlistenProgress = await listen<TransferProgressPayload>(
       `transfer-progress-${taskId}`,
       (event) => {
+        if (!resumedNotified && (event.payload.resumed_from ?? 0) > 0) {
+          resumedNotified = true
+          message.info(`从断点继续传输: ${record.fileName}`)
+        }
         useTransferStore.getState().updateProgress(taskId, event.payload.transferred, event.payload.total)
       }
     )
@@ -390,7 +440,7 @@ function Transfers() {
                     </Tooltip>
                   ) : null,
                   (record.status === 'failed' || record.status === 'cancelled') ? (
-                    <Tooltip key={`retry-${record.id}`} title="重试任务">
+                    <Tooltip key={`retry-${record.id}`} title="重试（没传完的大文件会从断点继续传）">
                       <Button
                         size="small"
                         type="link"
@@ -419,7 +469,7 @@ function Transfers() {
                     type="link"
                     danger
                     style={{ padding: 0 }}
-                    onClick={() => removeRecord(record.id)}
+                    onClick={() => requestRemove(record)}
                   >
                     删除
                   </Button>
@@ -498,6 +548,40 @@ function Transfers() {
           />
         )}
       </div>
+
+      <Modal
+        title="删除这条传输记录？"
+        open={discardTarget !== null}
+        onCancel={() => setDiscardTarget(null)}
+        width={440}
+        footer={[
+          <Button
+            key="record-only"
+            onClick={() => {
+              if (discardTarget) removeRecord(discardTarget.id)
+              setDiscardTarget(null)
+            }}
+          >
+            仅删除记录
+          </Button>,
+          <Button
+            key="discard"
+            type="primary"
+            danger
+            icon={<DeleteOutlined />}
+            loading={discarding}
+            onClick={() => void discardAndRemove()}
+          >
+            连断点文件一起删除
+          </Button>,
+        ]}
+      >
+        <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.7 }}>
+          「{discardTarget?.fileName}」还没有传完，磁盘上留有断点文件（<code>.part</code>）。
+          <br />
+          连断点文件一起删除后就不能再续传；只删记录的话，下次传输同一个文件会自动接着传。
+        </div>
+      </Modal>
     </div>
   )
 }

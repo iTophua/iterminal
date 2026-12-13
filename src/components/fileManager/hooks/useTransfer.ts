@@ -81,11 +81,29 @@ export function useTransfer({
     }
   }, [])
 
-  /** 计算传输速度 (bytes/sec) */
-  const calculateSpeed = useCallback((transferred: number, startTime: number): number => {
-    const elapsed = (Date.now() - startTime) / 1000
-    if (elapsed <= 0) return 0
-    return transferred / elapsed
+  /** 各任务上一次进度采样（字节数、时间、平滑后的速度），用来算瞬时速度 */
+  const speedSamplesRef = useRef(new Map<string, { transferred: number; time: number; speed: number }>())
+
+  /** 瞬时传输速度 (bytes/sec)：取相邻两次进度之间的增量，再做指数平滑。
+   *  不能用「已传字节 ÷ 开始以来的时间」——断点续传时已传字节一上来就有一大截，平均值会虚高 */
+  const calculateSpeed = useCallback((taskId: string, transferred: number): number => {
+    const now = Date.now()
+    const samples = speedSamplesRef.current
+    const prev = samples.get(taskId)
+    if (!prev) {
+      samples.set(taskId, { transferred, time: now, speed: 0 })
+      return 0
+    }
+    const dt = (now - prev.time) / 1000
+    const db = transferred - prev.transferred
+    let speed = prev.speed
+    if (dt > 0 && db >= 0) {
+      const instant = db / dt
+      // 距上次采样太久（暂停后恢复、卡顿之后）不再沿用旧速度
+      speed = prev.speed === 0 || dt > 3 ? instant : prev.speed * 0.6 + instant * 0.4
+    }
+    samples.set(taskId, { transferred, time: now, speed })
+    return speed
   }, [])
 
   /** 设置传输超时定时器 */
@@ -143,8 +161,7 @@ export function useTransfer({
         `transfer-progress-${taskId}`,
         (event) => {
           const state = useTransferStore.getState()
-          const record = state.records.find(r => r.id === taskId)
-          const speed = record ? calculateSpeed(event.payload.transferred, record.startTime) : 0
+          const speed = calculateSpeed(taskId, event.payload.transferred)
           state.updateProgress(
             taskId,
             event.payload.transferred,
@@ -159,6 +176,7 @@ export function useTransfer({
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
+            speedSamplesRef.current.delete(taskId)
             const result = event.payload
             if (result.cancelled) {
               useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
@@ -220,12 +238,16 @@ export function useTransfer({
 
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+      let resumedNotified = false
+      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number; resumed_from?: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
+          if (!resumedNotified && (event.payload.resumed_from ?? 0) > 0) {
+            resumedNotified = true
+            message.info(`从断点继续上传: ${fileName}`)
+          }
           const state = useTransferStore.getState()
-          const record = state.records.find(r => r.id === taskId)
-          const speed = record ? calculateSpeed(event.payload.transferred, record.startTime) : 0
+          const speed = calculateSpeed(taskId, event.payload.transferred)
           state.updateProgress(
             taskId,
             event.payload.transferred,
@@ -240,6 +262,7 @@ export function useTransfer({
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
+            speedSamplesRef.current.delete(taskId)
             const result = event.payload
             if (result.cancelled) {
               useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
@@ -370,6 +393,7 @@ export function useTransfer({
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
+            speedSamplesRef.current.delete(taskId)
             const result = event.payload
             if (result.cancelled) {
               useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
@@ -485,12 +509,16 @@ export function useTransfer({
 
           useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-          listen<{ transferred: number; total: number }>(
+          let resumedNotified = false
+          listen<{ transferred: number; total: number; resumed_from?: number }>(
             `transfer-progress-${taskId}`,
             (event) => {
+              if (!resumedNotified && (event.payload.resumed_from ?? 0) > 0) {
+                resumedNotified = true
+                message.info(`从断点继续下载: ${fileName}`)
+              }
               const state = useTransferStore.getState()
-              const record = state.records.find(r => r.id === taskId)
-              const speed = record ? calculateSpeed(event.payload.transferred, record.startTime) : 0
+              const speed = calculateSpeed(taskId, event.payload.transferred)
               state.updateProgress(taskId, event.payload.transferred, event.payload.total, undefined, undefined, speed)
             }
           ).then((unlistenProgress) => {
@@ -498,6 +526,7 @@ export function useTransfer({
               `transfer-complete-${taskId}`,
               (event) => {
                 unlistenProgress()
+                speedSamplesRef.current.delete(taskId)
                 const result = event.payload
                 if (result.cancelled) {
                   useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
@@ -578,8 +607,7 @@ export function useTransfer({
           `transfer-progress-${taskId}`,
           (event) => {
             const state = useTransferStore.getState()
-            const record = state.records.find(r => r.id === taskId)
-            const speed = record ? calculateSpeed(event.payload.transferred, record.startTime) : 0
+            const speed = calculateSpeed(taskId, event.payload.transferred)
             state.updateProgress(
               taskId,
               event.payload.transferred,
@@ -594,6 +622,7 @@ export function useTransfer({
             `transfer-complete-${taskId}`,
             (event) => {
               unlistenProgress()
+              speedSamplesRef.current.delete(taskId)
               const result = event.payload
               if (result.cancelled) {
                 useTransferStore.getState().updateRecord(taskId, { status: 'cancelled', endTime: Date.now() })
