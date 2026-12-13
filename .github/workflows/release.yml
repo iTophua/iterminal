@@ -158,3 +158,22 @@ jobs:
           draft: false
           prerelease: false
           files: artifacts/**/*
+
+  # 运行记录在收尾 job 里清理，不单独做成 workflow（那样每清理一次就多一条它自己的记录）
+  cleanup:
+    name: 清理旧的运行记录
+    needs: [build, release]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 每个 workflow 只留最近 2 次：正在跑的这次 + 上一次
+      - name: 每个 workflow 仅保留最近 2 次运行
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: KEEP=1 bash scripts/cleanup-runs.sh

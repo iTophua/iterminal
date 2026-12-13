@@ -1,8 +1,8 @@
 name: CI
 
-# 每次 push / PR 都跑一遍类型检查、测试和构建。
+# 推送 v* tag、提 PR 或手动触发时跑一遍类型检查、测试和构建。
 # 发版流程（打 tag → 构建 → Release）在 release.yml，那边只构建不测试；
-# 这里负责把关：测试不过就不该继续往 main 上叠。
+# 这里负责把关，打 tag 时和发版并行跑。
 
 on:
   push:
@@ -91,3 +91,22 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml
           node scripts/mcp-contract.mjs
+
+  # 运行记录在收尾 job 里清理，不单独做成 workflow（那样每清理一次就多一条它自己的记录）。
+  # 清理失败不影响结论；PR（尤其 fork 的）token 只读，直接跳过
+  cleanup:
+    name: 清理旧的运行记录
+    needs: [frontend, rust]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # 每个 workflow 只留最近 2 次：正在跑的这次 + 上一次
+      - name: 每个 workflow 仅保留最近 2 次运行
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: KEEP=1 bash scripts/cleanup-runs.sh
