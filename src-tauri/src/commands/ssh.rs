@@ -12,7 +12,6 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 
 use super::auth_prompt::{self, AuthPrompt, AuthQuestion};
 use super::host_key::{self, HostKeyChallenge, HostKeyPolicy, HostKeyReport};
-use super::license::get_max_connections;
 
 /// 认证方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,15 +731,6 @@ pub(crate) async fn connect_ssh_with(
         if sessions.contains_key(&id) {
             return Ok(true);
         }
-    }
-
-    let max_connections = get_max_connections().await;
-    let current_count = SESSIONS.read().await.len() as u32;
-    if current_count >= max_connections {
-        return Err(format!(
-            "免费版最多支持 {} 个连接，请升级专业版解锁无限连接",
-            max_connections
-        ));
     }
 
     let EstablishedSession { handle, jumps } =

@@ -31,12 +31,24 @@
 
 ## 📸 界面预览
 
-<div style="display: flex; overflow-x: auto; gap: 10px; white-space: nowrap;">
-  <img src="https://raw.githubusercontent.com/iTophua/iterminal/main/assets/screenshots/screenshot1-connections.png" alt="连接管理" style="height: 300px; width: auto; flex-shrink: 0;" />
-  <img src="https://raw.githubusercontent.com/iTophua/iterminal/main/assets/screenshots/screenshot2-terminal.png" alt="终端分屏" style="height: 300px; width: auto; flex-shrink: 0;" />
-  <img src="https://raw.githubusercontent.com/iTophua/iterminal/main/assets/screenshots/screenshot3-filemanager.png" alt="文件管理" style="height: 300px; width: auto; flex-shrink: 0;" />
-  <img src="https://raw.githubusercontent.com/iTophua/iterminal/main/assets/screenshots/screenshot4-monitor.png" alt="系统监控" style="height: 300px; width: auto; flex-shrink: 0;" />
-</div>
+<table>
+  <tr>
+    <td width="50%"><img src="./assets/screenshots/screenshot1-connections.png" alt="连接管理" /></td>
+    <td width="50%"><img src="./assets/screenshots/screenshot2-terminal.png" alt="终端工作区" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>连接管理（圆角卡片布局 + 多分组 + 本地终端）</sub></td>
+    <td align="center"><sub>终端工作区（关键字高亮 + 底部快捷命令条）</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./assets/screenshots/screenshot3-filemanager.png" alt="SFTP 双栏视图" /></td>
+    <td width="50%"><img src="./assets/screenshots/screenshot4-monitor.png" alt="端到端加密同步与卡片式设置" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>SFTP 本地-远程双栏视图（一键互传 + 断点续传）</sub></td>
+    <td align="center"><sub>多设备端到端加密同步（同步文件夹 / GitHub Gist / WebDAV）</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -60,7 +72,7 @@
 - **Docker 管理**：容器列表/启停/日志/进入容器终端、镜像管理。
 
 ### AI 助手与在线更新
-- **AI 助手（Pro）**：OpenAI 兼容协议（支持 DeepSeek、OpenAI、Ollama、LM Studio 等），终端上下文多轮对话 + 智能体 Agent 自主诊断。
+- **AI 助手**：OpenAI 兼容协议（支持 DeepSeek、OpenAI、Ollama、LM Studio 等），终端上下文多轮对话 + 智能体 Agent 自主诊断。
 - **在线更新**：「设置 → 关于」内置版本检查、后台静默自动下载（下次启动自动更新）、手动立即更新与历史版本更新记录查看。
 
 ---

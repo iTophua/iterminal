@@ -46,7 +46,6 @@ const SETTING_CATEGORIES = [
   { key: 'sync', label: '云同步', icon: <CloudDownloadOutlined /> },
   { key: 'mcp', label: 'MCP', icon: <CloudServerOutlined /> },
   { key: 'ai', label: 'AI 助手', icon: <RobotOutlined /> },
-  { key: 'license', label: 'License', icon: <CrownOutlined /> },
   { key: 'shortcuts', label: '快捷键', icon: <KeyOutlined /> },
   { key: 'about', label: '关于', icon: <InfoCircleOutlined /> },
 ]
