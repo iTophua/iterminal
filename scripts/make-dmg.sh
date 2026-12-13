@@ -39,6 +39,15 @@ trap 'rm -rf "$STAGING"' EXIT
 ditto "$APP_PATH" "$STAGING/iTerminal.app"
 ln -s /Applications "$STAGING/Applications"
 
+# 设置挂载后的磁盘卷图标为应用图标（替代 macOS 默认灰色磁盘图标）
+if [ -f "src-tauri/icons/icon.icns" ]; then
+  cp "src-tauri/icons/icon.icns" "$STAGING/.VolumeIcon.icns"
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -c icnC "$STAGING/.VolumeIcon.icns"
+    SetFile -a C "$STAGING"
+  fi
+fi
+
 # UDZO + zlib-9 与 Tauri 原先的压缩一致；想再小约 1.5MB 可改 ULMO（需 macOS 10.15+）
 hdiutil create -volname iTerminal \
   -srcfolder "$STAGING" \

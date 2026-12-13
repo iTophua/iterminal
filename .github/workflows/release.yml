@@ -155,6 +155,6 @@ jobs:
             - **macOS (Apple Silicon)**: iTerminal_*_aarch64.dmg
             - **Windows**: iTerminal_*_x64-setup.exe
             - **Linux**: iTerminal_*_amd64.AppImage
-          draft: true
+          draft: false
           prerelease: false
           files: artifacts/**/*
