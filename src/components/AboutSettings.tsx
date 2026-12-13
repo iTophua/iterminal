@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Button, Divider, Progress, Spin, Switch, Tag, Typography } from 'antd'
 import {
   CheckCircleOutlined,
@@ -9,6 +9,8 @@ import {
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-shell'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { useUpdateStore, type ReleaseNote, type ReleaseNotesPage } from '../stores/updateStore'
 import appIcon from '../../src-tauri/icons/128x128@2x.png'
 
@@ -16,6 +18,21 @@ const { Text } = Typography
 
 interface AboutSettingsProps {
   appVersion: string
+}
+
+// 更新记录里的链接交给系统浏览器打开，不让 webview 自己跳走
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  return (
+    <a
+      href={href}
+      onClick={e => {
+        e.preventDefault()
+        if (href && /^https?:\/\//i.test(href)) void open(href)
+      }}
+    >
+      {children}
+    </a>
+  )
 }
 
 function formatBytes(bytes: number): string {
@@ -246,12 +263,10 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {releases.map(item => {
               const isCurrent = item.version === appVersion
-              const body = item.body.trim() || '暂无更新说明'
+              const body = item.body.trim()
               const isLong = body.length > 180 || body.split('\n').length > 4
               const expanded = Boolean(expandedTags[item.tag_name])
-              const displayBody = !isLong || expanded
-                ? body
-                : `${body.split('\n').slice(0, 4).join('\n').slice(0, 180)}...`
+              const collapsed = isLong && !expanded
 
               return (
                 <div
@@ -275,16 +290,16 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
                       {formatDate(item.published_at)}
                     </Text>
                   </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--color-text-secondary)',
-                      whiteSpace: 'pre-wrap',
-                      lineHeight: 1.6,
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {displayBody}
+                  {/* 正文是 Release 的 Markdown。收起时限高渐隐，不去截断文本：截断会把 Markdown 语法切坏 */}
+                  <div className="release-notes" style={collapsed ? { maxHeight: 124 } : undefined}>
+                    {body ? (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: MarkdownLink }}>
+                        {body}
+                      </ReactMarkdown>
+                    ) : (
+                      '暂无更新说明'
+                    )}
+                    {collapsed && <div className="release-notes-fade" />}
                   </div>
                   {isLong && (
                     <Button
