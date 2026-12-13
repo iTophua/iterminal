@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Input, Button, Tooltip, Modal, Spin } from 'antd'
+import { Input, Button, Tooltip, Modal, Spin, message } from 'antd'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import {
   HomeOutlined,
   ReloadOutlined,
@@ -60,6 +62,28 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
 
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    listen<{ connection_id: string; remote_path: string; success: boolean; error?: string | null }>(
+      'external-edit-synced',
+      (event) => {
+        const { connection_id, remote_path, success, error } = event.payload
+        if (connection_id !== connectionId) return
+        const name = remote_path.split('/').pop() || remote_path
+        if (success) {
+          message.success(`已自动同步 ${name} 回服务器`)
+        } else {
+          message.error(`自动同步 ${name} 失败：${error || '未知错误'}`)
+        }
+      }
+    ).then((fn) => {
+      unlisten = fn
+    })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [connectionId])
 
   const fileManager = useFileManager({
     connectionId,
@@ -535,6 +559,19 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
         onEdit={() => {
           fileOps.handleEdit()
           setContextMenuVisible(false)
+        }}
+        onEditExternal={async () => {
+          setContextMenuVisible(false)
+          if (!selectedNode || selectedNode.isDirectory) return
+          try {
+            await invoke<string>('open_remote_file_in_external_editor', {
+              connectionId,
+              remotePath: selectedNode.path,
+            })
+            message.success(`已用本机编辑器打开 ${selectedNode.title}，保存后将自动同步回服务器`)
+          } catch (err) {
+            message.error(String(err))
+          }
         }}
         onRename={() => {
           fileOps.setRenameVisible(true)

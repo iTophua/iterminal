@@ -2209,6 +2209,140 @@ pub async fn close_sftp_session(connection_id: &str) {
     SFTP_SESSIONS.write().await.remove(connection_id);
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ExternalEditSyncEvent {
+    connection_id: String,
+    remote_path: String,
+    success: bool,
+    error: Option<String>,
+}
+
+/// 下载远程文本文件到本地临时目录，用本机默认编辑器打开，并后台监听保存后自动 SFTP 回传
+#[tauri::command]
+pub async fn open_remote_file_in_external_editor(
+    connection_id: String,
+    remote_path: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    let file_content = read_file_content(connection_id.clone(), remote_path.clone(), None).await?;
+    if file_content.encoding == "binary" {
+        return Err("二进制文件不支持用外部文本编辑器自动同步".to_string());
+    }
+
+    let file_name = std::path::Path::new(&remote_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("remote_file.txt");
+
+    let safe_conn: String = connection_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let edit_dir = std::env::temp_dir().join("iterminal-edit").join(safe_conn);
+    tokio::fs::create_dir_all(&edit_dir)
+        .await
+        .map_err(|e| format!("创建临时编辑目录失败: {e}"))?;
+
+    let local_path = edit_dir.join(file_name);
+    tokio::fs::write(&local_path, file_content.content.as_bytes())
+        .await
+        .map_err(|e| format!("写入本地临时文件失败: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&local_path)
+            .spawn()
+            .map_err(|e| format!("无法调用本机编辑器打开文件: {e}"))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &local_path.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("无法调用本机编辑器打开文件: {e}"))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&local_path)
+            .spawn()
+            .map_err(|e| format!("无法调用本机编辑器打开文件: {e}"))?;
+    }
+
+    let initial_mtime = std::fs::metadata(&local_path).and_then(|m| m.modified()).ok();
+    let watch_path = local_path.clone();
+    let conn_id = connection_id.clone();
+    let r_path = remote_path.clone();
+
+    // 后台监听本地文件修改（最长 2 小时），保存后防抖回传到服务器
+    tokio::spawn(async move {
+        let mut last_mtime = initial_mtime;
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(7200);
+
+        loop {
+            ticker.tick().await;
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            if !watch_path.is_file() {
+                break;
+            }
+            let current_mtime = std::fs::metadata(&watch_path).and_then(|m| m.modified()).ok();
+            if current_mtime.is_some() && current_mtime != last_mtime {
+                // 等待编辑器完成原子写入
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                last_mtime = std::fs::metadata(&watch_path).and_then(|m| m.modified()).ok();
+                match tokio::fs::read_to_string(&watch_path).await {
+                    Ok(content) => {
+                        match write_file_content(conn_id.clone(), r_path.clone(), content).await {
+                            Ok(_) => {
+                                let _ = app.emit(
+                                    "external-edit-synced",
+                                    ExternalEditSyncEvent {
+                                        connection_id: conn_id.clone(),
+                                        remote_path: r_path.clone(),
+                                        success: true,
+                                        error: None,
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                let _ = app.emit(
+                                    "external-edit-synced",
+                                    ExternalEditSyncEvent {
+                                        connection_id: conn_id.clone(),
+                                        remote_path: r_path.clone(),
+                                        success: false,
+                                        error: Some(e),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = app.emit(
+                            "external-edit-synced",
+                            ExternalEditSyncEvent {
+                                connection_id: conn_id.clone(),
+                                remote_path: r_path.clone(),
+                                success: false,
+                                error: Some(format!("读取本地修改失败: {e}")),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(local_path.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

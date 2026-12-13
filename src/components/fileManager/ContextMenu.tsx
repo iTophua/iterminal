@@ -16,6 +16,7 @@ import {
   DeleteOutlined,
   DragOutlined,
   SnippetsOutlined,
+  ExportOutlined,
 } from '@ant-design/icons'
 import { TreeNode } from './types'
 import { isCompressedFile } from './utils'
@@ -46,6 +47,7 @@ interface ContextMenuProps {
   onNewFolder: () => void
   onPreview: () => void
   onEdit: () => void
+  onEditExternal?: () => void
   onRename: () => void
   onChmod: () => void
   onCopyTo: () => void
@@ -70,6 +72,7 @@ export function ContextMenu({
   onNewFolder,
   onPreview,
   onEdit,
+  onEditExternal,
   onRename,
   onChmod,
   onCopyTo,
@@ -106,6 +109,16 @@ export function ContextMenu({
       disabled: selectedNode?.isDirectory,
       type: 'item',
     },
+    ...(onEditExternal
+      ? [{
+          key: 'editExternal',
+          label: '用本机编辑器打开',
+          icon: <ExportOutlined />,
+          onClick: onEditExternal,
+          disabled: selectedNode?.isDirectory,
+          type: 'item' as const,
+        }]
+      : []),
     { key: 'rename', label: '重命名', icon: <FontColorsOutlined />, onClick: onRename, type: 'item' },
     { key: 'copyTo', label: '复制到...', icon: <SnippetsOutlined />, onClick: onCopyTo, type: 'item' },
     { key: 'moveTo', label: '移动到...', icon: <DragOutlined />, onClick: onMoveTo, type: 'item' },

@@ -80,6 +80,7 @@ fn main() {
             iterminal::commands::sftp::compress_file,
             iterminal::commands::sftp::open_folder,
             iterminal::commands::sftp::open_file_location,
+            iterminal::commands::sftp::open_remote_file_in_external_editor,
             iterminal::commands::sftp::cancel_transfer,
             iterminal::commands::sftp::pause_transfer,
             iterminal::commands::sftp::resume_transfer,

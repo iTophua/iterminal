@@ -2529,6 +2529,94 @@ body {
   }
 }
 
+/* ==================== 终端底部快捷命令条 ==================== */
+.quick-cmd-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.quick-cmd-toggle:hover {
+  background: var(--color-bg-spotlight);
+  color: var(--color-text);
+}
+
+.quick-cmd-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.quick-cmd-list::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-cmd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline-border);
+  background: var(--color-bg-container);
+  color: var(--color-text);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.quick-cmd-chip:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 45%, transparent);
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+}
+
+.quick-cmd-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-width 0.15s ease, opacity 0.15s ease, margin-left 0.15s ease;
+}
+
+.quick-cmd-chip:hover .quick-cmd-chip-actions {
+  max-width: 36px;
+  opacity: 1;
+  margin-left: 2px;
+}
+
+.quick-cmd-chip-icon {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  padding: 1px;
+  border-radius: 3px;
+}
+
+.quick-cmd-chip-icon:hover {
+  color: var(--color-primary);
+}
+
+.quick-cmd-chip-icon--danger:hover {
+  color: var(--color-error);
+}
+
 [data-theme="dark"] .classic-main-card {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }

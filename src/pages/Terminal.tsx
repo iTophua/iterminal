@@ -58,7 +58,7 @@ const AiAssistantModal = lazy(() => import('../components/AiAssistantModal'))
 import type { TerminalContext } from '../services/ai'
 import { useFullscreen, useContextMenu, useRightPanels } from './terminal/hooks'
 import { COCKPIT_THEMES } from '../styles/themes/cockpit-themes'
-import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader } from './terminal/components'
+import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader, QuickCommandBar } from './terminal/components'
 import { CockpitLayout } from './terminal/layouts/cockpit/CockpitLayout'
 import type { CockpitDrawerTab } from './terminal/layouts/cockpit/ToolDrawer'
 import type { TabMenuEntry } from './terminal/components'
@@ -3046,6 +3046,19 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
               ))
           )}
         </div>
+        <QuickCommandBar
+          onSend={(cmd, autoEnter) => {
+            const conn = connectedConnections.find(c => c.connectionId === activeConnectionId)
+            if (!conn || !activeConnectionId) return
+            const activeSess = getActiveSessionInPane(conn.rootPane)
+            if (!activeSess) return
+            const key = `${activeConnectionId}_${activeSess.id}`
+            const payload = autoEnter ? `${cmd}\r` : cmd
+            enqueueWrite(key, payload)
+            noteExternalWrite(key, payload)
+            terminalInstances.current[key]?.focus()
+          }}
+        />
       </div>
 
       <div style={{
