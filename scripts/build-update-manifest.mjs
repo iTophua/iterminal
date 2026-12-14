@@ -16,11 +16,11 @@ const repo = process.env.GITHUB_REPOSITORY || 'iTophua/iterminal'
 const baseUrl = `https://github.com/${repo}/releases/download/${tag}/`
 const version = tag.replace(/^v/, '')
 
-// 清单里的平台名 → 发版构建产出的更新包。macOS 和 AppImage 是 tar.gz，Windows 用 NSIS 的
-// setup.exe；用 deb 装的应用找的是带 -deb 后缀的那一项，可以没有
+// 清单里的平台名 → 发版构建产出的更新包。macOS 是 .app.tar.gz，Linux AppImage 直接用
+// .AppImage，Windows 用 NSIS 的 setup.exe；用 deb 装的应用找带 -deb 后缀的那一项，可以没有
 const PLATFORMS = [
   { target: 'darwin-aarch64', file: 'iTerminal.app.tar.gz', required: true },
-  { target: 'linux-x86_64', file: /^iTerminal_.*_amd64\.AppImage\.tar\.gz$/, required: true },
+  { target: 'linux-x86_64', file: /^iTerminal_.*_amd64\.AppImage$/, required: true },
   { target: 'windows-x86_64', file: /^iTerminal_.*_x64-setup\.exe$/, required: true },
   { target: 'linux-x86_64-deb', file: /^iTerminal_.*_amd64\.deb$/, required: false },
 ]
