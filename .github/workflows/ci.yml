@@ -24,13 +24,13 @@ jobs:
     name: 前端（类型检查 + 测试 + 构建）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: pnpm
@@ -60,9 +60,9 @@ jobs:
         # macOS 一并跑：窗口主题等代码只在 macos 下参与编译
         os: [ubuntu-22.04, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
 
@@ -103,7 +103,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # 每个 workflow 只留最近 2 次：正在跑的这次 + 上一次
       - name: 每个 workflow 仅保留最近 2 次运行

@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: CHANGELOG 里必须有本版本的更新记录
         if: startsWith(github.ref, 'refs/tags/v')
@@ -33,18 +33,21 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             arch: arm64
+            bundles: --bundles app
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             arch: x64
+            bundles: ''
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             arch: x64
+            bundles: --bundles nsis
 
     runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Update version from tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -65,12 +68,12 @@ jobs:
           echo "Version updated to $VERSION"
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 11
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: pnpm
@@ -105,7 +108,7 @@ jobs:
         run: echo '{"bundle":{"createUpdaterArtifacts":true}}' > updater-build.json
 
       - name: Build Tauri app
-        run: pnpm exec tauri build --target ${{ matrix.target }} ${{ matrix.os == 'macos-latest' && '--bundles app' || '' }} --config updater-build.json
+        run: pnpm exec tauri build --target ${{ matrix.target }} ${{ matrix.bundles }} --config updater-build.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: false
@@ -123,7 +126,7 @@ jobs:
       # *.tar.gz 和 *.sig 是在线更新用的：应用下载 tar.gz，用 .sig 校验后再安装
       - name: Upload artifacts (macOS)
         if: matrix.os == 'macos-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: iterminal-${{ matrix.target }}
           path: |
@@ -133,17 +136,16 @@ jobs:
 
       - name: Upload artifacts (Windows)
         if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: iterminal-${{ matrix.target }}
           path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.sig
 
       - name: Upload artifacts (Linux)
         if: matrix.os == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: iterminal-${{ matrix.target }}
           path: |
@@ -160,7 +162,7 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # 正文取自 CHANGELOG.md 里这个版本的记录（build 阶段已经校验过存在）
       - name: 生成更新记录
@@ -168,7 +170,7 @@ jobs:
         run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
           pattern: iterminal-*
@@ -183,7 +185,7 @@ jobs:
         run: node scripts/build-update-manifest.mjs artifacts "$GITHUB_REF_NAME" release-notes.md > artifacts/latest.json
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -204,7 +206,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # 每个 workflow 只留最近 2 次：正在跑的这次 + 上一次
       - name: 每个 workflow 仅保留最近 2 次运行
