@@ -569,26 +569,31 @@ function MainApp() {
       >
         {!cockpitTakesOver && <Sidebar />}
 
-        {cockpitTakesOver ? (
+        <div
+          className={
+            cockpitTakesOver
+              ? undefined
+              : `classic-main-card${sidebarCollapsed ? ' classic-main-card--collapsed' : ''}${isMac ? ' classic-main-card--mac' : ''}`
+          }
+          style={
+            cockpitTakesOver
+              ? { flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }
+              : undefined
+          }
+        >
+          {!cockpitTakesOver && sidebarCollapsed && (
+            <Tooltip title="展开侧栏" placement="right">
+              <button
+                type="button"
+                className="classic-sidebar-toggle classic-floating-expand-btn"
+                onClick={() => setSidebarCollapsed(false)}
+              >
+                <MenuUnfoldOutlined style={{ fontSize: 14 }} />
+              </button>
+            </Tooltip>
+          )}
           <MainContent />
-        ) : (
-          <div
-            className={`classic-main-card${sidebarCollapsed ? ' classic-main-card--collapsed' : ''}${isMac ? ' classic-main-card--mac' : ''}`}
-          >
-            {sidebarCollapsed && (
-              <Tooltip title="展开侧栏" placement="right">
-                <button
-                  type="button"
-                  className="classic-sidebar-toggle classic-floating-expand-btn"
-                  onClick={() => setSidebarCollapsed(false)}
-                >
-                  <MenuUnfoldOutlined style={{ fontSize: 14 }} />
-                </button>
-              </Tooltip>
-            )}
-            <MainContent />
-          </div>
-        )}
+        </div>
       </Layout>
     </>
   )

@@ -12,7 +12,6 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
-use super::license::check_feature;
 use super::ssh::SESSIONS;
 
 static FORWARD_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -47,11 +46,6 @@ pub async fn start_port_forward(
     remote_host: String,
     remote_port: u16,
 ) -> Result<PortForwardInfo, String> {
-    // Pro 功能校验
-    if !check_feature("port_forward").await {
-        return Err("端口转发是专业版功能，请激活 Pro License 后使用".into());
-    }
-
     // 参数校验
     if remote_host.trim().is_empty() {
         return Err("远程主机不能为空".into());

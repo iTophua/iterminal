@@ -11,7 +11,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::db::{get_setting_inner, save_setting_inner};
-use super::license::check_feature;
 use crate::db::crypto::{decrypt_password, encrypt_password};
 
 // 流式输出所需
@@ -251,11 +250,6 @@ async fn call_chat(
 /// AI 分析（Pro 功能）
 #[tauri::command]
 pub async fn ai_analyze(text: String, kind: AiKind) -> Result<AiResult, String> {
-    // Pro 功能校验
-    if !check_feature("ai_assistant").await {
-        return Err("AI 助手是专业版功能，请激活 Pro License 后使用".into());
-    }
-
     // 读配置
     let (base_url_raw, api_key, model) = match load_config()? {
         Some(c) => c,
@@ -530,11 +524,6 @@ pub async fn ai_chat(
     user_text: String,
     context: Option<TerminalContext>,
 ) -> Result<AiMessage, String> {
-    // Pro 功能校验
-    if !check_feature("ai_assistant").await {
-        return Err("AI 助手是专业版功能，请激活 Pro License 后使用".into());
-    }
-
     // 读配置
     let (base_url_raw, api_key, model) = match load_config()? {
         Some(c) => c,
@@ -773,10 +762,6 @@ pub async fn ai_chat_stream(
     agent_mode: Option<bool>,
     connection_id_for_agent: Option<String>,
 ) -> Result<(), String> {
-    if !check_feature("ai_assistant").await {
-        return Err("AI 助手是专业版功能，请激活 Pro License 后使用".into());
-    }
-
     let (base_url_raw, api_key, model) = match load_config()? {
         Some(c) => c,
         None => {
