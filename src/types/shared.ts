@@ -8,6 +8,11 @@
 /** 认证方式。不填时后端按有没有私钥文件推断（兼容老数据） */
 export type AuthMethod = 'password' | 'publickey' | 'agent'
 
+/** 连接的颜色标记（界面上显示成色点） */
+export type ConnectionColor =
+  | 'red' | 'orange' | 'yellow' | 'green' | 'cyan'
+  | 'blue' | 'purple' | 'pink' | 'gray'
+
 export interface Connection {
   id: string
   name: string
@@ -23,6 +28,8 @@ export interface Connection {
   jumpHostId?: string
   group: string
   tags: string[]
+  /** 颜色标记，只用于界面上区分主机 */
+  color?: ConnectionColor
   lastConnectedAt?: string
   status: 'online' | 'offline' | 'connecting'
 }

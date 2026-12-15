@@ -46,7 +46,7 @@ const BODY_FIELDS = {
   "POST /api/connections/test": CONNECT_FIELDS,
   "POST /api/saved-connections": [
     "name", "host", "port", "username", "password", "key_file", "auto_connect", "accept_host_key",
-    "key_passphrase", "auth_method", "jump_host_id",
+    "key_passphrase", "auth_method", "jump_host_id", "color",
   ],
   "POST /api/batch-exec": ["ids", "command", "accept_host_key"],
   "POST /api/known-hosts/trust": ["host", "port", "fingerprint"],
@@ -536,10 +536,26 @@ test(
             key_passphrase: null,
             auth_method: null,
             jump_host_id: null,
+            color: null,
             auto_connect: true,
             accept_host_key: true,
           },
         ],
+      );
+    });
+
+    await t.test("iter_save_connection：颜色标记原样带给应用", async () => {
+      api.reset();
+      const result = await mcp.callTool("iter_save_connection", {
+        name: "app",
+        host: "10.0.0.2",
+        username: "root",
+        color: "red",
+      });
+      assert.equal(result.json?.success, true, result.text);
+      assert.deepEqual(
+        postsTo("/api/saved-connections").map((r) => r.json.color),
+        ["red"],
       );
     });
 

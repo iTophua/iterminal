@@ -1103,6 +1103,9 @@ pub struct SaveConnectionRequest {
     /// 跳板机：已保存连接的 id
     #[serde(default)]
     pub jump_host_id: Option<String>,
+    /// 颜色标记，只用于界面上区分主机
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 async fn save_and_connect_handler(
@@ -1124,6 +1127,7 @@ async fn save_and_connect_handler(
         key_passphrase: payload.key_passphrase.clone(),
         auth_method: payload.auth_method.clone(),
         jump_host_id: payload.jump_host_id.clone(),
+        color: payload.color.clone(),
         group_name: None,
         tags: None,
         last_connected_at: None,

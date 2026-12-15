@@ -1,9 +1,14 @@
+import React, { useLayoutEffect } from 'react'
 import { CloseOutlined, WarningOutlined } from '@ant-design/icons'
+import { useTerminalActivityStore } from '../../../stores/terminalActivityStore'
+import { formatUnread } from './TerminalOverlays'
 
 interface DraggableSessionTabProps {
   sessionId: string
   connectionId: string
   title: string
+  /** 该会话是不是所在分屏当前显示的标签（内容可见） */
+  active: boolean
   onClose: () => void
   onDragStart: (sessionId: string, connectionId: string, title: string) => void
   onContextMenu?: (e: React.MouseEvent) => void
@@ -14,11 +19,19 @@ export function DraggableSessionTab({
   sessionId,
   connectionId,
   title,
+  active,
   onClose,
   onDragStart,
   onContextMenu,
   isDisconnected = false,
 }: DraggableSessionTabProps) {
+  const sessionKey = `${connectionId}_${sessionId}`
+  // 内容藏在后台时有新输出就累计；切回来（active）即视为看过
+  const unread = useTerminalActivityStore(s => (active ? 0 : s.sessions[sessionKey]?.unread ?? 0))
+  useLayoutEffect(() => {
+    if (active) useTerminalActivityStore.getState().markSeen(sessionKey)
+  }, [active, sessionKey])
+
   return (
     <span
       style={{
@@ -63,6 +76,7 @@ export function DraggableSessionTab({
       >
         {title}
       </span>
+      {unread > 0 && <i className="term-unread-badge" title={`${unread} 行新输出`}>{formatUnread(unread)}</i>}
       <CloseOutlined
         className="session-tab-close"
         style={{

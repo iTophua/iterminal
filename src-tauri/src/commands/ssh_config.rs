@@ -245,6 +245,7 @@ pub fn import(entries: &[SshConfigEntry], group: Option<&str>) -> Result<SshConf
             key_passphrase: None,
             auth_method: entry.identity_file.as_ref().map(|_| "publickey".to_string()),
             jump_host_id: None,
+            color: None,
             group_name: group.map(str::to_string),
             tags: Some("[\"ssh-config\"]".to_string()),
             last_connected_at: None,

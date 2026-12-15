@@ -702,6 +702,7 @@ async fn dispatch(client: &ApiClient, name: &str, args: &Args) -> DispatchResult
                 ("key_passphrase", opt(args, "keyPassphrase")),
                 ("auth_method", opt(args, "authMethod")),
                 ("jump_host_id", opt(args, "jumpHostId")),
+                ("color", opt(args, "color")),
                 ("auto_connect", json!(flag(args, "autoConnect"))),
                 ("accept_host_key", json!(flag(args, "acceptHostKey"))),
             ]);

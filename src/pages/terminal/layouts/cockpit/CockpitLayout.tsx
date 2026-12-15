@@ -26,7 +26,11 @@ import {
   type CockpitThemeName,
   type ConnectedConnection,
   type Connection,
+  type TerminalFontWeight,
+  type TerminalSpacing,
 } from '../../../../stores/terminalStore'
+import { useTerminalActivityStore } from '../../../../stores/terminalActivityStore'
+import { ConnectionDot } from '../../../../components/ConnectionDot'
 import { useHistoryStore } from '../../../../stores/historyStore'
 import { useLicenseStore } from '../../../../stores/licenseStore'
 import { useUpdateStore } from '../../../../stores/updateStore'
@@ -34,6 +38,7 @@ import { useTransferStore } from '../../../../stores/transferStore'
 import { listSnippets } from '../../../../services/snippets'
 import { getAllSessions } from '../../../../utils/paneUtils'
 import { COCKPIT_THEMES, COCKPIT_THEME_LIST } from '../../../../styles/themes/cockpit-themes'
+import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../../utils/terminalSearch'
 import type { TerminalThemeColors } from '../../../../types/theme'
 import { FloatingWindow } from './FloatingWindow'
 import { SessionDock, readTerminalPreview, type DockItem } from './SessionDock'
@@ -49,6 +54,8 @@ export interface CockpitLayoutProps {
   currentPaths: { [connectionId: string]: string }
   currentThemeColors: TerminalThemeColors
   fontFamily: string
+  fontWeight?: TerminalFontWeight
+  letterSpacing?: TerminalSpacing
   fontSize: number
   broadcastEnabled: boolean
   terminalRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
@@ -73,6 +80,8 @@ export interface CockpitLayoutProps {
   setSearchText: (text: string) => void
   searchMode: 'normal' | 'regex' | 'wholeWord'
   setSearchMode: (mode: 'normal' | 'regex' | 'wholeWord') => void
+  /** 当前一轮搜索的结果（第几个 / 共几个） */
+  searchResult: TerminalSearchResult | null
   drawerPanels: Partial<Record<CockpitDrawerTab, React.ReactNode>>
 }
 
@@ -103,6 +112,8 @@ export function CockpitLayout({
   currentPaths,
   currentThemeColors,
   fontFamily,
+  fontWeight,
+  letterSpacing,
   fontSize,
   broadcastEnabled,
   terminalRefs,
@@ -124,6 +135,7 @@ export function CockpitLayout({
   setSearchText,
   searchMode,
   setSearchMode,
+  searchResult,
   drawerPanels,
 }: CockpitLayoutProps) {
   const cockpitTheme = useTerminalStore(s => s.cockpitTheme)
@@ -216,28 +228,47 @@ export function CockpitLayout({
     }
   }, [sessions, focusSession, onHostClick])
 
-  // 停靠栏数据（含传输进度）
+  // 停靠栏数据（含传输进度、最小化窗口的未读输出）
+  // 只订阅「最小化窗口的未读行数」：不能订阅整个 sessions——它随每次 bottomGap 变化换新对象，
+  // 用户上滚看历史时终端每输出一块内容都会让整个驾驶舱重绘。这里选出一个字符串签名，
+  // 值没变时 zustand 不会触发重绘。
+  const minimizedKeys = useMemo(
+    () => sessions.filter(s => cockpitWindowGeometry[s.key]?.minimized).map(s => s.key),
+    [sessions, cockpitWindowGeometry],
+  )
+  const minimizedUnreadSig = useTerminalActivityStore(s =>
+    minimizedKeys.map(k => s.sessions[k]?.unread ?? 0).join(',')
+  )
+  const minimizedUnread = useMemo(() => {
+    const counts = minimizedUnreadSig ? minimizedUnreadSig.split(',').map(Number) : []
+    const map: Record<string, number> = {}
+    minimizedKeys.forEach((k, i) => { map[k] = counts[i] ?? 0 })
+    return map
+  }, [minimizedKeys, minimizedUnreadSig])
   const dockItems: DockItem[] = useMemo(() => sessions.map(({ conn, sess, key }) => {
     const tasks = transferTasks[conn.connectionId] ?? []
     const active = tasks.find(t => t.status === 'transferring' || t.status === 'pending')
     const progress = active && active.fileSize > 0
       ? Math.min(100, Math.round((active.transferred / active.fileSize) * 100))
       : null
+    const minimized = cockpitWindowGeometry[key]?.minimized ?? false
     return {
       sessionKey: key,
       connectionId: conn.connectionId,
       sessionId: sess.id,
       title: conn.connection.name,
       sub: `${conn.connection.username}@${conn.connection.host}`,
+      color: conn.connection.color,
       preview: active
         ? `${active.type === 'upload' ? '↑' : '↓'} ${active.fileName} ${progress}%`
         : readTerminalPreview(terminalInstances.current[key]),
       disconnected: conn.disconnected,
       focused: key === focusKey,
       transferProgress: progress,
-      minimized: (cockpitWindowGeometry[key]?.minimized ?? false),
+      minimized,
+      unread: minimized ? minimizedUnread[key] ?? 0 : 0,
     }
-  }), [sessions, focusKey, terminalInstances, transferTasks, previewTick, cockpitWindowGeometry])
+  }), [sessions, focusKey, terminalInstances, transferTasks, previewTick, cockpitWindowGeometry, minimizedUnread])
 
   const focusedConn = connectedConnections.find(c => c.connectionId === focusConnId)
   const focusedCwd = focusConnId ? currentPaths[focusConnId] : undefined
@@ -304,35 +335,27 @@ export function CockpitLayout({
         setPaletteOpen(v => !v)
       } else if (mod && e.key.toLowerCase() === 'f') {
         e.preventDefault()
-        if (focusKey) setActiveSearchSessionKey(focusKey)
+        if (focusKey) {
+          // 终端里选着文字就用它当搜索词（和经典布局一致）
+          const term = terminalInstances.current[focusKey]
+          if (term?.hasSelection()) setSearchText((term.getSelection() || '').trim())
+          setActiveSearchSessionKey(focusKey)
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [focusKey, setActiveSearchSessionKey])
+  }, [focusKey, setActiveSearchSessionKey, setSearchText, terminalInstances])
 
   // 终端搜索浮条（作用于搜索状态指向的窗口）
   const searchTargetKey = activeSearchSessionKey && sessions.some(s => s.key === activeSearchSessionKey)
     ? activeSearchSessionKey
     : null
-  const doSearch = useCallback((dir: 'next' | 'prev', textOverride?: string) => {
+  const doSearch = useCallback((dir: 'next' | 'prev', textOverride?: string, modeOverride?: 'normal' | 'regex' | 'wholeWord') => {
     const text = textOverride ?? searchText
-    if (!searchTargetKey || !text) return
-    const addon = searchAddons.current[searchTargetKey]
-    if (!addon) return
-    const opts = {
-      regex: searchMode === 'regex',
-      wholeWord: searchMode === 'wholeWord',
-      caseSensitive: false,
-      incremental: true,
-    }
-    try {
-      if (dir === 'next') addon.findNext(text, opts)
-      else addon.findPrevious(text, opts)
-    } catch {
-      // 非法正则等输入错误忽略
-    }
-  }, [searchTargetKey, searchText, searchMode, searchAddons])
+    if (!searchTargetKey) return
+    runTerminalSearch(searchAddons.current[searchTargetKey], text, modeOverride ?? searchMode, dir, currentThemeColors.background)
+  }, [searchTargetKey, searchText, searchMode, searchAddons, currentThemeColors.background])
 
   const closeSearch = useCallback(() => {
     setActiveSearchSessionKey(null)
@@ -362,7 +385,10 @@ export function CockpitLayout({
         <div className="ck-logo">&gt;_</div>
         <div className="ck-crumb">
           <span className={`ck-dot${focusedConn ? (focusedConn.reconnecting ? ' warn' : '') : ' off'}`} />
-          <b>{focusedConn?.connection.name ?? '未连接'}</b>
+          <b style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <ConnectionDot color={focusedConn?.connection.color} size={8} />
+            {focusedConn?.connection.name ?? '未连接'}
+          </b>
           {focusedCwd && <span className="cwd">{focusedCwd}</span>}
         </div>
         <button className="ck-cmdbtn" onClick={() => setPaletteOpen(true)}>
@@ -461,6 +487,7 @@ export function CockpitLayout({
               key={key}
               sessionKey={key}
               title={conn.connection.name}
+              color={conn.connection.color}
               sub={
                 `${conn.connection.username}@${conn.connection.host} · ${sess.title}` +
                 (currentPaths[conn.connectionId] ? ` · ${currentPaths[conn.connectionId]}` : '')
@@ -475,10 +502,13 @@ export function CockpitLayout({
               initializing={conn.initializing}
               broadcastEnabled={broadcastEnabled}
               fontFamily={fontFamily}
+              fontWeight={fontWeight}
+              letterSpacing={letterSpacing}
               fontSize={fontSize}
               terminalRefs={terminalRefs}
               ghostTextElementsRef={ghostTextElementsRef}
               themeColors={currentThemeColors}
+              terminalInstances={terminalInstances}
               bounds={bounds}
               onFocus={() => {
                 // 已聚焦的窗口也要 focus 终端：键盘焦点可能已被停靠栏/搜索框等抢走
@@ -595,9 +625,28 @@ export function CockpitLayout({
               }}
               style={{ width: 170, color: 'var(--ck-t1)' }}
             />
-            <button className={`ck-smode${searchMode === 'normal' ? ' on' : ''}`} onClick={() => setSearchMode('normal')}>文本</button>
-            <button className={`ck-smode${searchMode === 'regex' ? ' on' : ''}`} onClick={() => setSearchMode('regex')}>正则</button>
-            <button className={`ck-smode${searchMode === 'wholeWord' ? ' on' : ''}`} onClick={() => setSearchMode('wholeWord')}>整词</button>
+            <button className={`ck-smode${searchMode === 'normal' ? ' on' : ''}`} onClick={() => { setSearchMode('normal'); requestAnimationFrame(() => doSearch('next', undefined, 'normal')) }}>文本</button>
+            <button className={`ck-smode${searchMode === 'regex' ? ' on' : ''}`} onClick={() => { setSearchMode('regex'); requestAnimationFrame(() => doSearch('next', undefined, 'regex')) }}>正则</button>
+            <button className={`ck-smode${searchMode === 'wholeWord' ? ' on' : ''}`} onClick={() => { setSearchMode('wholeWord'); requestAnimationFrame(() => doSearch('next', undefined, 'wholeWord')) }}>整词</button>
+            <button
+              className="ck-smode"
+              style={{ color: '#F4576C', fontWeight: 600 }}
+              title="一键定位报错（ERROR / FAILED / PANIC / CRASH）"
+              onClick={() => {
+                setSearchMode('regex')
+                setSearchText(ERROR_SEARCH_PATTERN)
+                doSearch('next', ERROR_SEARCH_PATTERN, 'regex')
+              }}
+            >
+              报错
+            </button>
+            <span
+              className="ck-scount"
+              title="当前第几个 / 共多少个匹配"
+              style={{ opacity: searchResult?.sessionKey === searchTargetKey ? 1 : 0.5 }}
+            >
+              {formatSearchResult(searchResult, searchTargetKey ?? undefined)}
+            </span>
             <button className="ck-snav" title="上一个（Shift+Enter）" onClick={() => doSearch('prev')}><UpOutlined style={{ fontSize: 10 }} /></button>
             <button className="ck-snav" title="下一个（Enter）" onClick={() => doSearch('next')}><DownOutlined style={{ fontSize: 10 }} /></button>
             <button className="ck-snav" title="关闭（Esc）" onClick={closeSearch}><CloseOutlined style={{ fontSize: 10 }} /></button>

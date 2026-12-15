@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
-import { Button, Tooltip, Empty, Select, App, Tag, Spin, Tabs, Switch, Segmented } from 'antd'
+import { Button, Tooltip, Empty, Select, App, Tag, Spin, Tabs, Switch, Segmented, Checkbox } from 'antd'
 import type { TabsProps } from 'antd'
 import {
   CloseOutlined,
@@ -15,6 +15,7 @@ import {
   FileTextOutlined,
   DockerOutlined,
 } from '@ant-design/icons'
+import DockerLogViewerModal, { type LogContainerTarget } from './DockerLogViewerModal'
 import {
   listContainers,
   listContainerStats,
@@ -32,6 +33,8 @@ interface DockerPanelProps {
   onClose: () => void
   /** 在左侧活动终端执行命令（追加回车自动运行） */
   onRunCommand?: (command: string) => void
+  /** 将日志发给 AI 助手分析 */
+  onSendToAi?: (text: string) => void
 }
 
 /** 容器排序方式 */
@@ -45,9 +48,11 @@ const DOCKER_TABS_CSS = `
   .docker-tabs-wrap .ant-tabs-tabpane { height: 100%; }
 `
 
-export default function DockerPanel({ connectionId, onClose, onRunCommand }: DockerPanelProps) {
+export default function DockerPanel({ connectionId, onClose, onRunCommand, onSendToAi }: DockerPanelProps) {
   const { message, modal } = App.useApp()
   const [activeTab, setActiveTab] = useState<'containers' | 'images'>('containers')
+  const [logTargets, setLogTargets] = useState<LogContainerTarget[] | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
 
   // 容器
   const [containers, setContainers] = useState<ContainerInfo[]>([])
@@ -228,14 +233,29 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand }: Doc
     })
   }, [connectionId, message, modal, fetchImages])
 
-  // 点「日志」按钮：直接在左侧活动终端执行 docker logs
+  // 点「日志」按钮：打开增强日志查看器（级别过滤 / 暂停 / JSON 折叠 / 错误密度条 / AI 分析）
   const handleViewLogs = useCallback((c: ContainerInfo) => {
-    if (!onRunCommand) {
-      message.warning('无法连接到终端')
-      return
-    }
-    onRunCommand(`docker logs --tail 200 ${c.id}`)
-  }, [onRunCommand, message])
+    setLogTargets([{ id: c.id, name: c.name }])
+  }, [])
+
+  // 容器列表刷新后可能少了已勾选的容器（停止/删除），选中项按当前列表过滤，
+  // 避免「聚合日志 (N)」的 N 和实际能打开的数量对不上
+  const visibleSelectedIds = useMemo(() => {
+    const ids = new Set(containers.map(c => c.id))
+    return selectedIds.filter(id => ids.has(id))
+  }, [selectedIds, containers])
+
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
+  }, [])
+
+  const handleViewAggregatedLogs = useCallback(() => {
+    const targets = containers
+      .filter(c => visibleSelectedIds.includes(c.id))
+      .map(c => ({ id: c.id, name: c.name }))
+    if (targets.length === 0) return
+    setLogTargets(targets)
+  }, [containers, visibleSelectedIds])
 
   // 点「终端」按钮：直接在左侧活动终端执行 docker exec -it
   const handleOpenTerminal = useCallback((c: ContainerInfo) => {
@@ -287,6 +307,9 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand }: Doc
           onAction={handleAction}
           onViewLogs={handleViewLogs}
           onOpenTerminal={handleOpenTerminal}
+          selectedIds={visibleSelectedIds}
+          onToggleSelect={handleToggleSelect}
+          onViewAggregatedLogs={handleViewAggregatedLogs}
         />
       ),
     },
@@ -338,6 +361,16 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand }: Doc
         />
         <style>{DOCKER_TABS_CSS}</style>
       </div>
+
+      {logTargets && connectionId && (
+        <DockerLogViewerModal
+          visible={true}
+          connectionId={connectionId}
+          containers={logTargets}
+          onClose={() => setLogTargets(null)}
+          onSendToAi={onSendToAi}
+        />
+      )}
     </div>
   )
 }
@@ -349,6 +382,7 @@ function ContainersTab({
   refreshInterval, setRefreshInterval, paused, setPaused,
   sortBy, setSortBy,
   onRefresh, onAction, onViewLogs, onOpenTerminal,
+  selectedIds, onToggleSelect, onViewAggregatedLogs,
 }: {
   containers: ContainerInfo[]
   loading: boolean
@@ -365,6 +399,9 @@ function ContainersTab({
   onAction: (c: ContainerInfo, action: DockerAction) => void
   onViewLogs: (c: ContainerInfo) => void
   onOpenTerminal: (c: ContainerInfo) => void
+  selectedIds: string[]
+  onToggleSelect: (id: string) => void
+  onViewAggregatedLogs: () => void
 }) {
   if (!connectionId) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先连接服务器" style={{ marginTop: 60 }} />
@@ -409,7 +446,12 @@ function ContainersTab({
             { label: '内存', value: 'mem' },
           ]}
         />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, marginLeft: 'auto' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginLeft: 'auto' }}>
+          {selectedIds.length >= 2 && (
+            <Button size="small" type="primary" icon={<FileTextOutlined />} onClick={onViewAggregatedLogs}>
+              聚合日志 ({selectedIds.length})
+            </Button>
+          )}
           <span style={{ color: 'var(--color-text-secondary)' }}>显示已停止</span>
           <Switch size="small" checked={showAll} onChange={setShowAll} />
         </div>
@@ -425,7 +467,17 @@ function ContainersTab({
             style={{ marginTop: 40 }}
           />
         ) : (
-          containers.map(c => <ContainerCard key={c.id} c={c} onAction={onAction} onViewLogs={onViewLogs} onOpenTerminal={onOpenTerminal} />)
+          containers.map(c => (
+            <ContainerCard
+              key={c.id}
+              c={c}
+              selected={selectedIds.includes(c.id)}
+              onToggleSelect={() => onToggleSelect(c.id)}
+              onAction={onAction}
+              onViewLogs={onViewLogs}
+              onOpenTerminal={onOpenTerminal}
+            />
+          ))
         )}
       </div>
     </div>
@@ -443,9 +495,11 @@ function cpuColor(cpuPercent: string): string {
 }
 
 function ContainerCard({
-  c, onAction, onViewLogs, onOpenTerminal,
+  c, selected, onToggleSelect, onAction, onViewLogs, onOpenTerminal,
 }: {
   c: ContainerInfo
+  selected: boolean
+  onToggleSelect: () => void
   onAction: (c: ContainerInfo, action: DockerAction) => void
   onViewLogs: (c: ContainerInfo) => void
   onOpenTerminal: (c: ContainerInfo) => void
@@ -463,6 +517,9 @@ function ContainerCard({
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Tooltip title="勾选多个容器可查看聚合日志">
+              <Checkbox checked={selected} onChange={onToggleSelect} />
+            </Tooltip>
             <Tag color={stateColor} style={{ margin: 0 }}>{c.state}</Tag>
             <span style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {c.name}

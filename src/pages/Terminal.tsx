@@ -17,6 +17,7 @@ import {
   FullscreenExitOutlined,
   HistoryOutlined,
   BulbOutlined,
+  CodeOutlined,
   MessageOutlined,
   LeftOutlined,
   RightOutlined,
@@ -53,12 +54,15 @@ const FileManagerPanel = lazy(() => import('../components/FileManagerPanel'))
 const SnippetsPanel = lazy(() => import('../components/SnippetsPanel'))
 const PortForwardPanel = lazy(() => import('../components/PortForwardPanel'))
 const AiChatPanel = lazy(() => import('../components/AiChatPanel'))
+const FormatViewerModal = lazy(() => import('../components/FormatViewerModal'))
+import { autoStartPortForwards } from '../services/portForward'
 const DockerPanel = lazy(() => import('../components/DockerPanel'))
 const AiAssistantModal = lazy(() => import('../components/AiAssistantModal'))
 import type { TerminalContext } from '../services/ai'
 import { useFullscreen, useContextMenu, useRightPanels } from './terminal/hooks'
 import { COCKPIT_THEMES } from '../styles/themes/cockpit-themes'
-import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader, QuickCommandBar } from './terminal/components'
+import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader, QuickCommandBar, ConnectionUnreadBadge } from './terminal/components'
+import { ConnectionDot } from '../components/ConnectionDot'
 import { CockpitLayout } from './terminal/layouts/cockpit/CockpitLayout'
 import type { CockpitDrawerTab } from './terminal/layouts/cockpit/ToolDrawer'
 import type { TabMenuEntry } from './terminal/components'
@@ -70,6 +74,11 @@ import { recordConnectionHistory } from '../services/database'
 import { connectSsh, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import { createCommandTracker, CommandTracker } from '../utils/shellOutputParser'
 import { highlightTerminalChunk, isHighlightEnabled } from '../utils/terminalHighlight'
+import { type TerminalSearchResult } from '../utils/terminalSearch'
+import { ensureBundledFontLoaded } from '../utils/terminalFont'
+import { xtermDisplayOptions } from '../utils/terminalOptions'
+import { decodeOsc52Payload, shouldAcceptOsc52 } from '../utils/terminalOsc52'
+import { useTerminalActivityStore, noteSessionOutput, bottomGapOf } from '../stores/terminalActivityStore'
 import { matchShortcut } from '../utils/shortcutUtils'
 import { applyXtermImePatch } from '../utils/xtermImePatch'
 import { getXtermCellMetrics, isAlternateBuffer } from '../utils/xtermMetrics'
@@ -90,6 +99,67 @@ interface TerminalProps {
 const snippetContextOf = (connection: Pick<Connection, 'host' | 'port' | 'username' | 'name'>) =>
   (command: string): RenderedSnippet =>
     renderSnippet(command, { host: connection.host, port: connection.port, user: connection.username, name: connection.name })
+
+/** 所有分屏当前显示的会话 id。切换会话标签后它会变，用来驱动给新显示出来的会话补建终端 */
+function activeSessionsKey(pane: SplitPane): string {
+  if (pane.children && pane.children.length > 0) return pane.children.map(activeSessionsKey).join('|')
+  return pane.activeSessionId ?? ''
+}
+
+/** 终端缓冲区某一行的文本 */
+function readBufferLine(term: { buffer: { active: { getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }, line: number): string {
+  try {
+    return term.buffer.active.getLine(line)?.translateToString(true).trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** 交给 AI 的命令输出上限：行数与字符数 */
+const AI_OUTPUT_MAX_LINES = 150
+const AI_OUTPUT_MAX_CHARS = 12000
+
+type BufferReader = { buffer: { active: { length: number; baseY: number; cursorY: number; getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }
+
+/**
+ * 光标在缓冲区里的绝对行号。按「滚到底时视口顶部所在的行」算，而不是当前视口顶部：
+ * 用户把视口滚上去以后，当前视口顶部不再对应光标所在的屏幕行
+ */
+function cursorBufferLine(buf: { baseY: number; cursorY: number }): number {
+  return buf.baseY + buf.cursorY
+}
+
+/**
+ * 命令开始（OSC 133;C）时光标所在的位置因 shell 集成的实现而异：
+ * 多数是回车之后、输出之前，光标已停在命令行下一行的行首（那一行还是空的）；
+ * 也有还在命令行行尾的。两种都归一成「命令行文本」和「输出从哪一行开始」。
+ */
+function noteCommandStart(term: BufferReader, cursorLine: number): { command: string; outputStart: number } {
+  if (readBufferLine(term, cursorLine)) {
+    return { command: readBufferLine(term, cursorLine), outputStart: cursorLine + 1 }
+  }
+  return { command: readBufferLine(term, cursorLine - 1), outputStart: cursorLine }
+}
+
+/**
+ * 读取一条命令的输出（输出起始行到光标当前位置的缓冲区内容）。
+ * 输出很长时只保留最后一段，前面注明省略了多少行。
+ */
+function captureCommandOutput(term: BufferReader, outputStart: number): string {
+  const buf = term.buffer.active
+  const end = Math.min(cursorBufferLine(buf), buf.length - 1)
+  const lines: string[] = []
+  for (let i = outputStart; i <= end; i++) {
+    lines.push(readBufferLine(term, i))
+  }
+  while (lines.length && !lines[0]) lines.shift()
+  while (lines.length && !lines[lines.length - 1]) lines.pop()
+  if (lines.length === 0) return ''
+  let text = lines.slice(-AI_OUTPUT_MAX_LINES).join('\n')
+  if (lines.length > AI_OUTPUT_MAX_LINES) text = `…（前面省略 ${lines.length - AI_OUTPUT_MAX_LINES} 行）\n${text}`
+  if (text.length > AI_OUTPUT_MAX_CHARS) text = `${text.slice(0, AI_OUTPUT_MAX_CHARS)}\n…（已截断）`
+  return text
+}
 
 function getGroupClass(group: string): string {
   const map: Record<string, string> = {
@@ -120,6 +190,15 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const [aiInitialText, setAiInitialText] = useState('')
   // AI 对话面板预填文本（终端右键「发送到 AI 对话」）
   const [aiChatInitialText, setAiChatInitialText] = useState('')
+  // 选中内容格式化查看弹窗
+  const [formatViewerText, setFormatViewerText] = useState<string | null>(null)
+  // Shell 集成（OSC 133）：最近一条命令的执行耗时与退出码轻提示；
+  // 非零退出时留下这条命令的输出，角标上可以一键交给 AI 解释
+  const cmdStartTimesRef = useRef<Record<string, number>>({})
+  // 命令开始时的位置：命令行文本 + 输出起始行，用来截取这条命令的输出
+  const cmdStartsRef = useRef<Record<string, { command: string; outputStart: number }>>({})
+  const lastFailedRef = useRef<Record<string, { exitCode: number; command: string; output: string }>>({})
+  const cmdBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const closeSession = useTerminalStore(state => state.closeSession)
   const closeConnection = useTerminalStore(state => state.closeConnection)
   const removeConnectionFromStore = useTerminalStore(state => state.removeConnectionFromStore)
@@ -204,9 +283,22 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const messageRef = useRef(message)
   // 会话日志：每个会话一个写入器（见 utils/sessionLog.ts），设置里开启后才建
   const sessionLoggersRef = useRef<Map<string, SessionLogger>>(new Map())
+  // 监听 xterm 根节点的鼠标模式开关（vim / less / tmux 等接管鼠标时会出现提示）
+  const mouseObserversRef = useRef<Record<string, MutationObserver>>({})
 
   /** 会话结束：释放终端实例，顺带把会话日志收尾 */
   const disposeTerminal = (key: string) => {
+    mouseObserversRef.current[key]?.disconnect()
+    delete mouseObserversRef.current[key]
+    delete cmdStartTimesRef.current[key]
+    delete cmdStartsRef.current[key]
+    delete lastFailedRef.current[key]
+    const activity = useTerminalActivityStore.getState()
+    activity.remove(key)
+    if (activity.commandStatus?.sessionKey === key) {
+      activity.setCommandStatus(null)
+      if (cmdBadgeTimerRef.current) clearTimeout(cmdBadgeTimerRef.current)
+    }
     terminalInstances.current[key]?.dispose()
     void sessionLoggersRef.current.get(key)?.close()
     sessionLoggersRef.current.delete(key)
@@ -521,6 +613,18 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const [searchText, setSearchText] = useState('')
   const [searchMode, setSearchMode] = useState<'normal' | 'regex' | 'wholeWord'>('normal')
   const [activeSearchSessionKey, setActiveSearchSessionKey] = useState<string | null>(null)
+  // 当前一轮搜索的结果（第几个 / 共几个），由搜索插件在高亮匹配时回报
+  const [searchResult, setSearchResult] = useState<TerminalSearchResult | null>(null)
+
+  // 搜索框关掉或清空后，各终端里的匹配高亮要一并清掉；
+  // 换了搜索目标时，上一个终端的高亮也清掉
+  useEffect(() => {
+    const keep = activeSearchSessionKey && searchText ? activeSearchSessionKey : null
+    for (const [k, addon] of Object.entries(searchAddons.current)) {
+      if (k !== keep) addon.clearDecorations()
+    }
+    if (!keep) setSearchResult(null)
+  }, [activeSearchSessionKey, searchText])
   const [shortcutHelpVisible, setShortcutHelpVisible] = useState(false)
 
   const {
@@ -774,6 +878,10 @@ const handlePointerUp = () => {
     () => renderedConnections.flatMap(c => getVisibleSessions(c.rootPane)),
     [visibleSessionsKey]
   )
+  const activeSessionsSig = useMemo(
+    () => connectedConnections.map(c => activeSessionsKey(c.rootPane)).join('||'),
+    [connectedConnections]
+  )
 
   const paneStructureKey = useMemo(() => {
     if (renderedConnections.length === 0) return ''
@@ -904,7 +1012,10 @@ const handlePointerUp = () => {
         const allSessions = getAllSessions(conn.rootPane)
         const allDone = allSessions.every(s => {
           if (!s.shellId) return true
-          return initializedRef.current.has(`${connId}_${s.id}`)
+          if (initializedRef.current.has(`${connId}_${s.id}`)) return true
+          // 藏在未激活的会话标签后面、还没建终端的，不算在「初始化中」里（见下面跳过初始化处）
+          const pane = findPaneBySessionId(conn.rootPane, s.id)
+          return !!pane && !!pane.activeSessionId && pane.activeSessionId !== s.id
         })
         if (allDone) {
           setConnectionInitializing(connId, false)
@@ -980,6 +1091,15 @@ const handlePointerUp = () => {
           continue
         }
 
+        // 会话标签没被选中时容器没有尺寸，在这儿建终端只会等到超时。
+        // 先跳过：切到这个标签时 activeSessionsSig 变化，这里会重跑再建
+        const owner = connectedConnectionsRef.current.find(c => c.connectionId === connId)
+        const ownerPane = owner ? findPaneBySessionId(owner.rootPane, session.id) : null
+        if (ownerPane && ownerPane.activeSessionId && ownerPane.activeSessionId !== session.id) {
+          checkConnectionInitialized(connId)
+          continue
+        }
+
         const container = terminalRefs.current[key]
         if (!container) {
           continue
@@ -1014,16 +1134,25 @@ const handlePointerUp = () => {
             throw err
           }
 
+          // 自带字体加载完再建终端：xterm 创建时按字体量字符格子的宽高，量早了会按回落字体的尺寸来
+          await ensureBundledFontLoaded()
+
           const terminal = new XTerm({
             cursorBlink: terminalSettings.cursorBlink,
-            cursorStyle: terminalSettings.cursorStyle,
             fontSize: cockpitMode ? cockpitFontSize : terminalSettings.fontSize,
-            fontFamily: `${terminalSettings.fontFamily}, Menlo, Monaco, "Courier New", monospace`,
+            lineHeight: 1.2,
+            // 字体、字重、字距、光标样式、对比度等显示选项都在这里
+            ...xtermDisplayOptions(terminalSettings),
             theme: { ...currentThemeColors, overviewRulerBorder: '#00000000' },
             convertEol: true,
             disableStdin: false,
             scrollback: terminalSettings.scrollback,
             macOptionIsMeta: true,
+            // 搜索时的「高亮全部匹配」用到了 xterm 的装饰接口，它还标着 proposed，不开这个会直接抛错
+            allowProposedApi: true,
+            // 程序接管鼠标（vim / less / tmux 开了鼠标模式）时，按住 ⌥ 拖动仍然走普通选中。
+            // 不开的话 ⌥+点击会被当成鼠标事件发给程序，这些程序里就没法用鼠标选文字
+            macOptionClickForcesSelection: true,
             // fit 插件用该宽度作右侧预留（默认写死 14px）；10 与驾驶舱左侧
             // padding(.ck-term-inner .xterm) 对齐，文本区左右对称
             overviewRuler: { width: 6 },
@@ -1031,8 +1160,103 @@ const handlePointerUp = () => {
 
           const fitAddon = new FitAddon()
           terminal.loadAddon(fitAddon)
-          // 终端链接检测：URL/IP/路径自动识别，Cmd/Ctrl+点击用系统默认程序打开
+          // Shell 集成（OSC 133）：命令开始（C）时记下命令行所在位置，结束（D;退出码）时提示耗时。
+          // 非零退出时把这条命令的输出留下来，角标上可以一键交给 AI 解释。
+          // 序列由远端 shell 自己发出（precmd / preexec 钩子），这里只识别，不改远端配置
+          terminal.parser.registerOscHandler(133, (data) => {
+            if (!useTerminalStore.getState().terminalSettings.shellIntegration) return false
+            const parts = data.split(';')
+            const kind = parts[0]
+            if (kind === 'C') {
+              cmdStartTimesRef.current[key] = performance.now()
+              const buf = terminal.buffer.active
+              cmdStartsRef.current[key] = noteCommandStart(terminal, cursorBufferLine(buf))
+            } else if (kind === 'D') {
+              const start = cmdStartTimesRef.current[key]
+              const cmdStart = cmdStartsRef.current[key]
+              delete cmdStartTimesRef.current[key]
+              delete cmdStartsRef.current[key]
+              const durationMs = start ? Math.max(0, Math.round(performance.now() - start)) : 0
+              const codeRaw = parts[1]
+              const exitCode = codeRaw !== undefined && codeRaw !== '' && !Number.isNaN(Number(codeRaw)) ? Number(codeRaw) : null
+              const failed = exitCode !== null && exitCode !== 0
+              if (failed && cmdStart) {
+                lastFailedRef.current[key] = {
+                  exitCode,
+                  command: cmdStart.command,
+                  output: captureCommandOutput(terminal, cmdStart.outputStart),
+                }
+              }
+              if (durationMs >= 100 || failed) {
+                useTerminalActivityStore.getState().setCommandStatus({
+                  sessionKey: key,
+                  durationMs,
+                  exitCode,
+                  canAskAi: failed && !!lastFailedRef.current[key]?.output,
+                })
+                if (cmdBadgeTimerRef.current) clearTimeout(cmdBadgeTimerRef.current)
+                // 成功的看一眼就够；失败的留久一点，来得及点「问 AI」
+                cmdBadgeTimerRef.current = setTimeout(
+                  () => useTerminalActivityStore.getState().setCommandStatus(null),
+                  failed ? 30000 : 6000,
+                )
+              }
+            }
+            return true
+          })
+
+          // OSC 52：远端程序（tmux / vim 等）把复制的内容写进本机剪贴板。
+          // 只响应写入；读取请求（负载为 "?"）不回应，不让远端程序读走本机剪贴板。
+          // 只在本应用窗口处于前台、且这个终端正在接收输入时接受写入：
+          // 后台标签 / 最小化窗口 / 别的分屏里跑的程序不该覆盖用户正在用的剪贴板
+          terminal.parser.registerOscHandler(52, (data) => {
+            if (!useTerminalStore.getState().terminalSettings.osc52Clipboard) return false
+            const sep = data.indexOf(';')
+            if (sep < 0) return true
+            if (!shouldAcceptOsc52(terminal.element)) return true
+            const text = decodeOsc52Payload(data.slice(sep + 1))
+            if (text) writeText(text).catch(() => {})
+            return true
+          })
+
+          // 终端链接检测：URL 自动识别，Cmd/Ctrl+点击用系统默认程序打开
           terminal.loadAddon(new WebLinksAddon())
+          // 远程绝对路径检测：Cmd/Ctrl+点击直达右侧 SFTP 文件管理
+          const pathRe = /(?<![\w/:])(\/(?:[\w.-]+\/)+[\w.-]+)/g
+          terminal.registerLinkProvider({
+            provideLinks(bufferLineNumber, callback) {
+              const line = terminal.buffer.active.getLine(bufferLineNumber - 1)
+              if (!line) { callback(undefined); return }
+              const text = line.translateToString(true)
+              const links: Array<{ range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string; activate: (e: MouseEvent, t: string) => void }> = []
+              pathRe.lastIndex = 0
+              let m: RegExpExecArray | null
+              while ((m = pathRe.exec(text)) !== null) {
+                const matched = m[1]
+                const startX = m.index + 1
+                const endX = m.index + matched.length
+                links.push({
+                  range: { start: { x: startX, y: bufferLineNumber }, end: { x: endX, y: bufferLineNumber } },
+                  text: matched,
+                  activate: (event, targetPath) => {
+                    if (!event.metaKey && !event.ctrlKey) return
+                    // 带常见文件扩展名时定位到其父目录，否则直接进入该目录
+                    const lastSeg = targetPath.split('/').pop() || ''
+                    const dir = /\.[a-zA-Z0-9]{1,8}$/.test(lastSeg)
+                      ? targetPath.slice(0, targetPath.lastIndexOf('/')) || '/'
+                      : targetPath
+                    setCurrentPath(connId, dir)
+                    if (useTerminalStore.getState().layoutMode === 'cockpit') {
+                      setCockpitDrawer({ open: true, tab: 'files' })
+                    } else {
+                      setFileManagerVisible(connId, true)
+                    }
+                  },
+                })
+              }
+              callback(links.length > 0 ? links : undefined)
+            },
+          })
           
           const ghostOverlayElement = ghostTextElementsRef.current[key]
           
@@ -1054,6 +1278,19 @@ const handlePointerUp = () => {
           const xtermScreenEl = terminal.element?.querySelector('.xterm-screen') as HTMLElement | null
           if (xtermScreenEl) {
             xtermDomRefs.current[key] = { screen: xtermScreenEl }
+          }
+
+          // xterm 在程序开启 / 关闭鼠标模式时，会给根节点加上 / 去掉 enable-mouse-events。
+          // 监听这个类名，驱动「鼠标已交给当前程序」的提示
+          if (terminal.element) {
+            const xtermRoot = terminal.element
+            const syncMouse = () => {
+              useTerminalActivityStore.getState().setMouseCaptured(key, xtermRoot.classList.contains('enable-mouse-events'))
+            }
+            const mouseObserver = new MutationObserver(syncMouse)
+            mouseObserver.observe(xtermRoot, { attributes: true, attributeFilter: ['class'] })
+            mouseObserversRef.current[key] = mouseObserver
+            syncMouse()
           }
           
           if (ghostOverlayElement) {
@@ -1171,6 +1408,8 @@ const handlePointerUp = () => {
           })
 
           terminal.onData(data => {
+            // 人在这个终端里敲键：后台期间的未读输出自然已经看到
+            useTerminalActivityStore.getState().markSeen(key)
             const [connId] = key.split('_')
             const conn = connectedConnectionsRef.current.find(c => c.connectionId === connId)
 
@@ -1260,8 +1499,15 @@ const handlePointerUp = () => {
           })
 
           terminal.onScroll(() => {
+            // 是否停在底部变了（驱动「回到底部」按钮）
+            useTerminalActivityStore.getState().setBottomGap(key, bottomGapOf(terminal))
             // 视口滚离底部时提示要隐藏，滚回底部后按光标位置重画
             scheduleGhostRender(key)
+          })
+
+          // xterm 6 没有焦点事件：监听它那个接收键盘输入的 textarea
+          terminal.textarea?.addEventListener('focus', () => {
+            useTerminalActivityStore.getState().markSeen(key)
           })
 
           // 缓冲区切换（normal <-> alternate）：进入 vi/nano/less/tmux 等全屏程序时
@@ -1278,6 +1524,10 @@ const handlePointerUp = () => {
           commandTrackersRef.current[key] = createCommandTracker()
 
           const searchAddon = new SearchAddon()
+          // 高亮全部匹配时插件会回报「第几个 / 共几个」；匹配数超过高亮上限时 index 为 -1
+          searchAddon.onDidChangeResults(e => {
+            setSearchResult(e.resultIndex < 0 ? null : { sessionKey: key, index: e.resultIndex, total: e.resultCount })
+          })
           terminal.loadAddon(searchAddon)
           searchAddons.current[key] = searchAddon
 
@@ -1294,7 +1544,14 @@ const handlePointerUp = () => {
                 typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
                   ? highlightTerminalChunk(event.payload)
                   : event.payload
-              term.write(renderPayload, () => scheduleGhostRender(key))
+              // 写入前光标所在的绝对行；备用屏上不记未读
+              const buf = term.buffer.active
+              const cursorLineBefore = buf.type === 'normal' ? cursorBufferLine(buf) : -1
+              term.write(renderPayload, () => {
+                scheduleGhostRender(key)
+                // 输出会把内容往下推：同步「距底部行数」，终端不可见时累计未读
+                noteSessionOutput(key, term, terminalRefs.current[key], cursorLineBefore)
+              })
 
               if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
               const tracker = commandTrackersRef.current[key]
@@ -1350,6 +1607,10 @@ const handlePointerUp = () => {
           if (useTerminalStore.getState().terminalSettings.importServerHistory) {
             void importShellHistory(connId)
           }
+          // 该主机勾选了「连接时自动开启」的端口转发规则
+          if (!connId.startsWith('local-')) {
+            void autoStartPortForwards(connId)
+          }
 
           try {
             if (!shellId.startsWith('local-')) {
@@ -1373,7 +1634,7 @@ const handlePointerUp = () => {
     }, 0)
 
     return () => clearTimeout(timerId)
-  }, [connectedConnections.length, activeConnectionId, visibleSessionsKey, paneStructureKey, storeReady, singleConnectionMode, loadHistory, cockpitMode, cockpitFontSize, cockpitMinimizedKey])
+  }, [connectedConnections.length, activeConnectionId, visibleSessionsKey, paneStructureKey, storeReady, singleConnectionMode, loadHistory, cockpitMode, cockpitFontSize, cockpitMinimizedKey, activeSessionsSig])
 
   // initializing 超时保护：10秒后强制清除
   useEffect(() => {
@@ -1750,6 +2011,38 @@ const handlePointerUp = () => {
   // 驾驶舱工具抽屉状态（提升到此处，抽屉内各面板的关闭按钮可直接关闭抽屉）
   const [cockpitDrawer, setCockpitDrawer] = useState<{ open: boolean; tab: CockpitDrawerTab }>({ open: false, tab: 'monitor' })
 
+  /** 把一段文字预填进 AI 对话面板并打开面板（两种布局各走各的入口） */
+  const openAiChatWith = useCallback((text: string) => {
+    setAiChatInitialText(text)
+    if (useTerminalStore.getState().layoutMode === 'cockpit') {
+      setCockpitDrawer({ open: true, tab: 'ai' })
+    } else {
+      setAiChatVisible(true)
+    }
+  }, [])
+
+  /** 角标上的「问 AI」：带上刚失败的那条命令和它的输出 */
+  const askAiAboutFailure = useCallback(() => {
+    const status = useTerminalActivityStore.getState().commandStatus
+    if (!status) return
+    const failed = lastFailedRef.current[status.sessionKey]
+    if (!failed?.output) return
+    const lines = [`这条命令以退出码 ${failed.exitCode} 结束，请分析失败原因并给出修复建议。`]
+    if (failed.command) lines.push('', `$ ${failed.command}`)
+    lines.push('', '输出：', failed.output)
+    openAiChatWith(lines.join('\n'))
+  }, [openAiChatWith])
+
+  useEffect(() => {
+    useTerminalActivityStore.getState().setAskAi(aiEnabled ? askAiAboutFailure : null)
+    return () => { useTerminalActivityStore.getState().setAskAi(null) }
+  }, [aiEnabled, askAiAboutFailure])
+
+  // 离开终端页时清掉命令角标的定时器
+  useEffect(() => () => {
+    if (cmdBadgeTimerRef.current) clearTimeout(cmdBadgeTimerRef.current)
+  }, [])
+
   const [tabMenu, setTabMenu] = useState<{
     visible: boolean
     x: number
@@ -1811,9 +2104,8 @@ const handlePointerUp = () => {
   useEffect(() => {
     Object.values(terminalInstances.current).forEach(term => {
       if (term) {
-        term.options.fontFamily = `"${terminalSettings.fontFamily}", Menlo, Monaco, monospace`
+        Object.assign(term.options, xtermDisplayOptions(terminalSettings))
         term.options.fontSize = cockpitMode ? cockpitFontSize : terminalSettings.fontSize
-        term.options.cursorStyle = terminalSettings.cursorStyle
         term.options.cursorBlink = terminalSettings.cursorBlink
         term.options.scrollback = terminalSettings.scrollback
       }
@@ -1952,6 +2244,18 @@ const handlePointerUp = () => {
     setAiModalVisible(true)
     hideContextMenu()
   }, [contextMenu.sessionKey])
+
+  // 终端右键「格式化查看」：对选中内容（JSON / 密集日志）做缩进格式化
+  const handleFormatSelection = useCallback(() => {
+    const term = terminalInstances.current[contextMenu.sessionKey]
+    const sel = term?.getSelection() || ''
+    if (!sel.trim()) {
+      message.info('请先选中需要格式化的内容')
+    } else {
+      setFormatViewerText(sel)
+    }
+    hideContextMenu()
+  }, [contextMenu.sessionKey, hideContextMenu, message])
 
   // 终端右键「发送到 AI 对话」：取选中内容填入对话面板输入框
   const handleSendToChat = useCallback(() => {
@@ -2316,6 +2620,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         activeSearchSessionKey={activeSearchSessionKey}
         searchText={searchText}
         searchMode={searchMode}
+        searchResult={searchResult}
         dropTarget={dropTarget?.connectionId === connectionId ? dropTarget : null}
         terminalRefs={terminalRefs}
         ghostTextElementsRef={ghostTextElementsRef}
@@ -2395,8 +2700,10 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           <span className={getGroupClass(conn.connection.group)} style={{ color: conn.disconnected ? 'var(--color-error)' : 'var(--group-accent-color, var(--color-text))', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 2px' }}>
             {conn.disconnected && <DisconnectOutlined style={{ fontSize: 10, flexShrink: 0 }} />}
             {conn.initializing && <Spin size="small" style={{ fontSize: 10, flexShrink: 0 }} />}
+            <ConnectionDot color={conn.connection.color} size={8} />
             <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>{conn.connection.username}@{conn.connection.host}</span>
             {conn.reconnecting && <span style={{ fontSize: 10, opacity: 0.7, flexShrink: 0 }}>重连中...</span>}
+            <ConnectionUnreadBadge connectionId={conn.connectionId} />
             <CloseOutlined
               className="connection-tab-close"
               style={{ marginLeft: 4, fontSize: 10, opacity: 0.5, transition: 'opacity 0.2s', flexShrink: 0, cursor: 'pointer' }}
@@ -2612,7 +2919,15 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       ) : hint('没有活动连接，先用 ⌘K 或连接管理连接主机'),
       docker: activeConnectionId ? (
         <Suspense fallback={null}>
-          <DockerPanel connectionId={activeConnectionId} onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} onRunCommand={runCb} />
+          <DockerPanel
+            connectionId={activeConnectionId}
+            onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
+            onRunCommand={runCb}
+            onSendToAi={aiEnabled ? (text) => {
+              setAiChatInitialText(text)
+              setCockpitDrawer({ open: true, tab: 'ai' })
+            } : undefined}
+          />
         </Suspense>
       ) : hint('没有活动连接，先用 ⌘K 或连接管理连接主机'),
       ports: !activeConnectionId
@@ -2713,6 +3028,14 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
             onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
           >
             <SearchOutlined /> 查找
+          </div>
+          <div
+            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
+            onClick={handleFormatSelection}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+          >
+            <CodeOutlined /> 格式化查看
           </div>
           {aiEnabled && (
             <div
@@ -2895,6 +3218,17 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         visible={shortcutHelpVisible}
         onClose={() => setShortcutHelpVisible(false)}
       />
+
+      {formatViewerText !== null && (
+        <Suspense fallback={null}>
+          <FormatViewerModal
+            visible={true}
+            rawText={formatViewerText}
+            onClose={() => setFormatViewerText(null)}
+            onSendToAi={aiEnabled ? (text) => openAiChatWith(`请分析以下日志/数据并给出原因与修复建议：\n\n${text}`) : undefined}
+          />
+        </Suspense>
+      )}
     </>
   )
 
@@ -2907,12 +3241,15 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           currentPaths={currentPaths}
           currentThemeColors={currentThemeColors}
           fontFamily={terminalSettings.fontFamily}
+          fontWeight={terminalSettings.fontWeight}
+          letterSpacing={terminalSettings.letterSpacing}
           fontSize={cockpitFontSize}
           broadcastEnabled={broadcastEnabled}
           terminalRefs={terminalRefs}
           ghostTextElementsRef={ghostTextElementsRef}
           terminalInstances={terminalInstances}
           searchAddons={searchAddons}
+          searchResult={searchResult}
           drawer={cockpitDrawer}
           onDrawerChange={setCockpitDrawer}
           enqueueWrite={enqueueWrite}

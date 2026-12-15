@@ -5,6 +5,7 @@ import { ThemeProvider } from './components/ThemeProvider'
 import { SplashScreen } from './components/SplashScreen'
 import { useAppInitialization } from './hooks/useAppInitialization'
 import { useWindowState } from './hooks/useWindowState'
+import './styles/fonts.css'
 import './styles/global.css'
 
 interface ErrorBoundaryState {

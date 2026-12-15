@@ -1,5 +1,7 @@
 import React from 'react'
 import type { TerminalThemeColors } from '../types/theme'
+import type { TerminalFontWeight, TerminalSpacing } from '../stores/terminalStore'
+import { FONT_WEIGHT_VALUE, LETTER_SPACING_PX } from '../utils/terminalOptions'
 
 function computeGhostColor(foreground: string): string {
   const rgbaMatch = foreground.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?\s*\)/)
@@ -67,11 +69,15 @@ export function hideGhostText(el: HTMLDivElement | null | undefined): void {
 export const GhostTextOverlay = React.forwardRef<HTMLDivElement, {
   sessionKey: string
   fontFamily?: string
+  fontWeight?: TerminalFontWeight
+  letterSpacing?: TerminalSpacing
   fontSize?: number
   themeColors: TerminalThemeColors
 }>(function GhostTextOverlay({
   sessionKey,
   fontFamily,
+  fontWeight = 'normal',
+  letterSpacing = 'normal',
   fontSize,
   themeColors,
 }, ref) {
@@ -82,6 +88,7 @@ export const GhostTextOverlay = React.forwardRef<HTMLDivElement, {
   return (
     <div
       ref={ref}
+      className="ghost-text-overlay"
       data-session-key={sessionKey}
       style={{
         position: 'absolute',
@@ -89,6 +96,9 @@ export const GhostTextOverlay = React.forwardRef<HTMLDivElement, {
         left: 0,
         color: ghostColor,
         fontFamily: fontFamily || 'Menlo, Monaco, monospace',
+        // 字重、字距要和终端一致，否则灰字建议的位置会和之后真正敲出来的字对不上
+        fontWeight: FONT_WEIGHT_VALUE[fontWeight],
+        letterSpacing: `${LETTER_SPACING_PX[letterSpacing]}px`,
         fontSize: fontSize || 14,
         pointerEvents: 'none',
         zIndex: 1000,

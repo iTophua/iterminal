@@ -1,14 +1,21 @@
-import React, { useCallback, useRef } from 'react'
+import React, { useCallback, useEffect, useRef } from 'react'
 import { CloseOutlined, ExpandOutlined, MinusOutlined, ShrinkOutlined } from '@ant-design/icons'
 import { Spin } from 'antd'
-import type { CockpitWindowGeometry } from '../../../../stores/terminalStore'
+import type { CockpitWindowGeometry, TerminalFontWeight, TerminalSpacing } from '../../../../stores/terminalStore'
+import { useTerminalActivityStore } from '../../../../stores/terminalActivityStore'
 import { GhostTextOverlay } from '../../../../components/GhostTextOverlay'
+import { ScrollToBottomPill, MouseCaptureHint } from '../../components/TerminalOverlays'
+import { CommandStatusBadge } from '../../components/CommandStatusBadge'
+import { ConnectionDot } from '../../../../components/ConnectionDot'
+import type { ConnectionColor } from '../../../../types/shared'
 import type { TerminalThemeColors } from '../../../../types/theme'
 
 export interface FloatingWindowProps {
   sessionKey: string
   /** 窗口标题：连接名 */
   title: string
+  /** 连接的颜色标记 */
+  color?: ConnectionColor
   /** 副标题：user@host · cwd */
   sub: string
   focused: boolean
@@ -20,10 +27,13 @@ export interface FloatingWindowProps {
   initializing?: boolean
   broadcastEnabled?: boolean
   fontFamily: string
+  fontWeight?: TerminalFontWeight
+  letterSpacing?: TerminalSpacing
   fontSize: number
   terminalRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   ghostTextElementsRef: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   themeColors: TerminalThemeColors
+  terminalInstances: React.MutableRefObject<Record<string, any>>
   /** 画布可视区域（用于拖拽边界钳制与最大化矩形） */
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
   onFocus: () => void
@@ -41,6 +51,7 @@ export interface FloatingWindowProps {
 export const FloatingWindow = React.memo(function FloatingWindow({
   sessionKey,
   title,
+  color,
   sub,
   focused,
   zIndex,
@@ -51,10 +62,13 @@ export const FloatingWindow = React.memo(function FloatingWindow({
   initializing,
   broadcastEnabled,
   fontFamily,
+  fontWeight,
+  letterSpacing,
   fontSize,
   terminalRefs,
   ghostTextElementsRef,
   themeColors,
+  terminalInstances,
   bounds,
   onFocus,
   onGeometryCommit,
@@ -64,6 +78,11 @@ export const FloatingWindow = React.memo(function FloatingWindow({
   onContextMenu,
 }: FloatingWindowProps) {
   const winRef = useRef<HTMLDivElement>(null)
+
+  // 窗口从最小化恢复（重新挂载）：内容又可见了，未读清零
+  useEffect(() => {
+    useTerminalActivityStore.getState().markSeen(sessionKey)
+  }, [sessionKey])
 
   const clamp = useCallback((x: number, y: number, w: number, h: number) => {
     const cx = Math.max(bounds.minX, Math.min(x, Math.max(bounds.minX, bounds.maxX - w)))
@@ -148,7 +167,9 @@ export const FloatingWindow = React.memo(function FloatingWindow({
       onPointerDown={onFocus}
     >
       <div className="ck-win-h" onPointerDown={beginDrag('move')} onDoubleClick={handleToggleZoom}>
-        <span className="ck-fdot" />
+        {color
+          ? <ConnectionDot color={color} size={8} className="ck-ldot" />
+          : <span className="ck-fdot" />}
         <span className="t">{title}</span>
         <span className="meta">{sub}</span>
         {broadcastEnabled && (
@@ -172,10 +193,17 @@ export const FloatingWindow = React.memo(function FloatingWindow({
         <GhostTextOverlay
           sessionKey={sessionKey}
           fontFamily={fontFamily}
+          fontWeight={fontWeight}
+          letterSpacing={letterSpacing}
           fontSize={fontSize}
           themeColors={themeColors}
           ref={el => { ghostTextElementsRef.current[sessionKey] = el }}
         />
+        {/* 终端内浮层：回到底部 / 鼠标被程序接管提示。
+            必须排在 GhostTextOverlay 之后（原因见 LeafPane） */}
+        <ScrollToBottomPill sessionKey={sessionKey} terminalInstances={terminalInstances} />
+        <MouseCaptureHint sessionKey={sessionKey} />
+        <CommandStatusBadge sessionKey={sessionKey} />
         {disconnected && (
           <div className="ck-win-banner">
             <span>

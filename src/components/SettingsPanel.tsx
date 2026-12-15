@@ -1,4 +1,4 @@
-import { Modal, Select, Slider, Typography, Button, Menu, Spin, Radio, Divider, Switch, message, Input, Tag, Space, Tooltip, Badge } from 'antd'
+import { Modal, Select, Slider, Typography, Button, Menu, Spin, Radio, Divider, Switch, message, Input, Tag, Space, Tooltip, Badge, Segmented } from 'antd'
 import { useTerminalStore, type TerminalSettings, type ShortcutSettings, formatShortcutForDisplay } from '../stores/terminalStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useLicenseStore } from '../stores/licenseStore'
@@ -21,6 +21,8 @@ import { open } from '@tauri-apps/plugin-shell'
 import { STORAGE_KEYS } from '../config/constants'
 import { getAiConfig, saveAiConfig, listAiModels, testAiConnection, AI_BASE_URL_PRESETS, type AiConfig } from '../services/ai'
 import { resolveSessionLogDir } from '../services/sessionLog'
+import { terminalFontStack } from '../utils/terminalFont'
+import { FONT_WEIGHT_VALUE, LETTER_SPACING_PX } from '../utils/terminalOptions'
 
 const { Text } = Typography
 
@@ -422,6 +424,25 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
       </div>
 
       <div style={{ marginBottom: 20 }}>
+        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
+          未聚焦时的光标
+        </Text>
+        <Segmented
+          block
+          value={terminalSettings.cursorInactiveStyle}
+          onChange={(v) => updateTerminalSettings({ cursorInactiveStyle: v as TerminalSettings['cursorInactiveStyle'] })}
+          options={[
+            { value: 'bar', label: '细线' },
+            { value: 'outline', label: '空心框' },
+            { value: 'none', label: '不显示' },
+          ]}
+        />
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          分屏或驾驶舱里没选中的终端不再画空心方块，只留一条细线（或不显示）
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ color: 'var(--color-text-secondary)' }}>光标闪烁</Text>
           <Switch
@@ -429,6 +450,58 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             onChange={handleCursorBlinkChange}
           />
         </div>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>加粗文字显示为亮色</Text>
+          <Switch
+            checked={terminalSettings.boldAsBright}
+            onChange={(checked) => updateTerminalSettings({ boldAsBright: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          传统终端行为：加粗的同时把颜色换成调色板里的亮色。关掉后加粗只是变粗，颜色和普通文字一致，日志级别颜色更统一
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>颜色太暗时自动提亮</Text>
+          <Switch
+            checked={terminalSettings.minContrast}
+            onChange={(checked) => updateTerminalSettings({ minContrast: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          文字和背景对比度不足时自动把文字调亮到能看清为止（会改动主题原本的颜色，略增开销）
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>平滑滚动</Text>
+          <Switch
+            checked={terminalSettings.smoothScroll}
+            onChange={(checked) => updateTerminalSettings({ smoothScroll: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          滚轮滚动带一小段过渡动画。快速翻长日志时会略显拖沓，觉得不跟手就关掉
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>宽度超出时缩小字符</Text>
+          <Switch
+            checked={terminalSettings.rescaleWideGlyphs}
+            onChange={(checked) => updateTerminalSettings({ rescaleWideGlyphs: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          中文等宽字符或图标超出格子时自动缩小塞进去，避免相邻字符被盖住。只在 GPU 渲染下生效
+        </Text>
       </div>
 
       <div style={{ marginBottom: 20 }}>
@@ -454,6 +527,32 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         </div>
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
           连接时读取服务器上的 shell 历史（~/.bash_history 等）作为命令提示的候选，不写入本地历史
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>命令耗时与退出码（Shell 集成）</Text>
+          <Switch
+            checked={terminalSettings.shellIntegration}
+            onChange={(checked) => updateTerminalSettings({ shellIntegration: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          识别终端 OSC 133 序列，命令完成后轻提示耗时与非零退出码，不改动远端 Shell 配置
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>远程复制同步到本机剪贴板</Text>
+          <Switch
+            checked={terminalSettings.osc52Clipboard}
+            onChange={(checked) => updateTerminalSettings({ osc52Clipboard: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          在远程 tmux、vim 等程序里复制的内容直接进本机剪贴板（OSC 52），不用再拖选。只接收写入；仅当应用在前台、且该终端正在输入时生效，后台会话不会覆盖你正在用的剪贴板。远程程序读不到本机剪贴板
         </Text>
       </div>
 
@@ -510,6 +609,37 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             />
           </Tooltip>
         </div>
+        <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
+          <div style={{ flex: 1 }}>
+            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>字重</Text>
+            <Segmented
+              block
+              value={terminalSettings.fontWeight}
+              onChange={(v) => updateTerminalSettings({ fontWeight: v as TerminalSettings['fontWeight'] })}
+              options={[
+                { value: 'light', label: '细' },
+                { value: 'normal', label: '常规' },
+                { value: 'medium', label: '中等' },
+              ]}
+            />
+          </div>
+          <div style={{ flex: 1 }}>
+            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>字距</Text>
+            <Segmented
+              block
+              value={terminalSettings.letterSpacing}
+              onChange={(v) => updateTerminalSettings({ letterSpacing: v as TerminalSettings['letterSpacing'] })}
+              options={[
+                { value: 'tight', label: '紧凑' },
+                { value: 'normal', label: '标准' },
+                { value: 'loose', label: '宽松' },
+              ]}
+            />
+          </div>
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
+          字重和字距对本地已装的字体同样生效；所选字体没有「细」或「中等」字重时按常规显示
+        </Text>
       </div>
 
       {layoutMode !== 'cockpit' ? (
@@ -549,12 +679,15 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           预览
         </Text>
         <div
+          className="term-font-preview"
           style={{
             background: 'var(--color-bg-container)',
             border: '1px solid var(--color-border)',
             borderRadius: 6,
             padding: 12,
-            fontFamily: `"${terminalSettings.fontFamily}", Menlo, Monaco, monospace`,
+            fontFamily: terminalFontStack(terminalSettings.fontFamily),
+            fontWeight: FONT_WEIGHT_VALUE[terminalSettings.fontWeight],
+            letterSpacing: `${LETTER_SPACING_PX[terminalSettings.letterSpacing]}px`,
             fontSize: terminalSettings.fontSize,
             color: 'var(--color-text)',
             whiteSpace: 'pre-wrap',

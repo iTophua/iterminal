@@ -13,6 +13,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useUpdateStore, type ReleaseNote, type ReleaseNotesPage } from '../stores/updateStore'
 import appIcon from '../../src-tauri/icons/128x128@2x.png'
+import jetbrainsMonoLicense from '../assets/fonts/OFL.txt?raw'
 
 const { Text } = Typography
 
@@ -338,6 +339,11 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
           技术栈：Tauri 2 + React 19 + TypeScript + Rust + russh · MIT License
         </Text>
+        {/* 自带字体随安装包分发，OFL 要求许可证全文跟着一起发，所以全文放在这里 */}
+        <details className="about-license">
+          <summary>内置字体 JetBrains Mono · SIL Open Font License 1.1</summary>
+          <pre>{jetbrainsMonoLicense}</pre>
+        </details>
       </div>
 
       <div style={{ display: 'flex', gap: 16 }}>

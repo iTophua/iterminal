@@ -593,6 +593,40 @@ body {
   font-weight: 600;
 }
 
+/* ============ 关于页：内置字体的许可证全文（默认收起） ============ */
+
+.about-license {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.about-license summary {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+.about-license summary:hover {
+  color: var(--color-text);
+}
+.about-license summary::marker {
+  color: var(--color-text-tertiary);
+}
+.about-license pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 160px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--color-bg-container);
+  border: 1px solid var(--color-border);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* ============ 关于页版本更新记录（Release 正文的 Markdown） ============ */
 
 .release-notes {
@@ -790,6 +824,8 @@ body {
   height: 100% !important;
   width: 100% !important;
   background: var(--color-bg-container) !important;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .xterm-viewport {
@@ -799,17 +835,18 @@ body {
 
 /* xterm.js v6 自定义滚动条样式 */
 .xterm .scrollbar {
-  width: 6px !important;
+  width: 5px !important;
 }
 
 .xterm .scrollbar .slider {
-  width: 6px !important;
+  width: 5px !important;
   border-radius: 3px !important;
-  background: var(--color-text-quaternary) !important;
+  background: color-mix(in srgb, var(--color-text-tertiary) 35%, transparent) !important;
+  transition: background 0.15s ease;
 }
 
 .xterm .scrollbar .slider:hover {
-  background: var(--color-text-tertiary) !important;
+  background: color-mix(in srgb, var(--color-text-secondary) 65%, transparent) !important;
 }
 
 .xterm-screen {
@@ -818,6 +855,16 @@ body {
 
 .xterm-rows {
   width: 100% !important;
+}
+
+/* 终端文字一律不连字。xterm 的 DOM 渲染器把一整行放进同一个 span，带连字的字体（内置的 JetBrains Mono 就是）
+   会把 => !== === 画成一个字形，字符格子从此对不齐。Chromium 碰到非零字距会自己关连字，但那只是碰巧，
+   WebKit 不保证，所以显式关掉。命令提示浮层、设置里的字体预览要和终端画得一样，一并关 */
+.xterm .xterm-rows span,
+.ghost-text-overlay,
+.term-font-preview {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "clig" 0, "calt" 0, "dlig" 0;
 }
 
 /* 修复 xterm.js 选择背景溢出问题 */
@@ -829,6 +876,111 @@ body {
   position: absolute;
   pointer-events: none;
 }
+
+/* 连接的颜色标记：浅色界面用深一档的颜色，深色界面和驾驶舱里用亮一档 */
+:root {
+  --conn-red: #dc2626;
+  --conn-orange: #ea580c;
+  --conn-yellow: #ca8a04;
+  --conn-green: #16a34a;
+  --conn-cyan: #0891b2;
+  --conn-blue: #2563eb;
+  --conn-purple: #7c3aed;
+  --conn-pink: #db2777;
+  --conn-gray: #6b7280;
+}
+[data-theme="dark"],
+.ck-root {
+  --conn-red: #f87171;
+  --conn-orange: #ff9a4d;
+  --conn-yellow: #f5d13b;
+  --conn-green: #4ade80;
+  --conn-cyan: #22d3ee;
+  --conn-blue: #60a5fa;
+  --conn-purple: #c084fc;
+  --conn-pink: #f472b6;
+  --conn-gray: #9ca3af;
+}
+.conn-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+/* color 与背景同色：选中态的外圈用 currentColor 取到同一个颜色 */
+.conn-dot[data-color="red"] { background: var(--conn-red); color: var(--conn-red); }
+.conn-dot[data-color="orange"] { background: var(--conn-orange); color: var(--conn-orange); }
+.conn-dot[data-color="yellow"] { background: var(--conn-yellow); color: var(--conn-yellow); }
+.conn-dot[data-color="green"] { background: var(--conn-green); color: var(--conn-green); }
+.conn-dot[data-color="cyan"] { background: var(--conn-cyan); color: var(--conn-cyan); }
+.conn-dot[data-color="blue"] { background: var(--conn-blue); color: var(--conn-blue); }
+.conn-dot[data-color="purple"] { background: var(--conn-purple); color: var(--conn-purple); }
+.conn-dot[data-color="pink"] { background: var(--conn-pink); color: var(--conn-pink); }
+.conn-dot[data-color="gray"] { background: var(--conn-gray); color: var(--conn-gray); }
+
+/* 连接表单里的颜色选择 */
+.conn-color-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+.conn-color-opt {
+  width: 26px; height: 26px; padding: 0; border: none; background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+}
+.conn-color-opt .conn-dot { width: 12px; height: 12px; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.conn-color-opt:hover .conn-dot { transform: scale(1.15); }
+.conn-color-opt.on .conn-dot {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 2px var(--color-bg-container), 0 0 0 4px currentColor;
+}
+
+/* 终端内浮层：向上翻看时的「回到底部」、鼠标被程序接管时的提示 */
+/* 选择器带上 button：驾驶舱里有一条 `.ck-root button { background: none; … }` 会把它清成透明的 */
+.term-overlay-pill,
+.ck-root button.term-overlay-pill {
+  position: absolute; right: 28px; bottom: 16px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 11px; border-radius: 999px;
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+  font-family: inherit;
+  background: var(--color-bg-elevated); color: var(--color-text-secondary);
+  border: 1px solid var(--hairline-border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  cursor: pointer; user-select: none;
+}
+.term-overlay-pill:hover,
+.ck-root button.term-overlay-pill:hover { color: var(--color-primary); border-color: var(--color-primary); }
+.term-overlay-pill b { font-weight: 600; color: var(--color-text); font-variant-numeric: tabular-nums; }
+
+.term-mouse-hint {
+  position: absolute; top: 8px; right: 32px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 7px; border-radius: 999px;
+  font-size: 11px; line-height: 16px; color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-bg-elevated) 90%, transparent);
+  border: 1px solid var(--hairline-border);
+  max-width: calc(100% - 64px);
+}
+.term-mouse-hint.expanded { padding: 3px 10px; }
+/* 窗口窄时文字截断：span 得是可收缩的块级才能出省略号 */
+.term-mouse-hint.expanded span { display: inline-block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-mouse-hint .anticon { font-size: 12px; }
+
+/* 未读输出角标：后台标签 / 最小化窗口有新输出时显示，看过就消失 */
+.term-unread-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4px; margin-left: 4px;
+  border-radius: 8px; background: var(--color-error); color: #fff;
+  font-size: 10px; line-height: 16px; font-weight: 600; font-style: normal;
+  font-variant-numeric: tabular-nums; flex: none;
+}
+
+/* 命令结束的轻提示（耗时 / 退出码），贴在终端右下角、「回到底部」上方；失败时带「问 AI」 */
+.term-cmd-badge {
+  position: absolute; right: 28px; bottom: 48px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 4px 3px 10px; border-radius: 999px;
+  font-size: 11px; line-height: 18px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  background: var(--color-bg-elevated); color: var(--color-text-secondary);
+  border: 1px solid var(--hairline-border);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  font-variant-numeric: tabular-nums;
+}
+.term-cmd-badge[data-failed] { border-color: rgba(239, 68, 68, 0.55); color: #ef4444; }
+.term-cmd-badge[data-failed] .ant-btn { font-family: inherit; }
 
 /* File Manager Tree - drop target highlight */
 .file-manager-panel .ant-tree {

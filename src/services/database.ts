@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { Connection, AuthMethod } from '../types/shared'
+import { Connection, AuthMethod, ConnectionColor } from '../types/shared'
 import { STORAGE_KEYS } from '../config/constants'
 
 interface ConnectionRecord {
@@ -13,6 +13,7 @@ interface ConnectionRecord {
   key_passphrase: string | null
   auth_method: AuthMethod | null
   jump_host_id: string | null
+  color: ConnectionColor | null
   group_name: string | null
   tags: string | null
   last_connected_at: string | null
@@ -32,6 +33,7 @@ function recordToConnection(record: ConnectionRecord): Connection {
     keyPassphrase: record.key_passphrase || undefined,
     authMethod: record.auth_method || undefined,
     jumpHostId: record.jump_host_id || undefined,
+    color: record.color || undefined,
     group: record.group_name || '默认',
     tags: record.tags ? JSON.parse(record.tags) : [],
     lastConnectedAt: record.last_connected_at || undefined,
@@ -51,6 +53,7 @@ function connectionToRecord(conn: Connection): ConnectionRecord {
     key_passphrase: conn.keyPassphrase || null,
     auth_method: conn.authMethod || null,
     jump_host_id: conn.jumpHostId || null,
+    color: conn.color || null,
     group_name: conn.group || null,
     tags: conn.tags.length > 0 ? JSON.stringify(conn.tags) : null,
     last_connected_at: conn.lastConnectedAt || null,
@@ -150,6 +153,7 @@ export async function migrateFromLocalStorage(): Promise<number> {
     key_passphrase: conn.keyPassphrase || null,
     auth_method: conn.authMethod || null,
     jump_host_id: conn.jumpHostId || null,
+    color: conn.color || null,
     group_name: conn.group || null,
     tags: conn.tags && conn.tags.length > 0 ? JSON.stringify(conn.tags) : null,
     last_connected_at: conn.lastConnectedAt || null,

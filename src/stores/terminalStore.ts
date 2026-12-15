@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import { getRecentConnections } from '../services/database'
+import { BUNDLED_FONT_FAMILY, withBundledFont } from '../utils/terminalFont'
+import type { ConnectionColor } from '../types/shared'
 
 export interface Connection {
   id: string
@@ -17,6 +19,8 @@ export interface Connection {
   jumpHostId?: string
   group: string
   tags: string[]
+  /** 颜色标记，只用于界面上区分主机 */
+  color?: ConnectionColor
   status: 'online' | 'offline' | 'connecting'
 }
 
@@ -101,14 +105,32 @@ export interface FileItem {
   permissions?: string
 }
 
+/** 字重：细 / 常规 / 中等 */
+export type TerminalFontWeight = 'light' | 'normal' | 'medium'
+/** 字距：紧凑 / 标准 / 宽松 */
+export type TerminalSpacing = 'tight' | 'normal' | 'loose'
+/** 没聚焦的终端（分屏里没选中的那一块）的光标样式 */
+export type InactiveCursorStyle = 'outline' | 'bar' | 'none'
+
 // 终端设置
 export interface TerminalSettings {
   fontFamily: string
+  fontWeight: TerminalFontWeight  // 所选字体没有对应字重时显示为常规
+  letterSpacing: TerminalSpacing
   fontSize: number  // 10-24
   scrollback: number  // 回滚缓冲区行数 100-100000
   copyOnSelect: boolean  // 选中即复制
   cursorStyle: 'block' | 'underline' | 'bar'
+  cursorInactiveStyle: InactiveCursorStyle
   cursorBlink: boolean
+  // 传统终端行为：加粗文字改用调色板里的亮色。关掉后加粗只是变粗，颜色不变
+  boldAsBright: boolean
+  // 颜色太暗看不清时自动提亮（会改变主题原本的颜色）
+  minContrast: boolean
+  // 滚轮滚动带一小段过渡动画
+  smoothScroll: boolean
+  // 中文等宽字符超出格子时缩小塞进去（只在 GPU 渲染下生效）
+  rescaleWideGlyphs: boolean
   // 输入时给灰字命令建议（→ 接受、⌥↑/⌥↓ 切换候选）
   commandSuggestions: boolean
   // 连接时导入服务器上的 shell 历史（~/.bash_history 等）作为命令提示候选
@@ -116,20 +138,34 @@ export interface TerminalSettings {
   // 会话日志：把终端输出（去掉转义序列）按会话写到本地文本文件
   sessionLogEnabled: boolean
   sessionLogDir: string
+  // Shell 集成：识别 OSC 133 序列，显示命令执行耗时与退出码
+  shellIntegration: boolean
+  // 远端程序（tmux / vim 等）通过 OSC 52 复制的内容写进本机剪贴板
+  osc52Clipboard: boolean
 }
 
 // 默认终端设置
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
-  fontFamily: 'Menlo',
+  fontFamily: BUNDLED_FONT_FAMILY,
+  fontWeight: 'normal',
+  letterSpacing: 'normal',
   fontSize: 14,
   scrollback: 10000,
   copyOnSelect: false,
   cursorStyle: 'block',
+  // 没聚焦的那块不再画空心方块，只留一条细线，分屏时画面干净
+  cursorInactiveStyle: 'bar',
   cursorBlink: true,
+  boldAsBright: false,
+  minContrast: false,
+  smoothScroll: false,
+  rescaleWideGlyphs: true,
   commandSuggestions: true,
   importServerHistory: true,
   sessionLogEnabled: false,
   sessionLogDir: '~/iTerminal/logs',
+  shellIntegration: true,
+  osc52Clipboard: true,
 }
 
 export interface ShortcutSettings {
@@ -1506,8 +1542,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ settingsVisible: visible })
   },
 
+  // 列表来源（系统扫描、本地缓存、扫描失败时的默认值）都只含本机字体，自带字体在这里统一并进去
   setAvailableFonts: (fonts: string[]) => {
-    set({ availableFonts: fonts })
+    set({ availableFonts: withBundledFont(fonts) })
   },
 
   setFontsLoading: (loading: boolean) => {
@@ -1520,7 +1557,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     try {
       const fonts = await invoke<string[]>('get_monospace_fonts')
       if (fonts.length > 0) {
-        set({ availableFonts: fonts })
+        set({ availableFonts: withBundledFont(fonts) })
         localStorage.setItem('iterminal_cached_fonts', JSON.stringify(fonts))
       }
     } catch (error) {

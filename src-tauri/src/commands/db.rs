@@ -25,6 +25,9 @@ pub struct ConnectionRecord {
     /// 跳板机：已保存连接的 id
     #[serde(default)]
     pub jump_host_id: Option<String>,
+    /// 颜色标记，只用于界面上区分主机（红 / 橙 / 绿…）
+    #[serde(default)]
+    pub color: Option<String>,
     pub group_name: Option<String>,
     pub tags: Option<String>,
     pub last_connected_at: Option<String>,
@@ -157,7 +160,7 @@ pub fn init_database(app_handle: tauri::AppHandle) -> Result<bool, String> {
     }
 
     // 私钥口令 / 认证方式 / 跳板机
-    for column in ["key_passphrase TEXT", "auth_method TEXT", "jump_host_id TEXT"] {
+    for column in ["key_passphrase TEXT", "auth_method TEXT", "jump_host_id TEXT", "color TEXT"] {
         if let Err(e) = conn.execute(&format!("ALTER TABLE connections ADD COLUMN {column}"), []) {
             if !e.to_string().contains("duplicate column") {
                 eprintln!("Warning: Failed to add {column} column: {e}");
@@ -408,7 +411,7 @@ pub fn get_connections() -> Result<Vec<ConnectionRecord>, String> {
     let conn = get_db()?;
 
     let mut stmt = conn.prepare(
-        "SELECT id, name, host, port, username, password, key_file, group_name, tags, last_connected_at, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id FROM connections ORDER BY sort_order, name"
+        "SELECT id, name, host, port, username, password, key_file, group_name, tags, last_connected_at, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id, color FROM connections ORDER BY sort_order, name"
     ).map_err(|e| e.to_string())?;
 
     let connections = stmt
@@ -429,6 +432,7 @@ pub fn get_connections() -> Result<Vec<ConnectionRecord>, String> {
                 key_passphrase,
                 auth_method: row.get(14)?,
                 jump_host_id: row.get(15)?,
+                color: row.get(16)?,
                 group_name: row.get(7)?,
                 tags: row.get(8)?,
                 last_connected_at: row.get(9)?,
@@ -458,8 +462,8 @@ pub fn save_connection(connection: ConnectionRecord) -> Result<bool, String> {
     let encrypted_passphrase = connection.key_passphrase.as_ref().map(|p| encrypt_password(p));
 
     conn.execute(
-        "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP)",
+        "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
         rusqlite::params![
             connection.id,
             connection.name,
@@ -473,6 +477,7 @@ pub fn save_connection(connection: ConnectionRecord) -> Result<bool, String> {
             encrypted_passphrase,
             connection.auth_method,
             connection.jump_host_id,
+            connection.color,
         ],
     ).map_err(|e| e.to_string())?;
 
@@ -540,6 +545,9 @@ struct LegacyConnection {
     tags: Option<Vec<String>>,
     #[serde(rename = "lastConnectedAt")]
     last_connected_at: Option<String>,
+    /// 颜色标记
+    #[serde(default)]
+    color: Option<String>,
 }
 
 #[tauri::command]
@@ -580,6 +588,7 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: c.color,
             group_name: c.group_name,
             tags: c.tags.map(|t| serde_json::to_string(&t).unwrap_or_default()),
             last_connected_at: c.last_connected_at,
@@ -602,8 +611,8 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
         let encrypted_password = record.password.as_ref().map(|p| encrypt_password(p));
         let encrypted_passphrase = record.key_passphrase.as_ref().map(|p| encrypt_password(p));
         tx.execute(
-            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP)",
+            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
             rusqlite::params![
                 record.id,
                 record.name,
@@ -617,6 +626,7 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
                 encrypted_passphrase,
                 record.auth_method,
                 record.jump_host_id,
+                record.color,
             ],
         ).map_err(|e| e.to_string())?;
         imported_count += 1;
@@ -672,8 +682,8 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
         let encrypted_password = record.password.as_ref().map(|p| encrypt_password(p));
         let encrypted_passphrase = record.key_passphrase.as_ref().map(|p| encrypt_password(p));
         tx.execute(
-            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP)",
+            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
             rusqlite::params![
                 record.id,
                 record.name,
@@ -687,6 +697,7 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
                 encrypted_passphrase,
                 record.auth_method,
                 record.jump_host_id,
+                record.color,
             ],
         ).map_err(|e| e.to_string())?;
         imported_count += 1;
@@ -781,8 +792,8 @@ pub fn migrate_from_localstorage(connections_json: String) -> Result<usize, Stri
 
         // 使用 INSERT OR IGNORE 避免覆盖已有数据
         let result = tx.execute(
-            "INSERT OR IGNORE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP)",
+            "INSERT OR IGNORE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
             rusqlite::params![
                 record.id,
                 record.name,
@@ -796,6 +807,7 @@ pub fn migrate_from_localstorage(connections_json: String) -> Result<usize, Stri
                 encrypted_passphrase,
                 record.auth_method,
                 record.jump_host_id,
+                record.color,
             ],
         );
 
@@ -851,7 +863,7 @@ pub fn get_recent_connections(limit: Option<usize>) -> Result<Vec<ConnectionReco
     let limit = limit.unwrap_or(10);
 
     let mut stmt = conn.prepare(
-        "SELECT id, name, host, port, username, password, key_file, group_name, tags, last_connected_at, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id FROM connections WHERE last_connected_at IS NOT NULL ORDER BY last_connected_at DESC LIMIT ?"
+        "SELECT id, name, host, port, username, password, key_file, group_name, tags, last_connected_at, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id, color FROM connections WHERE last_connected_at IS NOT NULL ORDER BY last_connected_at DESC LIMIT ?"
     ).map_err(|e| e.to_string())?;
 
     let connections = stmt
@@ -872,6 +884,7 @@ pub fn get_recent_connections(limit: Option<usize>) -> Result<Vec<ConnectionReco
                 key_passphrase,
                 auth_method: row.get(14)?,
                 jump_host_id: row.get(15)?,
+                color: row.get(16)?,
                 group_name: row.get(7)?,
                 tags: row.get(8)?,
                 last_connected_at: row.get(9)?,
@@ -1602,6 +1615,7 @@ mod tests {
                 key_passphrase TEXT,
                 auth_method TEXT,
                 jump_host_id TEXT,
+                color TEXT,
                 group_name TEXT,
                 tags TEXT,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -1635,8 +1649,8 @@ mod tests {
         let encrypted_passphrase = connection.key_passphrase.as_ref().map(|p| encrypt_password(p));
 
         conn.execute(
-            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, sort_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
+            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, sort_order, color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13, ?14)",
             rusqlite::params![
                 connection.id,
                 connection.name,
@@ -1651,6 +1665,7 @@ mod tests {
                 connection.auth_method,
                 connection.jump_host_id,
                 connection.sort_order,
+                connection.color,
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -1663,7 +1678,7 @@ mod tests {
         let conn = db.lock().map_err(|e| e.to_string())?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, name, host, port, username, password, key_file, group_name, tags, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id FROM connections ORDER BY name"
+            "SELECT id, name, host, port, username, password, key_file, group_name, tags, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id, color FROM connections ORDER BY name"
         ).map_err(|e| e.to_string())?;
 
         let connections = stmt
@@ -1684,6 +1699,7 @@ mod tests {
                     key_passphrase,
                     auth_method: row.get(13)?,
                     jump_host_id: row.get(14)?,
+                    color: row.get(15)?,
                     group_name: row.get(7)?,
                     tags: row.get(8)?,
                     last_connected_at: None,
@@ -1720,6 +1736,7 @@ mod tests {
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: None,
             group_name: Some("Production".to_string()),
             tags: Some(r#"["tag1","tag2"]"#.to_string()),
             last_connected_at: None,
@@ -1738,6 +1755,41 @@ mod tests {
     }
 
     #[test]
+    fn test_connection_color_roundtrip() {
+        let db = init_test_db();
+
+        // 设了颜色的能原样读回
+        let mut conn = ConnectionRecord {
+            id: "conn-1".to_string(),
+            name: "Prod".to_string(),
+            host: "192.168.1.1".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            password: None,
+            key_file: None,
+            key_passphrase: None,
+            auth_method: None,
+            jump_host_id: None,
+            color: Some("red".to_string()),
+            group_name: Some("生产环境".to_string()),
+            tags: None,
+            last_connected_at: None,
+            created_at: None,
+            updated_at: None,
+            sort_order: None,
+        };
+        save_connection_test(&db, &conn).unwrap();
+        let color = get_connections_test(&db).unwrap().remove(0).color;
+        assert_eq!(color.as_deref(), Some("red"));
+
+        // 清掉颜色再保存，读到的要是 None（老数据这一列本来也是 NULL）
+        conn.color = None;
+        save_connection_test(&db, &conn).unwrap();
+        let color = get_connections_test(&db).unwrap().remove(0).color;
+        assert_eq!(color, None);
+    }
+
+    #[test]
     fn test_password_encryption_in_db() {
         let db = init_test_db();
 
@@ -1752,6 +1804,7 @@ mod tests {
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: None,
             group_name: None,
             tags: None,
             last_connected_at: None,
@@ -1781,6 +1834,7 @@ mod tests {
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: None,
             group_name: None,
             tags: None,
             last_connected_at: None,
@@ -1811,6 +1865,7 @@ mod tests {
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: None,
             group_name: None,
             tags: None,
             last_connected_at: None,
@@ -1832,6 +1887,7 @@ mod tests {
             key_passphrase: None,
             auth_method: None,
             jump_host_id: None,
+            color: None,
             group_name: Some("Production".to_string()),
             tags: None,
             last_connected_at: None,
@@ -1904,6 +1960,7 @@ mod tests {
                 key_passphrase: None,
                 auth_method: None,
                 jump_host_id: None,
+                color: None,
                 group_name: None,
                 tags: None,
             last_connected_at: None,

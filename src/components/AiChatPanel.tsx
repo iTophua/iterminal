@@ -96,6 +96,7 @@ export default function AiChatPanel({
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   // 用户是否停留在底部附近（true=自动跟随新消息，false=用户手动上滚了）
   const stickToBottomRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
   const inputRef = useRef<any>(null)
 
   // ---- 加载对话列表 ----
@@ -150,28 +151,30 @@ export default function AiChatPanel({
     return () => { cancelled = true }
   }, [activeId, message])
 
-  // ---- 新消息时自动滚动到底部（仅当用户停留在底部附近时）----
+  // ---- 新消息 / 流式输出 / Agent 步骤更新时自动滚动到底部 ----
   useEffect(() => {
-    if (stickToBottomRef.current) {
-      // 流式输出时用瞬时滚动：smooth 在快速连续 delta 下动画会互相打断/滞后，
-      // 表现为"内容一直在出但没滚到底"。非流式（首条/切换会话）保持 smooth 更顺滑。
-      const isStreaming = streamingId !== null
-      requestAnimationFrame(() => {
-        messagesEndRef.current?.scrollIntoView({
-          behavior: isStreaming ? 'auto' : 'smooth',
-          block: 'end',
-        })
-      })
-    }
-  }, [messages, streamingId])
+    if (!stickToBottomRef.current) return
+    const raf = requestAnimationFrame(() => {
+      const el = messagesContainerRef.current
+      if (!el) return
+      el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [messages, agentSteps, streamingId, loadingMsgs])
 
-  // ---- 检测用户手动滚动：上滚时停止自动跟随，滚回底部时恢复 ----
+  // ---- 检测用户手动滚动：仅当用户主动向上滚时暂停自动跟随，滚回底部时恢复 ----
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current
     if (!el) return
-    // 距底部 < 60px 视为"在底部"，允许自动跟随
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    stickToBottomRef.current = distFromBottom < 60
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2
+    lastScrollTopRef.current = el.scrollTop
+    if (distFromBottom < 40) {
+      stickToBottomRef.current = true
+    } else if (scrolledUp && distFromBottom > 60) {
+      stickToBottomRef.current = false
+    }
   }, [])
 
   // ---- 外部预填输入框（终端右键「发送到 AI 对话」）----
@@ -271,6 +274,7 @@ export default function AiChatPanel({
   const handleSend = useCallback(async () => {
     const text = input.trim()
     if (!text || sending) return
+    stickToBottomRef.current = true
     // 必须有活动对话；没有则自动建一个
     let convId = activeId
     if (!convId) {

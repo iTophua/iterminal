@@ -6,9 +6,10 @@ import { App } from 'antd'
 import { SearchAddon } from '@xterm/addon-search'
 import type { SplitPane, ConnectedConnection } from '../../../stores/terminalStore'
 import type { TerminalThemeColors } from '../../../types/theme'
+import type { TerminalSearchResult } from '../../../utils/terminalSearch'
 import { useTerminalStore } from '../../../stores/terminalStore'
 import { hasSplitChildren } from '../../../utils/paneUtils'
-import { PaneToolbar, DraggableSessionTab } from './index'
+import { PaneToolbar, DraggableSessionTab, ScrollToBottomPill, MouseCaptureHint, CommandStatusBadge } from './index'
 import { GhostTextOverlay } from '../../../components/GhostTextOverlay'
 
 interface LeafPaneProps {
@@ -19,6 +20,8 @@ interface LeafPaneProps {
   activeSearchSessionKey: string | null
   searchText: string
   searchMode: 'normal' | 'regex' | 'wholeWord'
+  /** 当前一轮搜索的结果（第几个 / 共几个），不是本分屏的会话时忽略 */
+  searchResult: TerminalSearchResult | null
   dropTarget: { paneId: string; connectionId: string; direction: 'left' | 'right' | 'top' | 'bottom' } | null
   terminalRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   ghostTextElementsRef: React.MutableRefObject<Record<string, HTMLDivElement | null>>
@@ -58,6 +61,9 @@ function areEqual(prevProps: LeafPaneProps, nextProps: LeafPaneProps): boolean {
   if (prevProps.activeSearchSessionKey !== nextProps.activeSearchSessionKey) return false
   if (prevProps.searchText !== nextProps.searchText) return false
   if (prevProps.searchMode !== nextProps.searchMode) return false
+  if (prevProps.searchResult?.sessionKey !== nextProps.searchResult?.sessionKey
+    || prevProps.searchResult?.index !== nextProps.searchResult?.index
+    || prevProps.searchResult?.total !== nextProps.searchResult?.total) return false
 
   // 主题
   if (prevProps.currentThemeColors !== nextProps.currentThemeColors) return false
@@ -79,6 +85,7 @@ export const LeafPane = React.memo(function LeafPane({
   activeSearchSessionKey,
   searchText,
   searchMode,
+  searchResult,
   dropTarget,
   terminalRefs,
   ghostTextElementsRef,
@@ -199,6 +206,7 @@ export const LeafPane = React.memo(function LeafPane({
         sessionId={s.id}
         connectionId={connectionId}
         title={s.title}
+        active={s.id === activeSess.id}
         onClose={() => onCloseSession(connectionId, s.id, pane.id)}
         onDragStart={onSessionDragStart}
         onContextMenu={(e) => onSessionTabContextMenu(e, connectionId, pane.id, s.id)}
@@ -222,10 +230,18 @@ export const LeafPane = React.memo(function LeafPane({
         <GhostTextOverlay
           sessionKey={`${connectionId}_${s.id}`}
           fontFamily={terminalSettings.fontFamily}
+          fontWeight={terminalSettings.fontWeight}
+          letterSpacing={terminalSettings.letterSpacing}
           fontSize={terminalSettings.fontSize}
           themeColors={currentThemeColors}
           ref={(el) => { ghostTextElementsRef.current[`${connectionId}_${s.id}`] = el }}
         />
+        {/* 终端内浮层：回到底部 / 鼠标被程序接管提示。
+            必须排在 GhostTextOverlay 之后：终端初始化时会把命令提示浮层整个搬进终端容器，
+            之后再往它前面插节点，React 找不到参照节点会整页报错 */}
+        <ScrollToBottomPill sessionKey={`${connectionId}_${s.id}`} terminalInstances={terminalInstances} />
+        <MouseCaptureHint sessionKey={`${connectionId}_${s.id}`} />
+        <CommandStatusBadge sessionKey={`${connectionId}_${s.id}`} />
         {connection?.initializing && s.id === activeSess.id && (
           <div
             style={{
@@ -297,6 +313,8 @@ export const LeafPane = React.memo(function LeafPane({
         searchVisible={searchVisible}
         searchText={searchText}
         searchMode={searchMode}
+        searchResult={searchResult}
+        themeBackground={currentThemeColors.background}
         onToggleSearch={() => {
           onSetActiveSearchSessionKey(searchVisible ? null : currentSearchKey)
         }}

@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { Modal, message } from 'antd'
 import { useTerminalStore } from './terminalStore'
+import { getAntdMessage, getAntdModal } from '../utils/antdApp'
 
 const AUTO_DOWNLOAD_STORAGE_KEY = 'iterminal_auto_download_update'
 
@@ -99,7 +99,7 @@ function loadAutoDownload(): boolean {
 /** 重启会断开连接中的会话，有会话时先让用户确认 */
 function confirmRestart(sessions: number, version: string): Promise<boolean> {
   return new Promise(resolve => {
-    Modal.confirm({
+    getAntdModal().confirm({
       title: `更新到 v${version} 并重启应用？`,
       content: `重启会断开 ${sessions} 个连接中的会话。更新包会自动安装，应用随后自动重启。`,
       okText: '立即更新',
@@ -146,14 +146,14 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
         error: null,
       })
       if (!silent) {
-        message.success(`v${cached.version} 已下载完成`)
+        getAntdMessage().success(`v${cached.version} 已下载完成`)
       }
       return true
     } catch (err) {
       const errMsg = String(err)
       set({ status: 'error', error: errMsg, progress: null })
       if (!silent) {
-        message.error(errMsg)
+        getAntdMessage().error(errMsg)
       }
       return false
     }
@@ -163,7 +163,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
     const result = await get().checkUpdates({ silent: true, autoDownload: false })
     if (!result?.downloaded_file || get().status !== 'ready') return
 
-    message.info(`正在更新到 v${result.latest_version}，应用马上重启`)
+    getAntdMessage().info(`正在更新到 v${result.latest_version}，应用马上重启`)
     set({ status: 'installing', error: null })
     try {
       // 装完应用会自己重启，正常走不到下一行
@@ -234,7 +234,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
             error: null,
           })
           if (!silent) {
-            message.success(`当前已是最新版本 v${result.current_version}`)
+            getAntdMessage().success(`当前已是最新版本 v${result.current_version}`)
           }
           return result
         }
@@ -267,7 +267,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
         const errMsg = String(err)
         set({ status: 'error', error: errMsg })
         if (!silent) {
-          message.error(errMsg)
+          getAntdMessage().error(errMsg)
         }
         return null
       }
@@ -303,7 +303,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
         console.warn('[updater] 安装失败:', err)
         // 缓存可能已被后端清掉，下次点的时候重新下载
         set({ status: 'error', downloadedFile: null, error: errMsg })
-        message.error(errMsg)
+        getAntdMessage().error(errMsg)
       }
     },
   }

@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { connectSsh, testConnection, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import SshConfigImport from '../components/SshConfigImport'
 import BatchExecModal from '../components/BatchExecModal'
+import { ConnectionColorPicker, ConnectionDot } from '../components/ConnectionDot'
 
 /** 连接表单的认证方式单选。老数据没存认证方式时，按有没有私钥文件推断 */
 type AuthType = 'password' | 'key' | 'agent'
@@ -489,6 +490,7 @@ function Connections() {
           jumpHostId: values.jumpHostId,
           group: values.group || '默认',
           tags: values.tags || [],
+          color: values.color,
           status: 'offline'
         }
         await saveConnection(newConn)
@@ -1045,6 +1047,7 @@ function Connections() {
                           </div>
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <ConnectionDot color={conn.color} size={9} />
                               <span style={{
                                 color: GROUP_ACCENT_COLORS[conn.group] || 'var(--color-text)',
                                 fontWeight: 600,
@@ -1278,6 +1281,9 @@ function Connections() {
               </Form.Item>
             </Col>
           </Row>
+          <Form.Item name="color" label="颜色标记" style={{ marginBottom: 12 }}>
+            <ConnectionColorPicker />
+          </Form.Item>
           <Form.Item style={{ marginBottom: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Button

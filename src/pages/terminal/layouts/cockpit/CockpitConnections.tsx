@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { testConnection, HostKeyDeclinedError } from '../../../../services/ssh'
 import SshConfigImport from '../../../../components/SshConfigImport'
 import BatchExecModal from '../../../../components/BatchExecModal'
+import { ConnectionColorPicker, ConnectionDot } from '../../../../components/ConnectionDot'
 import type { ConnectedConnection, Connection } from '../../../../stores/terminalStore'
 import { useTerminalStore } from '../../../../stores/terminalStore'
 import { saveConnection, deleteConnection, getConnections, exportConnections, importConnections, downloadExportFile } from '../../../../services/database'
@@ -146,6 +147,7 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
       keyPassphrase: conn.keyPassphrase || '',
       authMethod: conn.authMethod || (conn.keyFile ? 'publickey' : 'password'),
       jumpHostId: conn.jumpHostId,
+      color: conn.color,
       group: conn.group || '默认', tags: (conn.tags || []).join(', '),
     })
     resetTestState()
@@ -169,6 +171,7 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
         jumpHostId: values.jumpHostId || undefined,
         group: values.group || '默认',
         tags: (values.tags || '').split(/[,，]/).map((t: string) => t.trim()).filter(Boolean),
+        color: values.color,
         status: 'offline',
       }
       const ok = await saveConnection(conn)
@@ -195,6 +198,7 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
       keyPassphrase: conn.keyPassphrase || '',
       authMethod: conn.authMethod || (conn.keyFile ? 'publickey' : 'password'),
       jumpHostId: conn.jumpHostId,
+      color: conn.color,
       group: conn.group || '默认', tags: (conn.tags || []).join(', '),
     })
     resetTestState()
@@ -349,6 +353,7 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
               <span className="ck-conn-stripe" style={{ background: GROUP_COLORS[conn.group] || 'var(--ck-accent)' }} />
               <div className="ck-conn-main">
                 <div className="ck-conn-name">
+                  <ConnectionDot color={conn.color} size={8} />
                   {conn.name}
                 </div>
                 <div className="ck-conn-host">{conn.username}@{conn.host}:{conn.port}</div>
@@ -472,6 +477,9 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
               <Input placeholder="逗号分隔，如: web, 生产" />
             </Form.Item>
           </div>
+          <Form.Item name="color" label="颜色标记">
+            <ConnectionColorPicker />
+          </Form.Item>
           {testMessage && (
             <div style={{
               fontSize: 12,

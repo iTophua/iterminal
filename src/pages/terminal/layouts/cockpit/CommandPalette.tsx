@@ -11,6 +11,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons'
 import { useTerminalStore, type ConnectedConnection, type Connection } from '../../../../stores/terminalStore'
+import { ConnectionDot } from '../../../../components/ConnectionDot'
 
 export interface PaletteAction {
   key: string
@@ -113,7 +114,7 @@ export function CommandPalette({
         section: connected ? '主机' : '主机',
         label: connected ? `跳转 ${conn.name}` : `连接 ${conn.name}`,
         hint: `${conn.username}@${conn.host}${connected ? ' · 已连接' : ''}`,
-        icon: <ArrowRightOutlined />,
+        icon: conn.color ? <ConnectionDot color={conn.color} size={9} /> : <ArrowRightOutlined />,
         keywords: `${conn.name} ${conn.host} ${conn.username} ${conn.group} ${(conn.tags || []).join(' ')} ${connected ? '跳转' : '连接'}`,
         run: () => {
           if (connected) {
@@ -146,6 +147,7 @@ export function CommandPalette({
             section: '会话',
             label: `${c.connection.name} · ${sess.title}`,
             hint: `${c.connection.username}@${c.connection.host}`,
+            icon: c.connection.color ? <ConnectionDot color={c.connection.color} size={9} /> : undefined,
             keywords: `${sess.title} ${c.connection.name} ${c.connection.host} ${c.connection.username}`,
             run: () => onJumpSession(`${c.connectionId}_${sess.id}`),
           })

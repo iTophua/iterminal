@@ -509,6 +509,11 @@
           "type": "string",
           "description": "跳板机：一条已保存连接的 id"
         },
+        "color": {
+          "type": "string",
+          "enum": ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "gray"],
+          "description": "颜色标记，只用于界面上区分主机（如 red 表示生产、green 表示测试），默认不设置"
+        },
         "autoConnect": {
           "type": "boolean",
           "description": "保存后立即连接，默认false"

@@ -1,5 +1,7 @@
 import React from 'react'
 import { CloseOutlined, PlusOutlined } from '@ant-design/icons'
+import { ConnectionDot } from '../../../../components/ConnectionDot'
+import type { ConnectionColor } from '../../../../types/shared'
 
 export interface DockItem {
   sessionKey: string
@@ -9,6 +11,8 @@ export interface DockItem {
   title: string
   /** user@host · shell */
   sub: string
+  /** 连接的颜色标记 */
+  color?: ConnectionColor
   preview: string
   disconnected?: boolean
   focused: boolean
@@ -16,6 +20,8 @@ export interface DockItem {
   transferProgress?: number | null
   /** 窗口已最小化（会话保留，点击还原） */
   minimized?: boolean
+  /** 最小化期间新增的输出行数（显示为未读角标） */
+  unread?: number
 }
 
 interface SessionDockProps {
@@ -39,8 +45,14 @@ export const SessionDock = React.memo(function SessionDock({ items, onFocus, onC
           onClick={() => onFocus(item.sessionKey)}
           title={`${item.minimized ? '[已最小化] ' : ''}${item.title} · ${item.sub}\n${item.preview}`}
         >
-          <span className="fd" />
+          {/* 有未读角标时右上角让给角标，聚焦点不显示 */}
+          {item.minimized && item.unread ? (
+            <span className="ck-dk-unread" title={`${item.unread} 行新输出`}>{item.unread > 99 ? '99+' : item.unread}</span>
+          ) : (
+            <span className="fd" />
+          )}
           <div className="t" style={{ color: item.disconnected ? '#F4576C' : undefined }}>
+            <ConnectionDot color={item.color} size={6} style={{ marginRight: 4, verticalAlign: 1 }} />
             {item.title} · {item.sub}
           </div>
           <div className="p">{item.preview || '…'}</div>

@@ -14,6 +14,7 @@ import {
 import { useCallback, useState } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
 import type { ShortcutSettings } from '../../../stores/terminalStore'
+import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../utils/terminalSearch'
 
 interface PaneToolbarProps {
   sessionKey: string
@@ -23,6 +24,10 @@ interface PaneToolbarProps {
   searchVisible: boolean
   searchText: string
   searchMode: 'normal' | 'regex' | 'wholeWord'
+  /** 当前一轮搜索的结果（第几个 / 共几个） */
+  searchResult: TerminalSearchResult | null
+  /** 终端背景色，决定搜索高亮用深色还是浅色配色 */
+  themeBackground: string | undefined
   onToggleSearch: () => void
   onSearchTextChange: (text: string) => void
   onSearchModeChange: (mode: 'normal' | 'regex' | 'wholeWord') => void
@@ -43,6 +48,8 @@ export function PaneToolbar({
   searchVisible,
   searchText,
   searchMode,
+  searchResult,
+  themeBackground,
   onToggleSearch,
   onSearchTextChange,
   onSearchModeChange,
@@ -56,22 +63,10 @@ export function PaneToolbar({
 }: PaneToolbarProps) {
   const [isHovered, setIsHovered] = useState(false)
 
-  const handleSearch = useCallback((direction: 'next' | 'prev') => {
-    const addon = searchAddons.current[sessionKey]
-    if (!addon || !searchText) return
-    
-    const options = {
-      caseSensitive: false,
-      wholeWord: searchMode === 'wholeWord',
-      regex: searchMode === 'regex',
-    }
-    
-    if (direction === 'next') {
-      addon.findNext(searchText, options)
-    } else {
-      addon.findPrevious(searchText, options)
-    }
-  }, [sessionKey, searchText, searchAddons, searchMode])
+  // 高亮全部匹配并跳到下一个 / 上一个。textOverride 给「输入时即搜」用：那时 state 还没更新
+  const handleSearch = useCallback((direction: 'next' | 'prev', textOverride?: string, modeOverride?: 'normal' | 'regex' | 'wholeWord') => {
+    runTerminalSearch(searchAddons.current[sessionKey], textOverride ?? searchText, modeOverride ?? searchMode, direction, themeBackground)
+  }, [sessionKey, searchText, searchAddons, searchMode, themeBackground])
 
   const showToolbar = isHovered || searchVisible
 
@@ -200,12 +195,17 @@ export function PaneToolbar({
                 size="small"
                 placeholder="搜索..."
                 value={searchText}
-                onChange={(e) => onSearchTextChange(e.target.value)}
+                onChange={(e) => {
+                  onSearchTextChange(e.target.value)
+                  // 输入即搜：高亮全部匹配，并跳到第一个
+                  const text = e.target.value
+                  requestAnimationFrame(() => handleSearch('next', text))
+                }}
                 onPressEnter={() => handleSearch('next')}
                 allowClear
-                style={{ 
-                  width: 180, 
-                  background: 'var(--color-bg-container)', 
+                style={{
+                  width: 204,
+                  background: 'var(--color-bg-container)',
                   border: '1px solid var(--color-border)', 
                   color: 'var(--color-text)', 
                   fontSize: 12,
@@ -226,7 +226,7 @@ export function PaneToolbar({
                         background: searchMode === 'normal' ? 'var(--color-primary-bg)' : 'transparent',
                         borderRadius: 2,
                       }}
-                      onClick={() => onSearchModeChange('normal')}
+                      onClick={() => { onSearchModeChange('normal'); requestAnimationFrame(() => handleSearch('next', searchText, 'normal')) }}
                     >
                       Aa
                     </span>
@@ -243,7 +243,7 @@ export function PaneToolbar({
                         background: searchMode === 'regex' ? 'var(--color-primary-bg)' : 'transparent',
                         borderRadius: 2,
                       }}
-                      onClick={() => onSearchModeChange('regex')}
+                      onClick={() => { onSearchModeChange('regex'); requestAnimationFrame(() => handleSearch('next', searchText, 'regex')) }}
                     >
                       .*
                     </span>
@@ -260,13 +260,45 @@ export function PaneToolbar({
                         background: searchMode === 'wholeWord' ? 'var(--color-primary-bg)' : 'transparent',
                         borderRadius: 2,
                       }}
-                      onClick={() => onSearchModeChange('wholeWord')}
+                      onClick={() => { onSearchModeChange('wholeWord'); requestAnimationFrame(() => handleSearch('next', searchText, 'wholeWord')) }}
                     >
                       "a"
                     </span>
                   </Tooltip>
+                  <Tooltip title="一键定位报错（ERROR / FAILED / PANIC / CRASH）">
+                    <span
+                      style={{
+                        color: '#ef4444',
+                        cursor: 'pointer',
+                        padding: '0 4px',
+                        fontSize: 10,
+                        lineHeight: '18px',
+                        fontWeight: 600,
+                        borderRadius: 2,
+                      }}
+                      onClick={() => {
+                        onSearchModeChange('regex')
+                        onSearchTextChange(ERROR_SEARCH_PATTERN)
+                        handleSearch('next', ERROR_SEARCH_PATTERN, 'regex')
+                      }}
+                    >
+                      ERR
+                    </span>
+                  </Tooltip>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 0 }}>
+                  <span
+                    title="当前第几个 / 共多少个匹配"
+                    style={{
+                      fontSize: 10,
+                      lineHeight: '18px',
+                      padding: '0 4px',
+                      fontVariantNumeric: 'tabular-nums',
+                      color: searchResult ? 'var(--color-text-secondary)' : 'var(--color-text-quaternary)',
+                    }}
+                  >
+                    {formatSearchResult(searchResult, sessionKey)}
+                  </span>
                   <span onClick={() => handleSearch('prev')} style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center' }}>
                     <LeftOutlined style={{ fontSize: 10, color: 'var(--color-text-tertiary)' }} />
                   </span>

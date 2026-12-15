@@ -135,6 +135,7 @@ describe('database service', () => {
         jumpHostId: 'bastion',
         group: 'Production',
         tags: ['tag1'],
+        color: 'red',
         status: 'offline',
       }
       
@@ -152,6 +153,7 @@ describe('database service', () => {
           key_passphrase: 'key-pass',
           auth_method: 'publickey',
           jump_host_id: 'bastion',
+          color: 'red',
           group_name: 'Production',
           tags: '["tag1"]',
           last_connected_at: null,

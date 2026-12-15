@@ -79,6 +79,7 @@ describe('CockpitLayout', () => {
           setSearchText={noop}
           searchMode="normal"
           setSearchMode={noop}
+          searchResult={null}
           drawerPanels={{}}
         />
       </MemoryRouter>

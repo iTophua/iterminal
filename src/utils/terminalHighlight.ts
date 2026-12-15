@@ -1,4 +1,4 @@
-export type HighlightColor = 'red' | 'yellow' | 'green' | 'cyan' | 'blue' | 'magenta'
+export type HighlightColor = 'red' | 'yellow' | 'green' | 'cyan' | 'blue' | 'magenta' | 'gray'
 
 export interface HighlightRule {
   id: string
@@ -20,13 +20,14 @@ export const HIGHLIGHT_COLOR_META: Record<HighlightColor, { label: string; hex: 
   cyan: { label: '青色', hex: '#06b6d4', ansi: 36 },
   blue: { label: '蓝色', hex: '#3b82f6', ansi: 34 },
   magenta: { label: '紫色', hex: '#a855f7', ansi: 35 },
+  gray: { label: '灰色', hex: '#94a3b8', ansi: 90 },
 }
 
 export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
     id: 'hl-error',
     name: '错误 / 异常',
-    pattern: '\\b(ERROR|FATAL|CRITICAL|EXCEPTION|FAILED|PANIC)\\b',
+    pattern: '\\b(ERROR|FATAL|CRITICAL|EXCEPTION|FAILED|PANIC|CRASH|CRASHLOOPBACKOFF|IMAGEPULLBACKOFF|ERRIMAGEPULL|TIMEOUT|REFUSED|DENIED|ENOSPC|OOM|OOMKILLED|SEGFAULT|ABORTED|UNHEALTHY|EXITED|DEAD)\\b',
     color: 'red',
     bold: true,
     enabled: true,
@@ -34,7 +35,7 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
     id: 'hl-warn',
     name: '警告',
-    pattern: '\\b(WARN|WARNING|DEPRECATED)\\b',
+    pattern: '\\b(WARN|WARNING|DEPRECATED|RETRY|RETRYING|RESTARTING|PENDING|TERMINATING|DEGRADED|INACTIVE)\\b',
     color: 'yellow',
     bold: true,
     enabled: true,
@@ -42,7 +43,7 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
     id: 'hl-success',
     name: '成功 / 通过',
-    pattern: '\\b(SUCCESS|SUCCEEDED|PASSED|OK|READY)\\b',
+    pattern: '\\b(SUCCESS|SUCCEEDED|PASSED|OK|READY|ACTIVE|RUNNING|CONNECTED|HEALTHY|LISTENING)\\b',
     color: 'green',
     bold: false,
     enabled: true,
@@ -50,7 +51,7 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
     id: 'hl-info',
     name: '信息级别',
-    pattern: '\\b(INFO|DEBUG|NOTICE)\\b',
+    pattern: '\\b(INFO|DEBUG|NOTICE|TRACE)\\b',
     color: 'blue',
     bold: false,
     enabled: true,
@@ -62,6 +63,40 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
     color: 'cyan',
     bold: false,
     enabled: true,
+  },
+  {
+    id: 'hl-timestamp',
+    name: '时间戳',
+    pattern: '\\b\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b',
+    color: 'gray',
+    bold: false,
+    enabled: true,
+  },
+  {
+    id: 'hl-url',
+    name: 'URL 链接',
+    pattern: 'https?://[^\\s"\'<>\\)\\]}]+',
+    color: 'cyan',
+    bold: false,
+    enabled: true,
+  },
+  {
+    id: 'hl-http-err',
+    name: 'HTTP 4xx/5xx 状态码',
+    // 只认带 HTTP 语境的 4xx/5xx（访问日志的 `HTTP/1.1" 404`、`status=500`、`404 Not Found`），
+    // 不再用裸数字，否则「500 行」「timeout 500ms」这类普通文本会被误标
+    pattern: '(?:HTTP/\\d(?:\\.\\d)?["\']?\\s+(?:4\\d\\d|5\\d\\d)\\b|\\b(?:status|status_code|statusCode|http_code|httpCode)["\']?\\s*[=:]\\s*["\']?(?:4\\d\\d|5\\d\\d)\\b|\\b(?:4\\d\\d|5\\d\\d)\\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Request Timeout|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\\b)',
+    color: 'yellow',
+    bold: true,
+    enabled: true,
+  },
+  {
+    id: 'hl-path',
+    name: 'Unix 文件路径（可选）',
+    pattern: '(?<![\\w/:])/(?:[\\w.-]+/)+[\\w.-]+',
+    color: 'magenta',
+    bold: false,
+    enabled: false,
   },
 ]
 
@@ -97,6 +132,17 @@ export function setHighlightEnabled(enabled: boolean): void {
   }
 }
 
+/**
+ * 把新增的默认规则补进已保存的规则列表（按 id 判断是否缺失，不动用户已有的规则）。
+ * 用户在旧版本里改过任意一条规则后，localStorage 里存的是当时的整份列表；
+ * 之后版本新增的默认规则（如时间戳、HTTP 状态码）要靠这个补上，否则老用户永远看不到。
+ */
+export function mergeMissingDefaultRules(rules: HighlightRule[]): HighlightRule[] {
+  const existingIds = new Set(rules.map(r => r.id))
+  const missing = DEFAULT_HIGHLIGHT_RULES.filter(r => !existingIds.has(r.id))
+  return missing.length === 0 ? rules : [...rules, ...missing]
+}
+
 export function getHighlightRules(): HighlightRule[] {
   if (cachedRules !== null) return cachedRules
   try {
@@ -104,7 +150,7 @@ export function getHighlightRules(): HighlightRule[] {
     if (raw) {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed)) {
-        cachedRules = parsed
+        cachedRules = mergeMissingDefaultRules(parsed)
         return cachedRules
       }
     }
@@ -170,8 +216,11 @@ function getActiveCompiledRules(): CompiledRule[] {
  * - 跳过所有 ANSI 转义序列，避免破坏终端颜色与光标控制
  * - 每条规则命中后包裹对应 ANSI 颜色并在末尾恢复默认样式
  */
+// 单次超大块输出（如 cat 大文件 / 高频编译刷屏）跳过正则高亮，避免阻塞主线程
+const MAX_HIGHLIGHT_CHUNK_LEN = 65536
+
 export function highlightTerminalChunk(chunk: string, customRules?: HighlightRule[]): string {
-  if (!chunk) return chunk
+  if (!chunk || chunk.length > MAX_HIGHLIGHT_CHUNK_LEN) return chunk
   const rules = customRules ? getCompiledRules(customRules) : getActiveCompiledRules()
   if (rules.length === 0) return chunk
 

@@ -9,6 +9,7 @@ import { useTerminalStore } from '../stores/terminalStore'
 import { readableOn, tintColor, themes } from '../styles/themes/app-themes'
 import { COCKPIT_THEMES, buildCockpitThemeDefinition } from '../styles/themes/cockpit-themes'
 import type { AppTheme, ThemeName, ThemeVariableSet } from '../types/theme'
+import { setAntdAppInstances } from '../utils/antdApp'
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -61,6 +62,14 @@ function disableTransitions() {
 
 function enableTransitions() {
   document.documentElement.classList.remove('theme-transitioning')
+}
+
+function AntdStaticBridge() {
+  const { modal, message } = AntdApp.useApp()
+  useEffect(() => {
+    setAntdAppInstances({ modal, message })
+  }, [modal, message])
+  return null
 }
 
 export function ThemeProvider({ children }: ThemeProviderProps) {
@@ -471,7 +480,10 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
         },
       }}
     >
-      <AntdApp>{children}</AntdApp>
+      <AntdApp>
+        <AntdStaticBridge />
+        {children}
+      </AntdApp>
     </ConfigProvider>
   )
 }
