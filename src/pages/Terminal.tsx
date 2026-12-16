@@ -43,7 +43,7 @@ import { useTerminalStore, DisconnectReason, SplitPane } from '../stores/termina
 import { useThemeStore } from '../stores/themeStore'
 import { useHistoryStore } from '../stores/historyStore'
 import { useLicenseStore } from '../stores/licenseStore'
-import { resolveTerminalTheme } from '../styles/themes/terminal-themes'
+import { getTerminalColorsForAppTheme } from '../styles/themes/terminal-themes'
 
 
 import { RightSidebar } from '../components/RightSidebar'
@@ -73,7 +73,7 @@ import { getAllSessions, getActiveSessionInPane, findPaneBySessionId, hasSplitCh
 import { recordConnectionHistory } from '../services/database'
 import { connectSsh, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import { createCommandTracker, CommandTracker } from '../utils/shellOutputParser'
-import { highlightTerminalChunk, isHighlightEnabled } from '../utils/terminalHighlight'
+import { highlightTerminalChunk, isHighlightEnabled, takeHeldTableText } from '../utils/terminalHighlight'
 import { type TerminalSearchResult } from '../utils/terminalSearch'
 import { ensureBundledFontLoaded } from '../utils/terminalFont'
 import { xtermDisplayOptions } from '../utils/terminalOptions'
@@ -236,7 +236,6 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const reorderConnections = useTerminalStore(state => state.reorderConnections)
   const addSession = useTerminalStore(state => state.addSession)
   const setActiveSession = useTerminalStore(state => state.setActiveSession)
-  const terminalThemeKey = useThemeStore(state => state.terminalTheme)
   const appTheme = useThemeStore(state => state.appTheme)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
 
@@ -850,8 +849,8 @@ const handlePointerUp = () => {
   const currentThemeColors = useMemo(
     () => cockpitMode
       ? COCKPIT_THEMES[cockpitTheme].terminal
-      : resolveTerminalTheme(selectedTheme, appTheme, terminalThemeKey),
-    [cockpitMode, cockpitTheme, selectedTheme, appTheme, terminalThemeKey]
+      : getTerminalColorsForAppTheme(selectedTheme, appTheme),
+    [cockpitMode, cockpitTheme, selectedTheme, appTheme]
   )
   
   const activeConnection = connectedConnections.find(c => c.connectionId === activeConnectionId)
@@ -1140,7 +1139,8 @@ const handlePointerUp = () => {
           const terminal = new XTerm({
             cursorBlink: terminalSettings.cursorBlink,
             fontSize: cockpitMode ? cockpitFontSize : terminalSettings.fontSize,
-            lineHeight: 1.2,
+            // 行高用 xterm 默认值（1.0）：字体自带的行距已足够（14px 字约 18.5px 行高），
+            // 再乘 1.2 会显得松散、单薄
             // 字体、字重、字距、光标样式、对比度等显示选项都在这里
             ...xtermDisplayOptions(terminalSettings),
             theme: { ...currentThemeColors, overviewRulerBorder: '#00000000' },
@@ -1536,13 +1536,16 @@ const handlePointerUp = () => {
             const term = terminalInstances.current[key]
             if (term && event.payload) {
               if (typeof event.payload === 'object' && (event.payload as any).eof) {
+                // 表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
+                const held = takeHeldTableText(term)
+                if (held) term.write(held)
                 return
               }
 
               // 回调在数据解析完成时触发，此时缓冲区已更新，可以读屏；按帧合并，见 scheduleGhostRender
               const renderPayload =
                 typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
-                  ? highlightTerminalChunk(event.payload)
+                  ? highlightTerminalChunk(event.payload, undefined, term)
                   : event.payload
               // 写入前光标所在的绝对行；备用屏上不记未读
               const buf = term.buffer.active
@@ -1732,12 +1735,15 @@ const handlePointerUp = () => {
           const term = terminalInstances.current[key]
           if (term && event.payload) {
             if (typeof event.payload === 'object' && (event.payload as any).eof) {
+              // 表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
+              const held = takeHeldTableText(term)
+              if (held) term.write(held)
               return
             }
 
             const renderPayload =
               typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
-                ? highlightTerminalChunk(event.payload)
+                ? highlightTerminalChunk(event.payload, undefined, term)
                 : event.payload
             term.write(renderPayload)
 
@@ -3330,7 +3336,21 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         overflow: 'hidden',
       }}>
         {!singleConnectionMode && (
-          <div className="connection-tabs-bar" style={{ 
+          <div className="connection-tabs-bar"
+            onMouseDown={(e) => {
+              if (e.button !== 0) return
+              const target = e.target as HTMLElement
+              // 标签、按钮、输入框照常交互；落在空白处就拖动窗口
+              if (target.closest('button, a, input, textarea, .ant-tabs-tab')) return
+              e.preventDefault()
+              // 双击最大化，和系统标题栏、顶部拖拽条（data-tauri-drag-region）的行为一致
+              if (e.detail === 2) {
+                void getCurrentWindow().toggleMaximize()
+                return
+              }
+              void getCurrentWindow().startDragging()
+            }}
+            style={{
             display: 'flex', 
             alignItems: 'center',
             background: 'var(--color-bg-elevated)',

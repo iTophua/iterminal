@@ -14,7 +14,7 @@
 | Transfer tasks | terminalStore.ts | File upload/download tracking |
 | File manager state | terminalStore.ts | Path, expanded keys, visibility |
 | License validation | licenseStore.ts | verifyLicense, isFeatureAvailable, getMaxConnections |
-| Theme mode | themeStore.ts | appThemeMode, terminalTheme |
+| Theme mode | themeStore.ts | appThemeMode, selectedTheme |
 
 ## Data Structures
 

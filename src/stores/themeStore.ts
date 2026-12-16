@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AppTheme, AppThemeMode, TerminalThemeName, ThemeName, ThemePersistData } from '../types/theme'
+import type { AppTheme, AppThemeMode, ThemeName, ThemePersistData } from '../types/theme'
 import { themes } from '../styles/themes/app-themes'
 
 const STORAGE_KEY = 'iterminal_theme'
@@ -29,7 +29,6 @@ const loadPersistedTheme = (): ThemePersistData | null => {
             appThemeMode: parsed.appTheme,
             appTheme: parsed.appTheme,
             selectedTheme: 'default',
-            terminalTheme: parsed.terminalTheme,
             version: CURRENT_VERSION,
           }
         }
@@ -59,13 +58,10 @@ interface ThemeState {
   appThemeMode: AppThemeMode
   appTheme: AppTheme
   selectedTheme: ThemeName
-  terminalTheme: TerminalThemeName | null
   hydrated: boolean
   
   setAppThemeMode: (mode: AppThemeMode) => void
   setSelectedTheme: (theme: ThemeName) => void
-  setTerminalTheme: (theme: TerminalThemeName | null) => void
-  resetTerminalTheme: () => void
   hydrate: () => void
   updateSystemTheme: () => void
 }
@@ -74,17 +70,16 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   appThemeMode: 'system',
   appTheme: getSystemTheme(),
   selectedTheme: 'default',
-  terminalTheme: null,
   hydrated: false,
   
   setAppThemeMode: (mode) => {
     const resolvedTheme = mode === 'system' ? getSystemTheme() : mode
     set({ appThemeMode: mode, appTheme: resolvedTheme })
+    const state = get()
     persistTheme({
       appThemeMode: mode,
       appTheme: resolvedTheme,
-      selectedTheme: get().selectedTheme,
-      terminalTheme: get().terminalTheme,
+      selectedTheme: state.selectedTheme,
       version: CURRENT_VERSION,
     })
   },
@@ -97,31 +92,6 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       appThemeMode: state.appThemeMode,
       appTheme: state.appTheme,
       selectedTheme: validTheme,
-      terminalTheme: state.terminalTheme,
-      version: CURRENT_VERSION,
-    })
-  },
-  
-  setTerminalTheme: (theme) => {
-    set({ terminalTheme: theme })
-    const state = get()
-    persistTheme({
-      appThemeMode: state.appThemeMode,
-      appTheme: state.appTheme,
-      selectedTheme: state.selectedTheme,
-      terminalTheme: theme,
-      version: CURRENT_VERSION,
-    })
-  },
-  
-  resetTerminalTheme: () => {
-    set({ terminalTheme: null })
-    const state = get()
-    persistTheme({
-      appThemeMode: state.appThemeMode,
-      appTheme: state.appTheme,
-      selectedTheme: state.selectedTheme,
-      terminalTheme: null,
       version: CURRENT_VERSION,
     })
   },
@@ -139,7 +109,6 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
         appThemeMode: persisted.appThemeMode || persisted.appTheme,
         appTheme: resolvedTheme,
         selectedTheme: theme,
-        terminalTheme: persisted.terminalTheme,
         hydrated: true,
       })
     } else {
@@ -147,7 +116,6 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
         appThemeMode: 'system',
         appTheme: getSystemTheme(),
         selectedTheme: 'default',
-        terminalTheme: null,
         hydrated: true,
       })
     }
@@ -163,7 +131,6 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
           appThemeMode: state.appThemeMode,
           appTheme: newTheme,
           selectedTheme: state.selectedTheme,
-          terminalTheme: state.terminalTheme,
           version: CURRENT_VERSION,
         })
       }

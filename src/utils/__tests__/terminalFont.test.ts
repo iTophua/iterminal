@@ -8,9 +8,9 @@ import {
 import { DEFAULT_TERMINAL_SETTINGS, useTerminalStore } from '../../stores/terminalStore'
 
 describe('terminalFont', () => {
-  it('自带字体排在字体栈第一位，后面依次回落到系统等宽字体', () => {
+  it('自带字体排在字体栈第一位，后面依次回落到系统等宽字体与中文黑体', () => {
     expect(terminalFontStack(BUNDLED_FONT_FAMILY)).toBe(
-      `"${BUNDLED_FONT_FAMILY}", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", monospace`,
+      `"${BUNDLED_FONT_FAMILY}", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace`,
     )
   })
 

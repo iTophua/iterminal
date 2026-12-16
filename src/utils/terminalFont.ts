@@ -4,9 +4,9 @@
  */
 export const BUNDLED_FONT_FAMILY = 'JetBrains Mono'
 
-/** 终端用的字体栈：所选字体在前，之后依次回落 */
+/** 终端用的字体栈：所选字体在前，之后依次回落；自带字体缺中文，明确排上各平台的黑体，避免回退到衬线字体 */
 export function terminalFontStack(family: string): string {
-  return `"${family}", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", monospace`
+  return `"${family}", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace`
 }
 
 /** 把自带字体并进系统字体列表：排在最前；本机装了同名字体时只留一个 */

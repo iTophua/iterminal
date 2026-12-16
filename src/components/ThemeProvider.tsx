@@ -142,7 +142,6 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
         appThemeMode: state.appThemeMode,
         appTheme: newTheme,
         selectedTheme: state.selectedTheme,
-        terminalTheme: state.terminalTheme,
         version: 3,
       }))
       requestAnimationFrame(enableTransitions)
@@ -194,7 +193,6 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
           appThemeMode: data.appThemeMode,
           appTheme: resolvedTheme,
           selectedTheme: data.selectedTheme,
-          terminalTheme: data.terminalTheme,
         })
       } catch {}
     }

@@ -19,6 +19,7 @@ import { useTerminalStore, Connection } from '../stores/terminalStore'
 import { useHistoryStore } from '../stores/historyStore'
 import { PORT_CHECK_CONFIG } from '../config/constants'
 import { generateUniqueId } from '../types/shared'
+import { EllipsisText } from '../components/EllipsisText'
 import { 
   saveConnection, 
   deleteConnection as deleteConnectionFromDb,
@@ -1046,18 +1047,26 @@ function Connections() {
                             {GROUP_ICONS[conn.group] || getServerIcon(conn)}
                           </div>
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                               <ConnectionDot color={conn.color} size={9} />
-                              <span style={{
-                                color: GROUP_ACCENT_COLORS[conn.group] || 'var(--color-text)',
-                                fontWeight: 600,
-                                fontSize: 14,
-                              }}>{conn.name}</span>
-                              <span className={`status-dot ${conn.status === 'connecting' ? 'connecting' : (isConnected(conn.id) || conn.status === 'online' ? 'online' : 'offline')}`} />
+                              {/* 名称、地址过长时省略，不压到右侧的 IP / 信息按钮上；截断了才给悬停提示 */}
+                              <EllipsisText
+                                title={conn.name}
+                                style={{
+                                  color: GROUP_ACCENT_COLORS[conn.group] || 'var(--color-text)',
+                                  fontWeight: 600,
+                                  fontSize: 14,
+                                  minWidth: 0,
+                                }}
+                              >{conn.name}</EllipsisText>
+                              <span className={`status-dot ${conn.status === 'connecting' ? 'connecting' : (isConnected(conn.id) || conn.status === 'online' ? 'online' : 'offline')}`} style={{ flexShrink: 0 }} />
                             </div>
-                            <div style={{ color: 'var(--color-text-secondary)', fontSize: 12, marginTop: 3, fontFamily: "'Menlo', 'Monaco', monospace", opacity: 0.85 }}>
+                            <EllipsisText
+                              title={`${conn.username}@${conn.host}:${conn.port}`}
+                              style={{ display: 'block', color: 'var(--color-text-secondary)', fontSize: 12, marginTop: 3, fontFamily: "'Menlo', 'Monaco', monospace", opacity: 0.85 }}
+                            >
                               {conn.username}@{conn.host}:{conn.port}
-                            </div>
+                            </EllipsisText>
                             <div style={{ marginTop: 8, display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
                               <Tag className="tag-enhanced" style={{ background: `color-mix(in srgb, ${GROUP_ACCENT_COLORS[conn.group] || 'var(--color-primary)'} 10%, var(--color-bg-container))`, border: `1px solid color-mix(in srgb, ${GROUP_ACCENT_COLORS[conn.group] || 'var(--color-primary)'} 18%, var(--color-border))`, color: GROUP_ACCENT_COLORS[conn.group] || 'var(--color-primary)' }}>
                                 {conn.group}

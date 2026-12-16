@@ -77,8 +77,7 @@
    极简主题 (Zen) - 全局毛玻璃效果
    ============================================ */
 
-/* 浅色模式毛玻璃 */
-[data-color-theme='zen'][data-theme='light'] .connection-card,
+/* 浅色模式毛玻璃（连接卡片的基础样式写在卡片那一段，这里不列它：这条的优先级会压过卡片的 hover / 连接中 / 选中） */
 [data-color-theme='zen'][data-theme='light'] .recent-chip,
 [data-color-theme='zen'][data-theme='light'] .batch-toolbar {
   background: rgba(255, 255, 255, 0.72) !important;
@@ -155,8 +154,7 @@
   background: var(--color-bg-container) !important;
 }
 
-/* 深色模式毛玻璃 */
-[data-color-theme='zen'][data-theme='dark'] .connection-card,
+/* 深色模式毛玻璃（连接卡片同上，见卡片那一段） */
 [data-color-theme='zen'][data-theme='dark'] .recent-chip,
 [data-color-theme='zen'][data-theme='dark'] .batch-toolbar {
   background: rgba(16, 16, 16, 0.65) !important;
@@ -824,8 +822,6 @@ body {
   height: 100% !important;
   width: 100% !important;
   background: var(--color-bg-container) !important;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 .xterm-viewport {
@@ -1581,8 +1577,10 @@ body {
    ============================================ */
 
 .connection-card {
+  /* 卡片描边比全局 border 更轻：--color-border 是 29% 黑，直接拿来描边在浅色下偏深 */
+  --card-border: color-mix(in srgb, var(--color-border) 45%, transparent);
   background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--card-border);
   border-radius: var(--radius-lg);
   transition:
     transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
@@ -1592,6 +1590,22 @@ body {
   overflow: hidden;
   /* 内阴影创造微妙的内凹深度 */
   box-shadow: var(--shadow-sm), var(--shadow-inner-light);
+}
+
+/* 极简主题的毛玻璃卡片。选择器用 :where 归零，只留 .connection-card 的优先级并排在基础样式之后，
+   所以盖得住基础样式，又压不过下面的 hover / 连接中 / 批量选中 */
+:where([data-color-theme='zen'][data-theme='light']) .connection-card {
+  background: rgba(255, 255, 255, 0.72) !important;
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+:where([data-color-theme='zen'][data-theme='dark']) .connection-card {
+  background: rgba(16, 16, 16, 0.65) !important;
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .connection-card::before {
@@ -1609,7 +1623,7 @@ body {
 .connection-card:hover {
   transform: translateY(-2px) scale(1.005);
   box-shadow: var(--shadow-md), var(--shadow-glow);
-  border-color: color-mix(in srgb, var(--color-primary) 20%, var(--color-border));
+  border-color: color-mix(in srgb, var(--color-primary) 32%, var(--card-border));
 }
 
 .connection-card:hover::before {
@@ -1622,13 +1636,15 @@ body {
   transition-duration: 0.1s;
 }
 
-.connection-card.connecting {
-  border-color: color-mix(in srgb, var(--color-info) 40%, var(--color-border));
+/* 连接中 / 批量选中的描边和光晕要压过各材质主题给卡片的基础样式（它们写在后面），
+   所以用 :root 提一级；各主题自己的 hover 规则优先级更高，悬停时仍以 hover 为准 */
+:root .connection-card.connecting {
+  border-color: color-mix(in srgb, var(--color-info) 45%, var(--card-border));
   box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--color-info) 15%, transparent);
 }
 
-.connection-card.selected {
-  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+:root .connection-card.selected {
+  border-color: color-mix(in srgb, var(--color-primary) 50%, var(--card-border));
   box-shadow: var(--shadow-md), var(--shadow-glow-strong);
 }
 
@@ -2062,11 +2078,13 @@ body {
   padding: 0 !important;
 }
 
-/* 设置面板菜单 - 消除默认缩进 */
+/* 设置面板菜单 - 收掉 antd 默认缩进，只在图标前留一点内边距，别贴着高亮块左缘。
+   左右外边距留给 antd（itemMarginInline）：菜单项宽度是它按外边距算的，
+   这里清零会让高亮块贴着弹窗左缘、离右侧卡片却空出一大截 */
 .settings-menu.ant-menu .ant-menu-item {
-  padding-inline: 4px !important;
+  padding-inline: 12px 4px !important;
   border-radius: 6px !important;
-  margin: 2px 0 !important;
+  margin-block: 2px !important;
   transition: all 0.25s ease;
 }
 
@@ -2289,11 +2307,11 @@ body {
 [data-material='glass'] .connection-card {
   backdrop-filter: blur(4px) saturate(1.05);
   -webkit-backdrop-filter: blur(4px) saturate(1.05);
-  border: 1px solid color-mix(in srgb, var(--color-primary) 6%, var(--color-border));
+  border: 1px solid color-mix(in srgb, var(--color-primary) 6%, var(--card-border));
 }
 
 [data-material='glass'] .connection-card:hover {
-  border-color: color-mix(in srgb, var(--color-primary) 15%, var(--color-border));
+  border-color: color-mix(in srgb, var(--color-primary) 15%, var(--card-border));
   box-shadow: var(--shadow-md), 0 0 20px color-mix(in srgb, var(--color-primary-glow) 30%, transparent);
 }
 
@@ -2371,7 +2389,7 @@ body {
 
 /* ===== Paper 材质 (Gruvbox) ===== */
 [data-material='paper'] .connection-card {
-  border: 1px solid color-mix(in srgb, var(--color-primary) 8%, var(--color-border));
+  border: 1px solid color-mix(in srgb, var(--color-primary) 8%, var(--card-border));
   box-shadow:
     0 1px 3px rgba(0, 0, 0, 0.08),
     0 1px 2px rgba(0, 0, 0, 0.06),
@@ -2740,6 +2758,22 @@ body {
   padding-left: 108px !important;
 }
 
+/* 经典布局带内边距页面（连接 / 传输 / MCP 日志）顶部留白：可拖动窗口。
+   绝对定位在 padding 区域里，滚动时随内容移出视口，不会挡住内容 */
+.classic-top-drag-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 16px;
+  z-index: 2;
+  -webkit-app-region: drag;
+}
+
+.classic-main-card--collapsed .classic-top-drag-strip {
+  height: 40px;
+}
+
 /* 左侧收起时，非终端页（连接/传输/MCP日志）顶部留出红绿灯与展开按钮空间 */
 .classic-main-card--collapsed .classic-padded-page {
   padding-top: 40px !important;
@@ -2903,11 +2937,12 @@ body {
   background: transparent;
 }
 
+/* 左内边距 = 菜单项离侧栏左缘的 14px + 菜单项自己的 12px：标题和下面各项的图标左对齐 */
 .settings-modal-title {
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text);
-  padding: 2px 18px 12px;
+  padding: 2px 18px 12px 26px;
   user-select: none;
 }
 

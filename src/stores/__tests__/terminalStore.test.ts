@@ -1083,3 +1083,45 @@ describe('terminalStore', () => {
     })
   })
 })
+// 迁移发生在模块加载时（读 localStorage 建初始状态），所以要清掉模块缓存重新导入
+describe('驾驶舱持久化状态的迁移', () => {
+  const loadFresh = async (saved?: Record<string, unknown>) => {
+    mockLocalStorage.clear()
+    if (saved) mockLocalStorage.setItem('iterminal_cockpit', JSON.stringify(saved))
+    vi.resetModules()
+    return (await import('../terminalStore')).useTerminalStore.getState()
+  }
+
+  it('没存过：默认经典布局、字号 13', async () => {
+    const state = await loadFresh()
+    expect(state.layoutMode).toBe('classic')
+    expect(state.cockpitFontSize).toBe(13)
+  })
+
+  it('没带版本号的旧状态里，12 是当时的默认字号，升级到 13', async () => {
+    const state = await loadFresh({ layoutMode: 'cockpit', cockpitTheme: 'aurora', cockpitFontSize: 12, geometry: {} })
+    expect(state.layoutMode).toBe('cockpit')
+    expect(state.cockpitTheme).toBe('aurora')
+    expect(state.cockpitFontSize).toBe(13)
+  })
+
+  it('旧状态里用户自己选的其他字号保留', async () => {
+    expect((await loadFresh({ layoutMode: 'cockpit', cockpitTheme: 'force', cockpitFontSize: 11 })).cockpitFontSize).toBe(11)
+    expect((await loadFresh({ layoutMode: 'cockpit', cockpitTheme: 'force', cockpitFontSize: 16 })).cockpitFontSize).toBe(16)
+  })
+
+  it('带版本号的状态里，12 是用户的选择，保留', async () => {
+    const state = await loadFresh({ version: 2, layoutMode: 'cockpit', cockpitTheme: 'force', cockpitFontSize: 12 })
+    expect(state.cockpitFontSize).toBe(12)
+  })
+
+  it('保存时带上版本号：升过级的用户再选 12 不会被改回去', async () => {
+    vi.resetModules()
+    const fresh = await import('../terminalStore')
+    fresh.useTerminalStore.getState().setCockpitFontSize(12)
+    const saved = JSON.parse(mockLocalStorage.getItem('iterminal_cockpit') || '{}')
+    expect(saved.version).toBe(2)
+    expect(saved.cockpitFontSize).toBe(12)
+    expect((await loadFresh(saved)).cockpitFontSize).toBe(12)
+  })
+})

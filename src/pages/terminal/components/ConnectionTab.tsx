@@ -3,6 +3,7 @@ import { CloseOutlined, HolderOutlined } from '@ant-design/icons'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import type { Connection } from '../../../stores/terminalStore'
+import { EllipsisText } from '../../../components/EllipsisText'
 
 interface SortableTabProps {
   id: string
@@ -98,7 +99,13 @@ export function ConnectionTab({
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
     >
-      {connection.username}@{connection.host}
+      {/* 用户名或主机名很长时省略，别把标签栏挤爆；截断了才给完整地址的悬停提示 */}
+      <EllipsisText
+        title={`${connection.username}@${connection.host}`}
+        style={{ maxWidth: 220 }}
+      >
+        {connection.username}@{connection.host}
+      </EllipsisText>
       <CloseOutlined
         className="connection-tab-close"
         style={{ marginLeft: 4, fontSize: 9 }}

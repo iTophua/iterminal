@@ -1,153 +1,14 @@
-import type { TerminalTheme, TerminalThemeName, TerminalThemeColors } from '../../types/theme'
-import type { ThemeName, AppTheme } from '../../types/theme'
-
-const classicDarkColors: TerminalThemeColors = {
-  foreground: '#F8F8F2',
-  background: '#1E1E1E',
-  cursor: '#F8F8F2',
-  cursorAccent: '#1E1E1E',
-  selectionForeground: '#F8F8F2',
-  selectionBackground: 'rgba(107, 189, 107, 0.3)',
-  black: '#1E1E1E', red: '#FF5555', green: '#50FA7B', yellow: '#F1FA8C',
-  blue: '#BD93F9', magenta: '#FF79C6', cyan: '#8BE9FD', white: '#F8F8F2',
-  brightBlack: '#6272A4', brightRed: '#FF6E6E', brightGreen: '#69FF94',
-  brightYellow: '#FFFFA5', brightBlue: '#D6ACFF', brightMagenta: '#FF92DF',
-  brightCyan: '#A4FFFF', brightWhite: '#FFFFFF',
-}
-
-const classicLightColors: TerminalThemeColors = {
-  foreground: '#1E1E1E',
-  background: '#FFFFFF',
-  cursor: '#1E1E1E',
-  cursorAccent: '#FFFFFF',
-  selectionForeground: '#1E1E1E',
-  selectionBackground: 'rgba(0, 120, 0, 0.15)',
-  black: '#1E1E1E', red: '#CD3131', green: '#00BC00', yellow: '#949800',
-  blue: '#0451A5', magenta: '#BC05BC', cyan: '#0598BC', white: '#555555',
-  brightBlack: '#666666', brightRed: '#CD3131', brightGreen: '#14CE14',
-  brightYellow: '#B5BA00', brightBlue: '#0451A5', brightMagenta: '#BC05BC',
-  brightCyan: '#0598BC', brightWhite: '#A5A5A5',
-}
-
-const solarizedDarkColors: TerminalThemeColors = {
-  foreground: '#839496', background: '#002B36', cursor: '#839496',
-  cursorAccent: '#002B36', selectionForeground: '#839496',
-  selectionBackground: 'rgba(38, 139, 210, 0.25)',
-  black: '#073642', red: '#DC322F', green: '#859900', yellow: '#B58900',
-  blue: '#268BD2', magenta: '#D33682', cyan: '#2AA198', white: '#EEE8D5',
-  brightBlack: '#002B36', brightRed: '#CB4B16', brightGreen: '#586E75',
-  brightYellow: '#657B83', brightBlue: '#839496', brightMagenta: '#6C71C4',
-  brightCyan: '#93A1A1', brightWhite: '#FDF6E3',
-}
-
-const solarizedLightColors: TerminalThemeColors = {
-  foreground: '#657B83', background: '#FDF6E3', cursor: '#657B83',
-  cursorAccent: '#FDF6E3', selectionForeground: '#657B83',
-  selectionBackground: 'rgba(38, 139, 210, 0.18)',
-  black: '#073642', red: '#DC322F', green: '#859900', yellow: '#B58900',
-  blue: '#268BD2', magenta: '#D33682', cyan: '#2AA198', white: '#EEE8D5',
-  brightBlack: '#002B36', brightRed: '#CB4B16', brightGreen: '#586E75',
-  brightYellow: '#657B83', brightBlue: '#839496', brightMagenta: '#6C71C4',
-  brightCyan: '#93A1A1', brightWhite: '#FDF6E3',
-}
-
-const draculaColors: TerminalThemeColors = {
-  foreground: '#F8F8F2', background: '#282A36', cursor: '#F8F8F2',
-  cursorAccent: '#282A36', selectionForeground: '#F8F8F2',
-  selectionBackground: 'rgba(68, 71, 90, 0.8)',
-  black: '#21222C', red: '#FF5555', green: '#50FA7B', yellow: '#F1FA8C',
-  blue: '#BD93F9', magenta: '#FF79C6', cyan: '#8BE9FD', white: '#F8F8F2',
-  brightBlack: '#6272A4', brightRed: '#FF6E6E', brightGreen: '#69FF94',
-  brightYellow: '#FFFFA5', brightBlue: '#D6ACFF', brightMagenta: '#FF92DF',
-  brightCyan: '#A4FFFF', brightWhite: '#FFFFFF',
-}
-
-const oneDarkColors: TerminalThemeColors = {
-  foreground: '#ABB2BF', background: '#282C34', cursor: '#528BFF',
-  cursorAccent: '#282C34', selectionForeground: '#ABB2BF',
-  selectionBackground: 'rgba(97, 175, 239, 0.25)',
-  black: '#282C34', red: '#E06C75', green: '#98C379', yellow: '#E5C07B',
-  blue: '#61AFEF', magenta: '#C678DD', cyan: '#56B6C2', white: '#ABB2BF',
-  brightBlack: '#5C6370', brightRed: '#E06C75', brightGreen: '#98C379',
-  brightYellow: '#E5C07B', brightBlue: '#61AFEF', brightMagenta: '#C678DD',
-  brightCyan: '#56B6C2', brightWhite: '#FFFFFF',
-}
-
-const tokyoNightColors: TerminalThemeColors = {
-  foreground: '#C0CAF5', background: '#1A1B26', cursor: '#7AA2F7',
-  cursorAccent: '#1A1B26', selectionForeground: '#C0CAF5',
-  selectionBackground: 'rgba(122, 162, 247, 0.25)',
-  black: '#15161E', red: '#F7768E', green: '#9ECE6A', yellow: '#E0AF68',
-  blue: '#7AA2F7', magenta: '#BB9AF7', cyan: '#7DCFFF', white: '#A9B1D6',
-  brightBlack: '#414868', brightRed: '#F7768E', brightGreen: '#9ECE6A',
-  brightYellow: '#E0AF68', brightBlue: '#7AA2F7', brightMagenta: '#BB9AF7',
-  brightCyan: '#7DCFFF', brightWhite: '#C0CAF5',
-}
-
-const gruvboxMaterialColors: TerminalThemeColors = {
-  foreground: '#D4BE98', background: '#282828', cursor: '#A89984',
-  cursorAccent: '#282828', selectionForeground: '#D4BE98',
-  selectionBackground: 'rgba(168, 153, 132, 0.25)',
-  black: '#282828', red: '#EA6962', green: '#A9B665', yellow: '#D8A657',
-  blue: '#7DAEA3', magenta: '#D3869B', cyan: '#89B482', white: '#D4BE98',
-  brightBlack: '#928374', brightRed: '#EA6962', brightGreen: '#A9B665',
-  brightYellow: '#D8A657', brightBlue: '#7DAEA3', brightMagenta: '#D3869B',
-  brightCyan: '#89B482', brightWhite: '#EBDBB2',
-}
-
-const rosePineColors: TerminalThemeColors = {
-  foreground: '#E0DEF4', background: '#191724', cursor: '#EBBCBA',
-  cursorAccent: '#191724', selectionForeground: '#E0DEF4',
-  selectionBackground: 'rgba(235, 188, 186, 0.25)',
-  black: '#26233A', red: '#EB6F92', green: '#31748F', yellow: '#F6C177',
-  blue: '#9CCFD8', magenta: '#C4A7E7', cyan: '#EBBCBA', white: '#E0DEF4',
-  brightBlack: '#6E6A86', brightRed: '#EB6F92', brightGreen: '#31748F',
-  brightYellow: '#F6C177', brightBlue: '#9CCFD8', brightMagenta: '#C4A7E7',
-  brightCyan: '#EBBCBA', brightWhite: '#FFFAF3',
-}
-
-const kanagawaColors: TerminalThemeColors = {
-  foreground: '#DCD7BA', background: '#1F1F28', cursor: '#C8C093',
-  cursorAccent: '#1F1F28', selectionForeground: '#DCD7BA',
-  selectionBackground: 'rgba(200, 192, 147, 0.25)',
-  black: '#090618', red: '#C34043', green: '#76946A', yellow: '#C0A36E',
-  blue: '#7E9CD8', magenta: '#957FB8', cyan: '#6A9589', white: '#C8C093',
-  brightBlack: '#727169', brightRed: '#E82424', brightGreen: '#98BB6C',
-  brightYellow: '#E6C384', brightBlue: '#7FB4CA', brightMagenta: '#938AA9',
-  brightCyan: '#7AA89F', brightWhite: '#DCD7BA',
-}
-
-const everforestColors: TerminalThemeColors = {
-  foreground: '#D3C6AA', background: '#2B3339', cursor: '#A7C080',
-  cursorAccent: '#2B3339', selectionForeground: '#D3C6AA',
-  selectionBackground: 'rgba(167, 192, 128, 0.25)',
-  black: '#374145', red: '#E67E80', green: '#A7C080', yellow: '#DBBC7F',
-  blue: '#7FBBB3', magenta: '#D699B6', cyan: '#83C092', white: '#D3C6AA',
-  brightBlack: '#4F585E', brightRed: '#E67E80', brightGreen: '#A7C080',
-  brightYellow: '#DBBC7F', brightBlue: '#7FBBB3', brightMagenta: '#D699B6',
-  brightCyan: '#83C092', brightWhite: '#D3C6AA',
-}
-
-export const terminalThemes: Record<TerminalThemeName, TerminalTheme> = {
-  'classic': { id: 'classic', name: 'Classic', description: '经典暗色终端风格', colors: classicDarkColors },
-  'solarized-dark': { id: 'solarized-dark', name: 'Solarized Dark', description: 'Solarized 深色主题，低对比度护眼', colors: solarizedDarkColors },
-  'solarized-light': { id: 'solarized-light', name: 'Solarized Light', description: 'Solarized 浅色主题，明亮柔和', colors: solarizedLightColors },
-  'dracula': { id: 'dracula', name: 'Dracula', description: 'Dracula 暗色主题，紫色调高对比', colors: draculaColors },
-  'one-dark': { id: 'one-dark', name: 'One Dark', description: 'Atom One Dark 风格，开发者最爱', colors: oneDarkColors },
-  'tokyo-night': { id: 'tokyo-night', name: 'Tokyo Night', description: '东京夜配色，深邃靛蓝极光', colors: tokyoNightColors },
-  'gruvbox-material': { id: 'gruvbox-material', name: 'Gruvbox Material', description: 'Gruvbox 现代变体，更饱和更温暖', colors: gruvboxMaterialColors },
-  'rose-pine': { id: 'rose-pine', name: 'Rosé Pine', description: '优雅紫粉调，自然与科技的融合', colors: rosePineColors },
-  'kanagawa': { id: 'kanagawa', name: 'Kanagawa', description: '浮世绘灵感，深靛与金', colors: kanagawaColors },
-  'everforest': { id: 'everforest', name: 'Everforest', description: '森林自然调，柔和护眼', colors: everforestColors },
-}
-
-export const terminalThemesList = Object.values(terminalThemes)
+import type { AppTheme, TerminalThemeColors, ThemeName } from '../../types/theme'
 
 interface AppThemeTerminalPair {
   dark: TerminalThemeColors
   light: TerminalThemeColors
 }
 
+/**
+ * 终端配色跟随应用配色主题：每套应用主题配暗色、亮色两档终端 16 色。
+ * 没有单独的终端主题设置——切应用主题、切明暗，终端一起换。
+ */
 const appThemeTerminalMap: Record<ThemeName, AppThemeTerminalPair> = {
   default: {
     dark: {
@@ -333,23 +194,7 @@ const appThemeTerminalMap: Record<ThemeName, AppThemeTerminalPair> = {
   },
 }
 
-export function getTerminalTheme(name: TerminalThemeName): TerminalTheme {
-  return terminalThemes[name]
-}
-
 export function getTerminalColorsForAppTheme(appThemeName: ThemeName, mode: AppTheme): TerminalThemeColors {
-  const pair = appThemeTerminalMap[appThemeName]
-  if (!pair) return mode === 'dark' ? classicDarkColors : classicLightColors
+  const pair = appThemeTerminalMap[appThemeName] ?? appThemeTerminalMap.default
   return pair[mode]
-}
-
-export function resolveTerminalTheme(
-  appThemeName: ThemeName,
-  appMode: AppTheme,
-  terminalThemeOverride: TerminalThemeName | null
-): TerminalThemeColors {
-  if (terminalThemeOverride) {
-    return terminalThemes[terminalThemeOverride].colors
-  }
-  return getTerminalColorsForAppTheme(appThemeName, appMode)
 }

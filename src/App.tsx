@@ -431,6 +431,8 @@ function AnimatedPage({ show, children, padding = false }: { show: boolean; chil
         zIndex: show ? 1 : 0,
       }}
     >
+      {/* 顶部留白（16px，侧栏收起时 40px）用作窗口拖拽区，见 global.css .classic-top-drag-strip */}
+      {padding && <div className="classic-top-drag-strip" data-tauri-drag-region />}
       {children}
     </div>
   )

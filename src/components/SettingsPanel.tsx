@@ -12,7 +12,6 @@ import KnownHostsSettings from './KnownHostsSettings'
 import AboutSettings from './AboutSettings'
 import HighlightRulesSettings from './HighlightRulesSettings'
 import SyncSettings from './SyncSettings'
-import { terminalThemesList } from '../styles/themes/terminal-themes'
 import { themeList } from '../styles/themes/app-themes'
 import { COCKPIT_THEME_LIST } from '../styles/themes/cockpit-themes'
 import { invoke } from '@tauri-apps/api/core'
@@ -73,10 +72,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
   const appThemeMode = useThemeStore(state => state.appThemeMode)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
-  const terminalTheme = useThemeStore(state => state.terminalTheme)
   const setAppThemeMode = useThemeStore(state => state.setAppThemeMode)
   const setSelectedTheme = useThemeStore(state => state.setSelectedTheme)
-  const setTerminalTheme = useThemeStore(state => state.setTerminalTheme)
   
   const navigate = useNavigate()
   // 独立终端窗口没有主 app 的页面栈，切换布局后不导航（原地切换渲染）
@@ -710,8 +707,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         外观设置
       </Text>
 
-      {/* 界面布局：经典 / 驾驶舱 */}
-      <div style={{ marginBottom: 24 }}>
+      {/* 界面布局：经典 / 驾驶舱。经典布局下面还有配色主题和明暗模式，驾驶舱布局到这就完了 */}
+      <div style={{ marginBottom: layoutMode === 'classic' ? 24 : 0 }}>
         <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 12 }}>
           界面布局
         </Text>
@@ -770,7 +767,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         )}
       </div>
 
-      {/* 经典布局专属：应用配色主题 + 终端主题（驾驶舱布局由驾驶舱主题接管终端配色） */}
+      {/* 经典布局专属：应用配色主题（终端配色跟随它；驾驶舱布局由驾驶舱主题接管整条主题管线） */}
       {layoutMode === 'classic' && (
       <>
       <div style={{ marginBottom: 24 }}>
@@ -953,7 +950,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
       <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
 
-      <div style={{ marginBottom: 24 }}>
+      <div>
         <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 12 }}>
           明暗模式
         </Text>
@@ -973,160 +970,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             <MoonOutlined /> 深色
           </Radio.Button>
         </Radio.Group>
-      </div>
-
-      <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>
-            终端主题
-          </Text>
-          <Tooltip title="跟随应用主题时，终端颜色会自动匹配当前应用主题">
-            <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)', cursor: 'help' }}>
-              什么是跟随模式？
-            </span>
-          </Tooltip>
-        </div>
-
-        {/* 跟随应用主题开关 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '10px 12px',
-            marginBottom: 12,
-            background: terminalTheme === null ? 'var(--color-bg-spotlight)' : 'var(--color-bg-container)',
-            border: `1px solid ${terminalTheme === null ? 'var(--color-primary)' : 'var(--color-border)'}`,
-            borderRadius: 8,
-            cursor: 'pointer',
-            transition: 'all 0.2s ease',
-          }}
-          onClick={() => setTerminalTheme(null)}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <CheckCircleOutlined
-              style={{
-                color: terminalTheme === null ? 'var(--color-primary)' : 'var(--color-text-quaternary)',
-                fontSize: 16,
-              }}
-            />
-            <div>
-              <Text style={{
-                color: terminalTheme === null ? 'var(--color-primary)' : 'var(--color-text)',
-                fontWeight: terminalTheme === null ? 600 : 400,
-              }}>
-                跟随应用主题
-              </Text>
-              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>
-                终端颜色自动匹配当前应用主题
-              </Text>
-            </div>
-          </div>
-          {terminalTheme === null && (
-            <Tag color="green" style={{ margin: 0 }}>当前</Tag>
-          )}
-        </div>
-
-        <Text style={{ color: 'var(--color-text-secondary)', fontSize: 12, display: 'block', marginBottom: 8 }}>
-          或选择固定主题
-        </Text>
-
-        {/* 终端主题网格选择 */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8, marginBottom: 8 }}>
-          {terminalThemesList.map((theme) => {
-            const isActive = terminalTheme === theme.id
-            const themeColors = theme.colors
-            return (
-              <div
-                key={theme.id}
-                onClick={() => setTerminalTheme(theme.id)}
-                style={{
-                  cursor: 'pointer',
-                  borderRadius: 8,
-                  padding: '8px 6px',
-                  background: isActive
-                    ? 'var(--color-bg-spotlight)'
-                    : 'var(--color-bg-container)',
-                  border: `2px solid ${isActive ? 'var(--color-primary)' : 'var(--color-border-secondary)'}`,
-                  transition: 'all 0.2s ease',
-                  textAlign: 'center',
-                }}
-                onMouseEnter={(e) => {
-                  if (!isActive) {
-                    e.currentTarget.style.transform = 'translateY(-2px)'
-                    e.currentTarget.style.borderColor = 'var(--color-text-quaternary)'
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if (!isActive) {
-                    e.currentTarget.style.transform = 'translateY(0)'
-                    e.currentTarget.style.borderColor = 'var(--color-border-secondary)'
-                  }
-                }}
-              >
-                <div
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 6,
-                    margin: '0 auto 4px',
-                    background: themeColors.background,
-                    border: `1px solid ${themeColors.foreground}40`,
-                    position: 'relative',
-                    boxShadow: isActive
-                      ? `0 2px 8px ${themeColors.foreground}40`
-                      : '0 1px 3px rgba(0,0,0,0.15)',
-                    transition: 'box-shadow 0.2s ease, transform 0.15s ease',
-                  }}
-                >
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 4,
-                      borderRadius: 3,
-                      background: `linear-gradient(135deg, ${themeColors.green} 0%, ${themeColors.blue} 100%)`,
-                      opacity: 0.6,
-                    }}
-                  />
-                  {isActive && (
-                    <CheckOutlined
-                      style={{
-                        position: 'absolute',
-                        top: '50%',
-                        left: '50%',
-                        transform: 'translate(-50%, -50%)',
-                        color: '#fff',
-                        fontSize: 14,
-                        textShadow: '0 1px 3px rgba(0,0,0,0.6)',
-                        zIndex: 1,
-                      }}
-                    />
-                  )}
-                </div>
-                <Text
-                  style={{
-                    fontSize: 10,
-                    color: isActive ? 'var(--color-primary)' : 'var(--color-text-secondary)',
-                    fontWeight: isActive ? 600 : 400,
-                    display: 'block',
-                    lineHeight: 1.3,
-                  }}
-                >
-                  {theme.name}
-                </Text>
-              </div>
-            )
-          })}
-        </div>
-
-        <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-          {terminalTheme
-            ? terminalThemesList.find(t => t.id === terminalTheme)?.description || ''
-            : '终端主题将跟随应用主题自动切换'
-          }
-        </Text>
       </div>
       </>
       )}
@@ -1551,7 +1394,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
     const licenseFeatures = {
       Free: ['SSH 连接管理', 'SFTP 文件传输', '系统监控', 'Docker 管理', '最多 3 个连接'],
-      Pro: ['无限连接', 'AI 对话助手', '命令片段库', '端口转发', '配置云同步', '终端主题', '优先支持'],
+      Pro: ['无限连接', 'AI 对话助手', '命令片段库', '端口转发', '配置云同步', '优先支持'],
       Enterprise: ['所有功能', '审计日志', '团队协作', '专属客服', '定制开发'],
     }
 

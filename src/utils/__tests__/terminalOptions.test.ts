@@ -45,9 +45,9 @@ describe('xtermDisplayOptions', () => {
     expect(xtermDisplayOptions({ ...base, cursorInactiveStyle: 'none' }).cursorInactiveStyle).toBe('none')
   })
 
-  it('字体栈始终以所选字体开头，自带字体是第一个回落', () => {
+  it('字体栈始终以所选字体开头，自带字体是第一个回落，中文落到各平台的黑体', () => {
     expect(xtermDisplayOptions({ ...base, fontFamily: 'Menlo' }).fontFamily).toBe(
-      `"Menlo", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", monospace`,
+      `"Menlo", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace`,
     )
   })
 })

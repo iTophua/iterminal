@@ -1,3 +1,5 @@
+import { colorizeDockerTables, createTableHighlightState, isDockerTableHighlightEnabled, takeHeldText, type ChunkPart, type TableHighlightState } from './dockerTableHighlight'
+
 export type HighlightColor = 'red' | 'yellow' | 'green' | 'cyan' | 'blue' | 'magenta' | 'gray'
 
 export interface HighlightRule {
@@ -108,23 +110,20 @@ interface CompiledRule {
   prefix: string
 }
 
-let cachedEnabled: boolean | null = null
 let cachedRules: HighlightRule[] | null = null
 let compiledCache: CompiledRule[] | null = null
 
+// 每次都读存储、不在模块里缓存（同 dockerTableHighlight 的开关）：免得热更新、独立终端窗口里各记各的
 export function isHighlightEnabled(): boolean {
-  if (cachedEnabled !== null) return cachedEnabled
   try {
     const raw = localStorage.getItem(ENABLED_STORAGE_KEY)
-    cachedEnabled = raw === null ? true : raw === 'true'
+    return raw === null ? true : raw === 'true'
   } catch {
-    cachedEnabled = true
+    return true
   }
-  return cachedEnabled
 }
 
 export function setHighlightEnabled(enabled: boolean): void {
-  cachedEnabled = enabled
   try {
     localStorage.setItem(ENABLED_STORAGE_KEY, String(enabled))
   } catch {
@@ -212,25 +211,64 @@ function getActiveCompiledRules(): CompiledRule[] {
 }
 
 /**
- * 对终端输出文本应用关键字高亮：
+ * 对终端输出文本应用高亮：
  * - 跳过所有 ANSI 转义序列，避免破坏终端颜色与光标控制
- * - 每条规则命中后包裹对应 ANSI 颜色并在末尾恢复默认样式
+ * - 传了 owner（终端实例）时，先给 docker ps / docker compose ps 表格按状态上色（见 dockerTableHighlight）
+ * - 每条关键字规则命中后包裹对应 ANSI 颜色并在末尾恢复默认样式；表格已上色的片段不再过规则
  */
-// 单次超大块输出（如 cat 大文件 / 高频编译刷屏）跳过正则高亮，避免阻塞主线程
+// 单次超大块输出（如 cat 大文件 / 高频编译刷屏）跳过高亮，避免阻塞主线程
 const MAX_HIGHLIGHT_CHUNK_LEN = 65536
 
-export function highlightTerminalChunk(chunk: string, customRules?: HighlightRule[]): string {
+// 每个终端一份表格着色状态（认表头要跨输出块记），终端销毁后随之回收
+const tableStates = new WeakMap<object, TableHighlightState>()
+
+export function highlightTerminalChunk(chunk: string, customRules?: HighlightRule[], owner?: object): string {
   if (!chunk || chunk.length > MAX_HIGHLIGHT_CHUNK_LEN) return chunk
   const rules = customRules ? getCompiledRules(customRules) : getActiveCompiledRules()
-  if (rules.length === 0) return chunk
-
-  // 按 ANSI 序列切分：偶数索引为纯文本，奇数索引为 ANSI 控制码（原样保留）
-  const parts = chunk.split(ANSI_TOKEN_RE)
+  let parts = splitChunk(chunk)
   let changed = false
+  // 规则编辑弹窗里的预览只看关键字规则
+  const active = !!owner && !customRules && isDockerTableHighlightEnabled()
+  let state = owner ? tableStates.get(owner) : undefined
+  if (!state && active) {
+    state = createTableHighlightState()
+    tableStates.set(owner!, state)
+  }
+  if (state) {
+    if (active) {
+      const colored = colorizeDockerTables(parts, state)
+      if (colored !== parts) {
+        parts = colored
+        changed = true
+      }
+    } else if (state.held) {
+      // 开关关了：扣着的半行等不到上色的机会了，先补出去
+      parts.unshift({ text: takeHeldText(state), isAnsi: false })
+      changed = true
+    }
+  }
+  if (applyRules(parts, rules)) changed = true
+  return changed ? parts.map(p => p.text).join('') : chunk
+}
 
-  for (let i = 0; i < parts.length; i += 2) {
-    let text = parts[i]
-    if (!text) continue
+/** 连接结束时把扣着的半行交出来：表格里被切开的行等不到下一块输出，得原样补发 */
+export function takeHeldTableText(owner: object): string {
+  const state = tableStates.get(owner)
+  return state ? takeHeldText(state) : ''
+}
+
+/** 按 ANSI 序列切分：纯文本与控制码交替，控制码原样保留 */
+function splitChunk(chunk: string): ChunkPart[] {
+  const raw = chunk.split(ANSI_TOKEN_RE)
+  return raw.map((text, i) => ({ text, isAnsi: i % 2 === 1 }))
+}
+
+/** 就地改写没被锁定的文本片段，返回有没有改动 */
+function applyRules(parts: ChunkPart[], rules: CompiledRule[]): boolean {
+  let changed = false
+  for (const part of parts) {
+    if (part.isAnsi || part.locked || !part.text) continue
+    let text = part.text
     for (const { regex, prefix } of rules) {
       regex.lastIndex = 0
       if (regex.test(text)) {
@@ -239,8 +277,7 @@ export function highlightTerminalChunk(chunk: string, customRules?: HighlightRul
         changed = true
       }
     }
-    parts[i] = text
+    part.text = text
   }
-
-  return changed ? parts.join('') : chunk
+  return changed
 }

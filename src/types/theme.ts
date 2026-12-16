@@ -16,19 +16,6 @@ export type AppTheme = 'light' | 'dark'
 /** 应用配色主题名称 */
 export type ThemeName = 'default' | 'matrix' | 'tokyo' | 'gruvbox' | 'nord' | 'catppuccin' | 'zen'
 
-/** 终端预设主题名称 */
-export type TerminalThemeName =
-  | 'classic'
-  | 'solarized-dark'
-  | 'solarized-light'
-  | 'dracula'
-  | 'one-dark'
-  | 'tokyo-night'
-  | 'gruvbox-material'
-  | 'rose-pine'
-  | 'kanagawa'
-  | 'everforest'
-
 // ============================================================================
 // Primitive Tokens - 基础原子值
 // ============================================================================
@@ -394,7 +381,7 @@ export interface ThemeVariableSet {
 }
 
 // ============================================================================
-// 终端主题（保持与 v1 兼容）
+// 终端配色（跟随应用主题）
 // ============================================================================
 
 /** 终端主题颜色配置 - xterm.js theme 属性 */
@@ -424,14 +411,6 @@ export interface TerminalThemeColors {
   brightWhite: string
 }
 
-/** 完整的终端主题定义 */
-export interface TerminalTheme {
-  name: string
-  id: TerminalThemeName
-  colors: TerminalThemeColors
-  description?: string
-}
-
 // ============================================================================
 // 应用主题定义
 // ============================================================================
@@ -455,14 +434,12 @@ export interface AppThemeDefinition {
 
 export interface ThemeState {
   appTheme: AppTheme
-  terminalTheme: TerminalThemeName | null
 }
 
 export interface ThemePersistData {
   appThemeMode: AppThemeMode
   appTheme: AppTheme
   selectedTheme: ThemeName
-  terminalTheme: TerminalThemeName | null
   version: number
 }
 

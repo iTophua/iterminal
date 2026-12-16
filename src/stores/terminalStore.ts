@@ -392,6 +392,9 @@ interface TerminalState {
 // ===== 驾驶舱布局持久化（布局模式 / 主题 / 窗口几何） =====
 const COCKPIT_STORAGE_KEY = 'iterminal_cockpit'
 const COCKPIT_THEMES: CockpitThemeName[] = ['force', 'aurora', 'ember']
+// 驾驶舱默认字号：12px 在深色浮动窗口里偏小，默认 13px；老状态里没标版本的 12 是旧默认值，加载时升级一次
+const DEFAULT_COCKPIT_FONT_SIZE = 13
+const COCKPIT_STATE_VERSION = 2
 
 function loadCockpitPersist(): {
   layoutMode: LayoutMode
@@ -405,9 +408,12 @@ function loadCockpitPersist(): {
     if (!raw) return null
     const p = JSON.parse(raw)
     if (p && (p.layoutMode === 'classic' || p.layoutMode === 'cockpit')) {
-      const fontSize = typeof p.cockpitFontSize === 'number' && p.cockpitFontSize >= 10 && p.cockpitFontSize <= 18
+      let fontSize = typeof p.cockpitFontSize === 'number' && p.cockpitFontSize >= 10 && p.cockpitFontSize <= 18
         ? p.cockpitFontSize
-        : 12
+        : DEFAULT_COCKPIT_FONT_SIZE
+      if (p.version !== COCKPIT_STATE_VERSION && fontSize === 12) {
+        fontSize = DEFAULT_COCKPIT_FONT_SIZE
+      }
       return {
         layoutMode: p.layoutMode,
         cockpitTheme: COCKPIT_THEMES.includes(p.cockpitTheme) ? p.cockpitTheme : 'force',
@@ -423,6 +429,7 @@ function loadCockpitPersist(): {
 function persistCockpit(state: { layoutMode: LayoutMode; cockpitTheme: CockpitThemeName; cockpitFontSize: number; cockpitWindowGeometry: Record<string, CockpitWindowGeometry> }) {
   try {
     window.localStorage.setItem(COCKPIT_STORAGE_KEY, JSON.stringify({
+      version: COCKPIT_STATE_VERSION,
       layoutMode: state.layoutMode,
       cockpitTheme: state.cockpitTheme,
       cockpitFontSize: state.cockpitFontSize,
@@ -501,7 +508,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   connectionSplitDirection: 'horizontal',
   layoutMode: cockpitInitial?.layoutMode ?? 'classic',
   cockpitTheme: cockpitInitial?.cockpitTheme ?? 'force',
-  cockpitFontSize: cockpitInitial?.cockpitFontSize ?? 12,
+  cockpitFontSize: cockpitInitial?.cockpitFontSize ?? DEFAULT_COCKPIT_FONT_SIZE,
   cockpitWindowGeometry: cockpitInitial?.geometry ?? {},
   cockpitFocusKey: null,
   allConnections: [],

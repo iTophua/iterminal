@@ -12,11 +12,13 @@ import {
   type HighlightColor,
   type HighlightRule,
 } from '../utils/terminalHighlight'
+import { isDockerTableHighlightEnabled, setDockerTableHighlightEnabled } from '../utils/dockerTableHighlight'
 
 const { Text } = Typography
 
 export default function HighlightRulesSettings() {
   const [enabled, setEnabled] = useState<boolean>(isHighlightEnabled)
+  const [dockerPs, setDockerPs] = useState<boolean>(isDockerTableHighlightEnabled)
   const [rules, setRules] = useState<HighlightRule[]>(getHighlightRules)
   const [modalOpen, setModalOpen] = useState(false)
   const [name, setName] = useState('')
@@ -27,6 +29,11 @@ export default function HighlightRulesSettings() {
   const handleToggleEnabled = (checked: boolean) => {
     setEnabled(checked)
     setHighlightEnabled(checked)
+  }
+
+  const handleToggleDockerPs = (checked: boolean) => {
+    setDockerPs(checked)
+    setDockerTableHighlightEnabled(checked)
   }
 
   const updateRules = (next: HighlightRule[]) => {
@@ -82,6 +89,29 @@ export default function HighlightRulesSettings() {
 
       {enabled && (
         <div style={{ marginTop: 12 }}>
+          {/* docker 表格着色不是正则规则，单独一个开关，样式跟规则行一致 */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 10px',
+              marginBottom: 12,
+              borderRadius: 6,
+              background: 'var(--color-bg-elevated)',
+              border: '1px solid var(--hairline-border)',
+            }}
+          >
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <Text style={{ fontSize: 13, color: 'var(--color-text)', display: 'block' }}>容器状态着色</Text>
+              <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 2, lineHeight: 1.5 }}>
+                docker ps / docker compose ps 的 STATUS 列按状态上色：运行中绿色、退出码非 0 红色、重启中黄色、正常停止变淡；容器名加粗
+              </Text>
+            </div>
+            <Switch size="small" checked={dockerPs} onChange={handleToggleDockerPs} />
+          </div>
+
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
             <Text type="secondary" style={{ fontSize: 12 }}>高亮规则（{rules.length}）</Text>
             <div style={{ display: 'flex', gap: 6 }}>
