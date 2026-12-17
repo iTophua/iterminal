@@ -33,9 +33,41 @@ export type ContainerAction = 'start' | 'stop' | 'restart' | 'kill' | 'remove'
  * 免费版功能。前提：远程服务器已装 docker 且当前用户有权限。
  */
 
-/** 列出容器（不含资源占用，轻量快速） */
+/** 列出容器（不含资源占用，轻量快速）。
+ *  同一连接的并发请求合并；成功后写缓存，供面板打开 / 悬停预取时先显示旧列表再后台刷新 */
 export async function listContainers(connectionId: string, all = false): Promise<ContainerInfo[]> {
-  return invoke<ContainerInfo[]>('list_containers', { connectionId, all })
+  const key = containerCacheKey(connectionId, all)
+  const inflight = containersInflight.get(key)
+  if (inflight) return inflight
+  const request = invoke<ContainerInfo[]>('list_containers', { connectionId, all })
+    .then(list => {
+      containersCache.set(key, { list, at: Date.now() })
+      return list
+    })
+    .finally(() => containersInflight.delete(key))
+  containersInflight.set(key, request)
+  return request
+}
+
+/** 悬停 Docker 图标时预取：已有 30 秒内的缓存就不重复跑 docker ps */
+export function prefetchContainers(connectionId: string, all = false): Promise<ContainerInfo[]> {
+  const key = containerCacheKey(connectionId, all)
+  const cached = containersCache.get(key)
+  if (cached && Date.now() - cached.at < CONTAINER_CACHE_TTL_MS) return Promise.resolve(cached.list)
+  return listContainers(connectionId, all)
+}
+
+/** 面板首次挂载时先用缓存顶上，避免空列表等 docker ps */
+export function getCachedContainers(connectionId: string, all = false): ContainerInfo[] | null {
+  return containersCache.get(containerCacheKey(connectionId, all))?.list ?? null
+}
+
+const CONTAINER_CACHE_TTL_MS = 30_000
+const containersCache = new Map<string, { list: ContainerInfo[]; at: number }>()
+const containersInflight = new Map<string, Promise<ContainerInfo[]>>()
+
+function containerCacheKey(connectionId: string, all: boolean): string {
+  return `${connectionId}:${all ? 'all' : 'running'}`
 }
 
 /** 容器资源占用 map（容器名 → 指标）。独立拉取，避免每次列表轮询都跑昂贵的 stats */

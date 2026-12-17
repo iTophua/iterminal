@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Progress, Spin, Empty, Select, Button, Tooltip, Tabs, Table, App, InputNumber, Switch, Badge } from 'antd'
+import { Progress, Spin, Empty, Select, Button, Tooltip, Tabs, App, InputNumber, Switch, Badge } from 'antd'
 import type { TabsProps } from 'antd'
 import {
   CloseOutlined,
@@ -575,85 +575,75 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     </div>
   )
 
-  const processColumns = [
-    {
-      title: 'PID',
-      dataIndex: 'pid',
-      key: 'pid',
-      width: 60,
-      render: (pid: number) => <span style={{ color: 'var(--color-primary)' }}>{pid}</span>,
-    },
-    {
-      title: '用户',
-      dataIndex: 'user',
-      key: 'user',
-      width: 70,
-      ellipsis: true,
-    },
-    {
-      title: 'CPU%',
-      dataIndex: 'cpu',
-      key: 'cpu',
-      width: 60,
-      render: (cpu: number) => (
-        <span style={{ color: cpu > 50 ? 'var(--color-warning)' : 'var(--color-text)' }}>{cpu.toFixed(1)}</span>
-      ),
-    },
-    {
-      title: 'MEM%',
-      dataIndex: 'mem',
-      key: 'mem',
-      width: 60,
-      render: (mem: number) => (
-        <span style={{ color: mem > 50 ? 'var(--color-warning)' : 'var(--color-text)' }}>{mem.toFixed(1)}</span>
-      ),
-    },
-    {
-      title: '命令',
-      dataIndex: 'command',
-      key: 'command',
-      ellipsis: true,
-      render: (cmd: string) => (
-        <Tooltip title={cmd}>
-          <span style={{ fontSize: 11 }}>{cmd}</span>
-        </Tooltip>
-      ),
-    },
-    {
-      title: '',
-      key: 'action',
-      width: 30,
-      render: (_: unknown, record: ProcessInfo) => (
-        <Tooltip title="终止进程">
-          <StopOutlined
-            style={{ color: 'var(--color-error)', cursor: 'pointer', fontSize: 12 }}
-            onClick={() => handleKillProcess(record.pid)}
-          />
-        </Tooltip>
-      ),
-    },
-  ]
-
   const processesTab = (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)' }}>
-        <Button size="small" icon={<ReloadOutlined />} onClick={fetchProcesses} loading={processLoading}>
-          刷新
-        </Button>
-      </div>
-      <div style={{ flex: 1, overflow: 'auto' }}>
-        <Table
-          dataSource={processes}
-          columns={processColumns}
-          rowKey="pid"
-          size="small"
-          pagination={false}
-          loading={processLoading}
-          scroll={{ y: 'calc(100vh - 200px)' }}
-          style={{
-            background: 'var(--color-bg-container)',
-          }}
-        />
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {/* 进程列表：窄面板里用两行信息替代多列表格，命令、PID、用户、CPU、内存都能看清；
+          只有这一层滚动，避免表格 body 和外层容器各出一条滚动条。
+          刷新统一用监控面板顶部的刷新按钮，这里不再重复放一个 */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 8px' }}>
+        {processLoading && processes.length === 0 ? (
+          <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}>
+            <Spin size="small" />
+          </div>
+        ) : processes.length === 0 ? (
+          <Empty description="暂无进程" style={{ marginTop: 40 }} />
+        ) : (
+          processes.map((p) => (
+            <div
+              key={p.pid}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '7px 4px',
+                borderBottom: '1px solid var(--hairline-border)',
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                  title={p.command}
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--color-text)',
+                    fontFamily: 'ui-monospace, Menlo, monospace',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {p.command}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '3px 8px',
+                    marginTop: 3,
+                    fontSize: 10.5,
+                    color: 'var(--color-text-tertiary)',
+                  }}
+                >
+                  <span>
+                    PID <span style={{ color: 'var(--color-primary)' }}>{p.pid}</span>
+                  </span>
+                  <span>{p.user}</span>
+                  <span style={{ color: p.cpu > 50 ? 'var(--color-warning)' : undefined }}>
+                    CPU {p.cpu.toFixed(1)}%
+                  </span>
+                  <span style={{ color: p.mem > 50 ? 'var(--color-warning)' : undefined }}>
+                    MEM {p.mem.toFixed(1)}%
+                  </span>
+                </div>
+              </div>
+              <Tooltip title="终止进程">
+                <StopOutlined
+                  style={{ color: 'var(--color-error)', cursor: 'pointer', fontSize: 12, flexShrink: 0 }}
+                  onClick={() => handleKillProcess(p.pid)}
+                />
+              </Tooltip>
+            </div>
+          ))
+        )}
       </div>
     </div>
   )
@@ -748,7 +738,14 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     },
     {
       key: 'processes',
-      label: '进程',
+      label: (
+        <span>
+          进程
+          {processes.length > 0 && (
+            <span style={{ marginLeft: 4, fontSize: 10, color: 'var(--color-text-tertiary)' }}>{processes.length}</span>
+          )}
+        </span>
+      ),
       icon: <AppstoreOutlined />,
       children: processesTab,
     },

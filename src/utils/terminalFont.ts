@@ -1,10 +1,10 @@
 /**
- * 应用自带的等宽字体（src/assets/fonts，SIL Open Font License 1.1）。
+ * 应用自带的等宽字体 Maple Mono（src/assets/fonts，SIL Open Font License 1.1）。
  * 随安装包一起下发，不依赖本机有没有装，所以它既是默认字体，也是所选字体缺失时的第一个回落。
  */
-export const BUNDLED_FONT_FAMILY = 'JetBrains Mono'
+export const BUNDLED_FONT_FAMILY = 'Maple Mono'
 
-/** 终端用的字体栈：所选字体在前，之后依次回落；自带字体缺中文，明确排上各平台的黑体，避免回退到衬线字体 */
+/** 终端用的字体栈：所选字体在前，之后依次回落；自带字体（拉丁版 Maple Mono）缺中文，明确排上各平台的黑体，避免回退到衬线字体 */
 export function terminalFontStack(family: string): string {
   return `"${family}", "${BUNDLED_FONT_FAMILY}", Menlo, Monaco, "Courier New", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace`
 }

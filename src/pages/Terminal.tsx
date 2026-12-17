@@ -56,7 +56,9 @@ const PortForwardPanel = lazy(() => import('../components/PortForwardPanel'))
 const AiChatPanel = lazy(() => import('../components/AiChatPanel'))
 const FormatViewerModal = lazy(() => import('../components/FormatViewerModal'))
 import { autoStartPortForwards } from '../services/portForward'
-const DockerPanel = lazy(() => import('../components/DockerPanel'))
+import { prefetchContainers } from '../services/docker'
+const loadDockerPanel = () => import('../components/DockerPanel')
+const DockerPanel = lazy(loadDockerPanel)
 const AiAssistantModal = lazy(() => import('../components/AiAssistantModal'))
 import type { TerminalContext } from '../services/ai'
 import { useFullscreen, useContextMenu, useRightPanels } from './terminal/hooks'
@@ -645,11 +647,27 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     togglePortForward,
   } = useRightPanels(activeConnectionId, fileManagerVisible, setFileManagerVisible)
 
+  // 悬停 Docker 图标时预取容器列表：真正点开时先用缓存顶上，再后台刷新
+  const handleDockerPrefetch = useCallback(() => {
+    if (activeConnectionId) void prefetchContainers(activeConnectionId).catch(() => {})
+  }, [activeConnectionId])
+
+  // 空闲时预加载 Docker 面板 chunk，首次打开不用等懒加载
+  useEffect(() => {
+    const preload = () => { void loadDockerPanel() }
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(preload, { timeout: 3000 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = window.setTimeout(preload, 1500)
+    return () => window.clearTimeout(timer)
+  }, [])
+
   // AI 面板 & 双栏文件管理面板可拖拽宽度
   const [aiPanelWidth, setAiPanelWidth] = useState(440)
   const [fileManagerDualPane, setFileManagerDualPane] = useState(false)
   const [fileManagerExpanded, setFileManagerExpanded] = useState(false)
-  const [dualPaneWidth, setDualPaneWidth] = useState(760)
+  const [dualPaneWidth, setDualPaneWidth] = useState(700)
   const dualPaneWidthRef = useRef(dualPaneWidth)
   dualPaneWidthRef.current = dualPaneWidth
 
@@ -2920,7 +2938,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       ),
       files: activeConnectionId ? (
         <Suspense fallback={null}>
-          <FileManagerPanel connectionId={activeConnectionId} visible onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
+          <FileManagerPanel connectionId={activeConnectionId} visible hideCloseButton onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
         </Suspense>
       ) : hint('没有活动连接，先用 ⌘K 或连接管理连接主机'),
       docker: activeConnectionId ? (
@@ -3652,6 +3670,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         onPortForwardToggle={togglePortForward}
         onAiChatToggle={toggleAiChat}
         onDockerToggle={toggleDocker}
+        onDockerPrefetch={handleDockerPrefetch}
         />
 
       {createPortal(

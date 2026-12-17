@@ -1,15 +1,15 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ApiOutlined,
   AppstoreOutlined,
   BgColorsOutlined,
   CloseOutlined,
-  ContainerOutlined,
   DashboardOutlined,
+  DockerOutlined,
   DownOutlined,
   ExpandOutlined,
   FileTextOutlined,
   FolderOutlined,
+  LinkOutlined,
   RobotOutlined,
   RocketOutlined,
   SearchOutlined,
@@ -36,6 +36,7 @@ import { useLicenseStore } from '../../../../stores/licenseStore'
 import { useUpdateStore } from '../../../../stores/updateStore'
 import { useTransferStore } from '../../../../stores/transferStore'
 import { listSnippets } from '../../../../services/snippets'
+import { prefetchContainers } from '../../../../services/docker'
 import { getAllSessions } from '../../../../utils/paneUtils'
 import { COCKPIT_THEMES, COCKPIT_THEME_LIST } from '../../../../styles/themes/cockpit-themes'
 import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../../utils/terminalSearch'
@@ -103,7 +104,7 @@ function OverlaySpin() {
 
 // 主机入口统一走 ⌘K 命令面板与连接管理浮层（主机墙已移除）
 const RAIL_W = 66    // 右侧工具栏（46 宽 + 12 右缘 + 8 间隙）
-const DOCK_H = 90    // 底部停靠栏（68 高 + 12 底缘 + 10 间隙）
+const DOCK_H = 80    // 底部停靠栏（58 高 + 12 底缘 + 10 间隙）
 
 /** 驾驶舱布局：浮动终端窗口 + 底部停靠栏 + 右侧工具抽屉 + ⌘K 命令面板 */
 export function CockpitLayout({
@@ -553,17 +554,18 @@ export function CockpitLayout({
         {!focusMode && (
           <nav className="ck-rail">
             {([
-              ['files', '文件管理', <FolderOutlined key="i" />],
               ['monitor', '系统监控', <DashboardOutlined key="i" />],
-              ['docker', 'Docker', <ContainerOutlined key="i" />],
-              ['ports', '端口转发', <ApiOutlined key="i" />],
-              ['ai', 'AI 助手', <RobotOutlined key="i" />],
+              ['files', '文件管理', <FolderOutlined key="i" />],
+              ['docker', 'Docker 管理', <DockerOutlined key="i" />],
+              ['ports', '端口转发（Pro）', <LinkOutlined key="i" />],
+              ['ai', 'AI 对话（Pro）', <RobotOutlined key="i" />],
             ] as const).map(([tab, label, icon]) => (
               <button
                 key={tab}
                 className={`ck-icon-btn${drawer.open && drawer.tab === tab ? ' on' : ''}`}
                 title={label}
                 onClick={() => openDrawerTab(tab)}
+                onMouseEnter={tab === 'docker' && focusConnId ? () => { void prefetchContainers(focusConnId).catch(() => {}) } : undefined}
               >
                 {icon}
               </button>
@@ -602,6 +604,9 @@ export function CockpitLayout({
             onClose={sessionId => {
               const item = dockItems.find(d => d.sessionId === sessionId)
               if (item) onCloseSession(item.connectionId, sessionId)
+            }}
+            onCloseMany={closeItems => {
+              for (const item of closeItems) onCloseSession(item.connectionId, item.sessionId)
             }}
             onNew={() => (focusConnId ? onNewSession(focusConnId) : openManage())}
           />

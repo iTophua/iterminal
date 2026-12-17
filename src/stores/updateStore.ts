@@ -5,6 +5,10 @@ import { useTerminalStore } from './terminalStore'
 import { getAntdMessage, getAntdModal } from '../utils/antdApp'
 
 const AUTO_DOWNLOAD_STORAGE_KEY = 'iterminal_auto_download_update'
+/** 运行期间每隔这么久静默检查一次更新 */
+const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
+/** 窗口重新获得焦点时，距上次检查至少隔这么久才补查，避免频繁切窗口就打接口 */
+const FOCUS_CHECK_MIN_INTERVAL_MS = 60 * 60 * 1000
 
 export interface UpdateCheckResult {
   current_version: string
@@ -76,6 +80,8 @@ interface UpdateState {
   autoDownload: boolean
   error: string | null
   initialized: boolean
+  /** 上次发起更新检查的时间；窗口聚焦补查按它节流 */
+  lastCheckedAt: number
 
   setAutoDownload: (enabled: boolean) => void
   initOnStartup: () => Promise<void>
@@ -111,6 +117,8 @@ function confirmRestart(sessions: number, version: string): Promise<boolean> {
 }
 
 let progressUnlisten: UnlistenFn | null = null
+/** 启动时挂的定时检查 / 聚焦补查；重新 init 时先摘掉旧的 */
+let stopPeriodicChecks: (() => void) | null = null
 
 export const useUpdateStore = create<UpdateState>((set, get) => {
   // 同一时刻只跑一个下载：后台静默下载进行中时用户点了「立即更新」，就等它下完
@@ -183,6 +191,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
     autoDownload: loadAutoDownload(),
     error: null,
     initialized: false,
+    lastCheckedAt: 0,
 
     setAutoDownload: (enabled: boolean) => {
       try {
@@ -195,7 +204,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
 
     initOnStartup: async () => {
       if (get().initialized) return
-      set({ initialized: true })
+      stopPeriodicChecks?.()
+      stopPeriodicChecks = null
+      set({ initialized: true, lastCheckedAt: Date.now() })
 
       if (!(await invoke<boolean>('updates_enabled'))) {
         set({ status: 'unsupported' })
@@ -210,7 +221,25 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
         console.warn('[updater] 启动自动安装失败:', err)
       }
 
-      // 2. 延迟静默检查最新版本，避免抢占首屏启动资源
+      // 2. 运行期间定时静默检查；窗口重新获得焦点时按最小间隔补查一次。
+      //    应用一直开着也能发现新版本，失败静默、不重复并发（checkUpdates 自己有状态保护）
+      const onFocus = () => {
+        if (Date.now() - get().lastCheckedAt < FOCUS_CHECK_MIN_INTERVAL_MS) return
+        void get().checkUpdates({ silent: true })
+      }
+      let timer: number | undefined
+      if (typeof window !== 'undefined') {
+        timer = window.setInterval(() => {
+          void get().checkUpdates({ silent: true })
+        }, PERIODIC_CHECK_INTERVAL_MS)
+        window.addEventListener('focus', onFocus)
+        stopPeriodicChecks = () => {
+          window.clearInterval(timer)
+          window.removeEventListener('focus', onFocus)
+        }
+      }
+
+      // 3. 延迟静默检查最新版本，避免抢占首屏启动资源
       setTimeout(() => {
         void get().checkUpdates({ silent: true })
       }, 3000)
@@ -222,7 +251,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => {
         return get().updateInfo
       }
 
-      set({ status: 'checking', error: null })
+      set({ status: 'checking', error: null, lastCheckedAt: Date.now() })
       try {
         const result = await invoke<UpdateCheckResult>('check_for_updates')
         if (!result.has_update) {

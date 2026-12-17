@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Input, Spin, Tooltip, Typography, App } from 'antd'
 import {
   ArrowLeftOutlined,
@@ -33,6 +33,8 @@ interface LocalDirListing {
 
 type SortField = 'name' | 'size'
 type SortOrder = 'asc' | 'desc'
+
+const MIN_PANE_WIDTH = 140
 
 interface DualPaneViewProps {
   remotePath: string
@@ -90,6 +92,46 @@ export function DualPaneView({
 
   const [localSort, setLocalSort] = useState<{ field: SortField; order: SortOrder }>({ field: 'name', order: 'asc' })
   const [remoteSort, setRemoteSort] = useState<{ field: SortField; order: SortOrder }>({ field: 'name', order: 'asc' })
+  // 两栏宽度按左栏百分比分配，中间分隔线拖动调整；每栏至少留 MIN_PANE_WIDTH
+  const [splitPercent, setSplitPercent] = useState(50)
+  const [dragging, setDragging] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+
+  const startResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const root = rootRef.current
+    if (!root) return
+    const width = root.getBoundingClientRect().width
+    if (width <= 0) return
+    const startX = e.clientX
+    const startPercent = splitPercent
+    const minPercent = Math.min(50, (MIN_PANE_WIDTH / width) * 100)
+    const maxPercent = 100 - minPercent
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+    setDragging(true)
+
+    const onMove = (ev: MouseEvent) => {
+      const next = startPercent + ((ev.clientX - startX) / width) * 100
+      setSplitPercent(Math.max(minPercent, Math.min(maxPercent, next)))
+    }
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = prevCursor
+      dragCleanupRef.current = null
+    }
+    const onUp = () => {
+      cleanup()
+      setDragging(false)
+    }
+    dragCleanupRef.current = cleanup
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [splitPercent])
 
   useEffect(() => {
     setRemotePathInput(remotePath)
@@ -184,9 +226,9 @@ export function DualPaneView({
   const selectedRemoteNode = sortedRemote.find(n => n.path === selectedRemotePath) || null
 
   return (
-    <div className="dual-pane-root">
+    <div className={`dual-pane-root${dragging ? ' is-resizing' : ''}`} ref={rootRef}>
       {/* 左栏：本地目录 */}
-      <div className="dual-pane-col" style={{ borderRight: '1px solid var(--hairline-border)' }}>
+      <div className="dual-pane-col" style={{ width: `${splitPercent}%`, flex: '0 0 auto' }}>
         <div className="dual-pane-toolbar">
           <span className="dual-pane-badge">本地</span>
           <Input
@@ -289,6 +331,18 @@ export function DualPaneView({
           )}
         </div>
       </div>
+
+      {/* 中间分隔线：左右拖动调整两栏宽度，双击恢复均分 */}
+      <div
+        className="dual-pane-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整两栏宽度"
+        title="拖动调整两栏宽度（双击恢复均分）"
+        onMouseDown={startResize}
+        onDoubleClick={() => setSplitPercent(50)}
+        onClick={e => e.stopPropagation()}
+      />
 
       {/* 右栏：远程目录 */}
       <div className="dual-pane-col">

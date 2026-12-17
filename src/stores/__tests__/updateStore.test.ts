@@ -90,6 +90,7 @@ describe('updateStore', () => {
       autoDownload: true,
       error: null,
       initialized: false,
+      lastCheckedAt: 0,
     })
     useTerminalStore.setState({ connectedConnections: [] })
 
@@ -133,6 +134,50 @@ describe('updateStore', () => {
     ])
     expect(state().status).toBe('ready')
     expect(state().downloadedFile).toBe(CACHED_FILE)
+  })
+
+  it('应用开着时每 4 小时静默检查一次，不重复下载已缓存的新版本', async () => {
+    await state().initOnStartup()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flush()
+    // 此时包已经下好；后端检查会直接返回缓存文件
+    backend.check = available({ downloaded_file: CACHED_FILE })
+    calls.length = 0
+
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000)
+    await flush()
+
+    expect(commands()).toEqual(['check_for_updates'])
+    expect(state().status).toBe('ready')
+    expect(message.error).not.toHaveBeenCalled()
+  })
+
+  it('窗口重新获得焦点且距上次检查超过 1 小时：补查一次', async () => {
+    await state().initOnStartup()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flush()
+    backend.check = available({ downloaded_file: CACHED_FILE })
+    calls.length = 0
+
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+
+    expect(commands()).toEqual(['check_for_updates'])
+  })
+
+  it('窗口聚焦但距上次检查不到 1 小时：不重复检查', async () => {
+    await state().initOnStartup()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flush()
+    backend.check = available({ downloaded_file: CACHED_FILE })
+    calls.length = 0
+
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+
+    expect(commands()).not.toContain('check_for_updates')
   })
 
   it('后台下载好了也不自己重启：等用户点，或者下次启动再装', async () => {

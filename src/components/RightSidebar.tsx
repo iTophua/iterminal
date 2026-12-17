@@ -29,6 +29,8 @@ interface RightSidebarProps {
   onPortForwardToggle: () => void
   onAiChatToggle: () => void
   onDockerToggle: () => void
+  /** 悬停 Docker 图标时预取容器列表，首次打开更快 */
+  onDockerPrefetch?: () => void
   onFullscreenToggle?: () => void
 }
 
@@ -51,6 +53,7 @@ export function RightSidebar({
   onPortForwardToggle,
   onAiChatToggle,
   onDockerToggle,
+  onDockerPrefetch,
   onFullscreenToggle,
 }: RightSidebarProps) {
   return (
@@ -129,6 +132,7 @@ export function RightSidebar({
                 size="small"
                 icon={<DockerOutlined />}
                 onClick={onDockerToggle}
+                onMouseEnter={onDockerPrefetch}
               />
             </Tooltip>
             {snippetsEnabled && (

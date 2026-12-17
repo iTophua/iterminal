@@ -22,6 +22,7 @@ import {
   containerAction,
   listImages,
   removeImage,
+  getCachedContainers,
   type ContainerInfo,
   type ImageInfo,
   type ContainerAction as DockerAction,
@@ -55,8 +56,11 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   const [selectedIds, setSelectedIds] = useState<string[]>([])
 
   // 容器
-  const [containers, setContainers] = useState<ContainerInfo[]>([])
+  // 先用悬停预取 / 上次打开留下的缓存顶上，打开面板不用空等 docker ps
+  const [containers, setContainers] = useState<ContainerInfo[]>(() => connectionId ? getCachedContainers(connectionId) ?? [] : [])
   const [loadingContainers, setLoadingContainers] = useState(false)
+  // 首次列表返回后才启动 stats 轮询，避免 docker stats 和首屏 docker ps 抢 SSH / 服务器资源
+  const [containersLoaded, setContainersLoaded] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [refreshInterval, setRefreshInterval] = useState(5000)
   const [paused, setPaused] = useState(false)
@@ -88,6 +92,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
     try {
       const list = await listContainers(connectionId, showAll)
       setContainers(mergeStats(list))
+      setContainersLoaded(true)
     } catch (err) {
       message.error(`加载容器失败: ${err}`)
     } finally {
@@ -128,7 +133,8 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   const fetchContainersRef = useRef(fetchContainers)
   fetchContainersRef.current = fetchContainers
 
-  // 容器自动刷新：只依赖真正的控制变量，不依赖 fetch 函数
+  // 容器自动刷新：只依赖真正的控制变量，不依赖 fetch 函数。
+  // 首次立即拉取，不再额外等 200ms；间隔为 0 表示关闭自动刷新
   useEffect(() => {
     if (activeTab !== 'containers' || !connectionId || paused) {
       if (intervalRef.current) {
@@ -138,12 +144,11 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
       return
     }
     const fetch = () => fetchContainersRef.current()
-    const initialTimer = setTimeout(() => {
-      fetch()
+    fetch()
+    if (refreshInterval > 0) {
       intervalRef.current = setInterval(fetch, refreshInterval)
-    }, 200)
+    }
     return () => {
-      clearTimeout(initialTimer)
       if (intervalRef.current) {
         clearInterval(intervalRef.current)
         intervalRef.current = null
@@ -152,10 +157,11 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   }, [activeTab, connectionId, paused, refreshInterval])
 
   // stats 独立轮询（15秒，比列表轮询低频。docker stats --no-stream 较昂贵）
+  // 等首屏容器列表返回后再开始，避免和首屏 docker ps 抢资源
   const fetchStatsRef = useRef(fetchStats)
   fetchStatsRef.current = fetchStats
   useEffect(() => {
-    if (activeTab !== 'containers' || !connectionId || paused) {
+    if (activeTab !== 'containers' || !connectionId || paused || !containersLoaded) {
       if (statsIntervalRef.current) {
         clearInterval(statsIntervalRef.current)
         statsIntervalRef.current = null
@@ -166,7 +172,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
     const initialTimer = setTimeout(() => {
       fetchS()
       statsIntervalRef.current = setInterval(fetchS, 15000)
-    }, 500)
+    }, 300)
     return () => {
       clearTimeout(initialTimer)
       if (statsIntervalRef.current) {
@@ -174,7 +180,19 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
         statsIntervalRef.current = null
       }
     }
-  }, [activeTab, connectionId, paused])
+  }, [activeTab, connectionId, paused, containersLoaded])
+
+  // 换连接时清掉上一台机器的缓存状态，先用新连接已有的缓存顶上
+  useEffect(() => {
+    setContainersLoaded(false)
+    statsCacheRef.current = {}
+    if (!connectionId) {
+      setContainers([])
+      return
+    }
+    const cached = getCachedContainers(connectionId)
+    if (cached) setContainers(cached)
+  }, [connectionId])
 
   // 切到镜像 tab 时加载
   useEffect(() => {

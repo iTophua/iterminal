@@ -526,6 +526,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       try {
         const parsed = JSON.parse(saved)
         const settings = { ...DEFAULT_TERMINAL_SETTINGS, ...parsed }
+        // 0.1.3 及以前内置的默认字体是 JetBrains Mono，换成 Maple Mono 后把旧默认值迁过来，
+        // 免得终端实际回落到 Maple Mono、设置里还显示一个字体列表里没有的名字
+        if (settings.fontFamily === 'JetBrains Mono') {
+          settings.fontFamily = BUNDLED_FONT_FAMILY
+        }
         if (typeof settings.fontSize === 'number') {
           settings.fontSize = Math.max(10, Math.min(24, settings.fontSize))
         }

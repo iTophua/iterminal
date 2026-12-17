@@ -1,6 +1,6 @@
 {
   "name": "iterminal",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "SSH Connection Manager",
   "type": "module",
   "scripts": {

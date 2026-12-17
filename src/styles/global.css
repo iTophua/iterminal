@@ -853,7 +853,7 @@ body {
   width: 100% !important;
 }
 
-/* 终端文字一律不连字。xterm 的 DOM 渲染器把一整行放进同一个 span，带连字的字体（内置的 JetBrains Mono 就是）
+/* 终端文字一律不连字。xterm 的 DOM 渲染器把一整行放进同一个 span，带连字的字体（内置的 Maple Mono 就是）
    会把 => !== === 画成一个字形，字符格子从此对不齐。Chromium 碰到非零字距会自己关连字，但那只是碰巧，
    WebKit 不保证，所以显式关掉。命令提示浮层、设置里的字体预览要和终端画得一样，一并关 */
 .xterm .xterm-rows span,
@@ -2983,9 +2983,40 @@ body {
   background: var(--color-bg-container);
 }
 
+.dual-pane-root.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* 两栏之间的分隔线：6px 命中区域，视觉上是一条细线 */
+.dual-pane-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+}
+
+.dual-pane-resizer::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--hairline-border);
+  transition: background 0.15s ease;
+}
+
+.dual-pane-resizer:hover::before,
+.dual-pane-root.is-resizing .dual-pane-resizer::before {
+  background: var(--color-primary);
+}
+
 .dual-pane-col {
   flex: 1;
-  min-width: 0;
+  min-width: 140px;
   display: flex;
   flex-direction: column;
   overflow: hidden;

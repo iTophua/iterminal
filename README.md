@@ -59,7 +59,7 @@
 - **全环境命令建议（Ghost Text）**：跨所有连接打通命令历史建议，支持导入服务器 `~/.bash_history` / `~/.zsh_history`，当前环境优先。
 - **终端搜索与日志**：全文搜索（正则/全词）、可选纯文本会话日志自动落盘、自定义快捷键。
 - **多套明暗主题**：7 套应用配色主题（浅色/深色自动适配）+ 3 套驾驶舱主题。
-- **开箱即用的编程字体**：内置 JetBrains Mono 并默认启用，也可切换到本机已装的任意等宽字体。
+- **开箱即用的编程字体**：内置 Maple Mono 并默认启用，也可切换到本机已装的任意等宽字体。
 
 ### 连接与安全
 - **全面认证方式**：密码、私钥（含口令）、`ssh-agent`、键盘交互二次验证（2FA）。
@@ -180,4 +180,4 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 本项目基于 [MIT License](./LICENSE) 开源。
 
-内置的 JetBrains Mono 字体版权归 JetBrains 所有，按 [SIL Open Font License 1.1](./src/assets/fonts/OFL.txt) 授权（许可证全文也可在「设置 → 关于」中查看）。
+内置的 Maple Mono 字体版权归 Maple Mono Project Authors 所有，按 [SIL Open Font License 1.1](./src/assets/fonts/OFL.txt) 授权（许可证全文也可在「设置 → 关于」中查看）。

@@ -3,8 +3,8 @@
    终端默认用它。创建终端前会先等它加载完，见 utils/terminalFont.ts 的 ensureBundledFontLoaded。 */
 
 @font-face {
-  font-family: 'JetBrains Mono';
-  src: url('../assets/fonts/JetBrainsMono-Variable.woff2') format('woff2');
+  font-family: 'Maple Mono';
+  src: url('../assets/fonts/MapleMono-Variable.woff2') format('woff2');
   font-weight: 100 800;
   font-style: normal;
   font-display: swap;

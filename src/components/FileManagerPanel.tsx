@@ -48,9 +48,11 @@ interface FileManagerPanelProps {
   connectionId: string
   visible: boolean
   onClose: () => void
+  /** 驾驶舱抽屉顶部已经有收起按钮，不再显示面板自己的右箭头 */
+  hideCloseButton?: boolean
 }
 
-export default function FileManagerPanel({ connectionId, visible, onClose }: FileManagerPanelProps) {
+export default function FileManagerPanel({ connectionId, visible, onClose, hideCloseButton = false }: FileManagerPanelProps) {
   const store = useTerminalStore()
   const { modal } = App.useApp()
 
@@ -72,14 +74,17 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
         detail: { dualPane, expanded: dualPane && dualPaneExpanded },
       })
     )
-    return () => {
-      window.dispatchEvent(
-        new CustomEvent('iterminal:file-manager-dual-pane', {
-          detail: { dualPane: false, expanded: false },
-        })
-      )
-    }
   }, [dualPane, dualPaneExpanded])
+
+  // 只在面板卸载时通知「关掉双栏」。依赖变化时的 cleanup 不能发 false，
+  // 否则宿主会先把宽度还原再收到新状态，全宽/还原就错位了
+  useEffect(() => () => {
+    window.dispatchEvent(
+      new CustomEvent('iterminal:file-manager-dual-pane', {
+        detail: { dualPane: false, expanded: false },
+      })
+    )
+  }, [])
 
   const treeContainerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -336,10 +341,13 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
               type={dualPane ? 'primary' : 'default'}
               icon={<ColumnWidthOutlined />}
               onClick={() => {
-                setDualPane(v => {
-                  if (v) setDualPaneExpanded(false)
-                  return !v
-                })
+                if (dualPane) {
+                  setDualPane(false)
+                  setDualPaneExpanded(false)
+                } else {
+                  // 默认进 700 的分屏宽度；需要全宽时用工具栏的「全宽展开双栏」
+                  setDualPane(true)
+                }
               }}
               style={
                 dualPane
@@ -387,12 +395,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose }: Fil
               </Tooltip>
             </>
           )}
-          <Button
-            size="small"
-            icon={<ArrowRightOutlined />}
-            onClick={onClose}
-            style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }}
-          />
+          {!hideCloseButton && (
+            <Button
+              size="small"
+              icon={<ArrowRightOutlined />}
+              onClick={onClose}
+              style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }}
+            />
+          )}
         </div>
       </div>
 

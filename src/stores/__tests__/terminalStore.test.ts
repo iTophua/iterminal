@@ -1084,6 +1084,26 @@ describe('terminalStore', () => {
   })
 })
 // 迁移发生在模块加载时（读 localStorage 建初始状态），所以要清掉模块缓存重新导入
+describe('终端设置里旧内置字体的迁移', () => {
+  const loadFresh = async (saved: Record<string, unknown>) => {
+    mockLocalStorage.clear()
+    mockLocalStorage.setItem('iterminal_terminal_settings', JSON.stringify(saved))
+    vi.resetModules()
+    return (await import('../terminalStore')).useTerminalStore.getState().terminalSettings
+  }
+
+  it('旧默认值 JetBrains Mono 迁移到新内置字体 Maple Mono', async () => {
+    const settings = await loadFresh({ fontFamily: 'JetBrains Mono', fontSize: 16 })
+    expect(settings.fontFamily).toBe('Maple Mono')
+    expect(settings.fontSize).toBe(16)
+  })
+
+  it('用户自己选的其他字体保留', async () => {
+    expect((await loadFresh({ fontFamily: 'Menlo' })).fontFamily).toBe('Menlo')
+  })
+})
+
+// 迁移发生在模块加载时（读 localStorage 建初始状态），所以要清掉模块缓存重新导入
 describe('驾驶舱持久化状态的迁移', () => {
   const loadFresh = async (saved?: Record<string, unknown>) => {
     mockLocalStorage.clear()

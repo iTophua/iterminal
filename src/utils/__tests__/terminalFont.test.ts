@@ -16,7 +16,7 @@ describe('terminalFont', () => {
 
   it('选了别的字体时，所选字体在前、自带字体是第一个回落（本机没装也不会掉到 Courier）', () => {
     const stack = terminalFontStack('Cascadia Code')
-    expect(stack.startsWith('"Cascadia Code", "JetBrains Mono", Menlo')).toBe(true)
+    expect(stack.startsWith('"Cascadia Code", "Maple Mono", Menlo')).toBe(true)
   })
 
   it('带空格的字体名会被引号包住，不会被拆成两个字体', () => {
@@ -29,7 +29,7 @@ describe('terminalFont', () => {
   })
 
   it('本机装了同名字体时只保留一个', () => {
-    expect(withBundledFont(['jetbrains mono', 'Menlo', 'JetBrains Mono'])).toEqual([
+    expect(withBundledFont(['maple mono', 'Menlo', 'Maple Mono'])).toEqual([
       BUNDLED_FONT_FAMILY,
       'Menlo',
     ])
