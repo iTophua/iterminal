@@ -182,7 +182,7 @@ async function startMockApi() {
 }
 
 /** 把构建出的 MCP server 当子进程跑起来，走 stdio 说 MCP 协议 */
-async function startMcp(env, { sendInitialized = true } = {}) {
+async function startMcp(env, { sendInitialized = true, discoverProbe = false } = {}) {
   const child = spawn(serverBinary, ["--mcp"], {
     env: { ...process.env, ...env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -256,6 +256,11 @@ async function startMcp(env, { sendInitialized = true } = {}) {
   };
 
   try {
+    if (discoverProbe) {
+      // 新版协议的客户端会先发 server/discover 探测，旧版服务端要立刻回 JSON-RPC 错误
+      const probe = await request("server/discover", {});
+      assert.equal(probe.error?.code, -32601, `server/discover 探测应答不对: ${JSON.stringify(probe)}`);
+    }
     await request("initialize", {
       protocolVersion: "2025-11-25",
       capabilities: {},
@@ -678,6 +683,17 @@ test(
         api.requests.map((r) => `${r.method} ${r.path}`),
         ["GET /api/status", "GET /api/status"],
       );
+    });
+
+    await t.test("新版协议先发 server/discover 探测：立刻回 -32601，同一连接随后照常 initialize", async () => {
+      const probed = await startMcp(
+        { ITERMINAL_API_BASE: api.baseUrl, ITERMINAL_MCP_TRANSPORT: "stdio" },
+        { discoverProbe: true },
+      );
+      t.after(() => probed.stop());
+      api.reset();
+      const status = await probed.callTool("iter_status", {});
+      assert.equal(status.json?.success, true, status.text);
     });
   },
 );
