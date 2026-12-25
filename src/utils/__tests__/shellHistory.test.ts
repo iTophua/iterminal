@@ -51,7 +51,8 @@ describe('parseShellHistory', () => {
 })
 
 describe('buildImportedHistory', () => {
-  const now = Date.UTC(2026, 10, 24)
+  // 下面几条 findSuggestions 用的时效分数取自 Date.now()：这里不能写死日期，否则过 30 天后全都过期
+  const now = Date.now()
 
   it('过滤太短的、黑名单里的、带明文凭据的、带控制字符的、超长的命令', () => {
     const imported = buildImportedHistory(
