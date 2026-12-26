@@ -7,8 +7,10 @@ import {
   FolderOpenOutlined,
   GithubOutlined,
   LinkOutlined,
+  LockOutlined,
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { open as openUrl } from '@tauri-apps/plugin-shell'
 
@@ -28,6 +30,15 @@ interface SyncConfigView {
   last_sync_at: string | null
 }
 
+/** 已保存配置的快照：用来判断表单是否有未保存改动，避免「测试/上传/拉取」偷偷用旧配置 */
+interface SyncFormSnapshot {
+  provider: SyncProvider
+  folderPath: string
+  gistId: string
+  url: string
+  username: string
+}
+
 export default function SyncSettings() {
   const { message, modal } = App.useApp()
   const [provider, setProvider] = useState<SyncProvider>('folder')
@@ -43,27 +54,67 @@ export default function SyncSettings() {
   const [hasPassword, setHasPassword] = useState(false)
   const [hasPassphrase, setHasPassphrase] = useState(false)
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null)
+  const [savedSnapshot, setSavedSnapshot] = useState<SyncFormSnapshot | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [pushing, setPushing] = useState(false)
   const [pulling, setPulling] = useState(false)
 
+  // 把后端返回的配置（已归一化 / 去掉首尾空白）同时写回表单与「已保存」快照。
+  // 上传/拉取可能补全 gist_id：只更新表单不更新快照的话，formDirty 会误判为有未保存改动而锁死按钮。
+  const applySavedConfig = (cfg: SyncConfigView) => {
+    const nextProvider = cfg.provider || 'folder'
+    const nextFolderPath = cfg.folder_path || ''
+    const nextGistId = cfg.gist_id || ''
+    setProvider(nextProvider)
+    setFolderPath(nextFolderPath)
+    setGistId(nextGistId)
+    setHasGistToken(cfg.has_gist_token)
+    setUrl(cfg.url || '')
+    setUsername(cfg.username || '')
+    setHasPassword(cfg.has_password)
+    setHasPassphrase(cfg.has_passphrase)
+    setLastSyncAt(cfg.last_sync_at)
+    setSavedSnapshot({
+      provider: nextProvider,
+      folderPath: nextFolderPath,
+      gistId: nextGistId,
+      url: cfg.url || '',
+      username: cfg.username || '',
+    })
+  }
+
   useEffect(() => {
     invoke<SyncConfigView>('get_sync_config')
-      .then((cfg) => {
-        setProvider(cfg.provider || 'folder')
-        setFolderPath(cfg.folder_path || '')
-        setGistId(cfg.gist_id || '')
-        setHasGistToken(cfg.has_gist_token)
-        setUrl(cfg.url || '')
-        setUsername(cfg.username || '')
-        setHasPassword(cfg.has_password)
-        setHasPassphrase(cfg.has_passphrase)
-        setLastSyncAt(cfg.last_sync_at)
+      .then(applySavedConfig)
+      .catch(() => {
+        // 读配置失败时不要永久禁用按钮：以当前空表单为基线，让用户仍能重新填写并保存
+        setSavedSnapshot({ provider: 'folder', folderPath: '', gistId: '', url: '', username: '' })
       })
-      .catch(() => {})
   }, [])
+
+  // 拉取覆盖了「上次同步后本地改过的连接」时，后端会带上备份路径告警；这里把它显示出来
+  useEffect(() => {
+    const unlisten = listen<{ message?: string }>('sync-conflict-warning', event => {
+      if (event.payload?.message) {
+        message.warning(event.payload.message, 8)
+      }
+    })
+    return () => {
+      unlisten.then(fn => fn()).catch(() => {})
+    }
+  }, [message])
+
+  const formDirty = !savedSnapshot
+    || provider !== savedSnapshot.provider
+    || folderPath !== savedSnapshot.folderPath
+    || gistId !== savedSnapshot.gistId
+    || url !== savedSnapshot.url
+    || username !== savedSnapshot.username
+    || gistToken.trim() !== ''
+    || password.trim() !== ''
+    || passphrase.trim() !== ''
 
   const handleChooseFolder = async () => {
     try {
@@ -87,18 +138,18 @@ export default function SyncSettings() {
         input: {
           provider,
           folder_path: folderPath,
-          gist_token: gistToken || null,
+          // 只敲了空格的口令/令牌视为「未填写」：传 null 表示沿用已保存的值，
+          // 否则一串空格会覆盖掉已存凭据，界面仍显示「已保存」但同步时报未配置。
+          // 只排除全空白，不裁剪原值（口令允许含空格），与后端判定一致
+          gist_token: gistToken.trim() ? gistToken : null,
           gist_id: gistId,
           url,
           username,
-          password: password || null,
-          passphrase: passphrase || null,
+          password: password.trim() ? password : null,
+          passphrase: passphrase.trim() ? passphrase : null,
         },
       })
-      setHasGistToken(cfg.has_gist_token)
-      setHasPassword(cfg.has_password)
-      setHasPassphrase(cfg.has_passphrase)
-      setGistId(cfg.gist_id || '')
+      applySavedConfig(cfg)
       setGistToken('')
       setPassword('')
       setPassphrase('')
@@ -126,9 +177,9 @@ export default function SyncSettings() {
     setPushing(true)
     try {
       const ts = await invoke<string>('push_webdav_sync')
-      setLastSyncAt(ts)
       const cfg = await invoke<SyncConfigView>('get_sync_config').catch(() => null)
-      if (cfg?.gist_id) setGistId(cfg.gist_id)
+      if (cfg) applySavedConfig(cfg)
+      setLastSyncAt(ts)
       const label = provider === 'folder' ? '同步文件夹' : provider === 'gist' ? 'GitHub 私有 Gist' : 'WebDAV'
       message.success(`已加密上传至${label}`)
     } catch (err) {
@@ -142,9 +193,9 @@ export default function SyncSettings() {
     setPulling(true)
     try {
       const count = await invoke<number>('pull_webdav_sync')
-      setLastSyncAt(new Date().toISOString())
       const cfg = await invoke<SyncConfigView>('get_sync_config').catch(() => null)
-      if (cfg?.gist_id) setGistId(cfg.gist_id)
+      if (cfg) applySavedConfig(cfg)
+      setLastSyncAt(new Date().toISOString())
       message.success(`已恢复 ${count} 条连接配置`)
     } catch (err) {
       message.error(String(err))
@@ -156,7 +207,7 @@ export default function SyncSettings() {
   const handlePull = () => {
     modal.confirm({
       title: '拉取备份并覆盖本地连接？',
-      content: '本地现有的全部连接配置会被加密备份替换，建议先「立即上传」备份当前数据。',
+      content: '本地现有的全部连接配置会被云端备份替换。拉取前应用会自动在本地备份当前数据；若本地有尚未上传的改动，建议先「立即上传」再拉取。',
       okText: '覆盖并拉取',
       cancelText: '取消',
       onOk: runPull,
@@ -172,6 +223,8 @@ export default function SyncSettings() {
         </Text>
         <Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 12, lineHeight: 1.6 }}>
           所有方式均在本地经 AES-256-GCM 端到端加密后再写入，云端/网盘仅保存密文。
+          <br />
+          同步范围：连接配置与 8 项基础偏好（主题 / 终端字体与光标等）；片段、命令历史、已信任主机与端口转发规则不同步。
         </Text>
       </div>
 
@@ -293,16 +346,21 @@ export default function SyncSettings() {
         <Button type="primary" loading={saving} onClick={() => void handleSave()}>
           保存配置
         </Button>
-        <Button loading={testing} onClick={() => void handleTest()}>
+        <Button loading={testing} disabled={formDirty} onClick={() => void handleTest()}>
           测试连接
         </Button>
-        <Button icon={<CloudUploadOutlined />} loading={pushing} onClick={() => void handlePush()}>
+        <Button icon={<CloudUploadOutlined />} loading={pushing} disabled={formDirty} onClick={() => void handlePush()}>
           立即上传
         </Button>
-        <Button icon={<CloudDownloadOutlined />} loading={pulling} onClick={handlePull}>
+        <Button icon={<CloudDownloadOutlined />} loading={pulling} disabled={formDirty} onClick={handlePull}>
           拉取恢复
         </Button>
       </div>
+      {formDirty && (
+        <Text type="warning" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+          配置有未保存的改动，请先保存配置再测试或同步。
+        </Text>
+      )}
 
       {lastSyncAt && (
         <Text type="secondary" style={{ fontSize: 12 }}>
@@ -312,7 +370,8 @@ export default function SyncSettings() {
 
       <Divider style={{ margin: '14px 0', borderColor: 'var(--hairline-border)' }} />
       <Text type="secondary" style={{ fontSize: 12 }}>
-        🔒 凭据与加密口令均经本地 AES-GCM 加密存储；拉取后会覆盖本地连接列表，请先确认配置无误。
+        <LockOutlined style={{ marginRight: 4, color: 'var(--color-text-tertiary)' }} />
+        凭据与加密口令均经本地 AES-GCM 加密存储；拉取后会覆盖本地连接列表，请先确认配置无误。
       </Text>
     </div>
   )

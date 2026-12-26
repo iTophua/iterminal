@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Button, Divider, Progress, Spin, Switch, Tag, Typography } from 'antd'
+import { App, Button, Divider, Progress, Spin, Switch, Tag, Typography } from 'antd'
 import {
+  BugOutlined,
   CheckCircleOutlined,
   CloudDownloadOutlined,
+  CopyOutlined,
   ExportOutlined,
+  GithubOutlined,
   ReloadOutlined,
   RocketOutlined,
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-shell'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useUpdateStore, type ReleaseNote, type ReleaseNotesPage } from '../stores/updateStore'
@@ -51,6 +55,7 @@ function formatDate(iso: string): string {
 }
 
 export default function AboutSettings({ appVersion }: AboutSettingsProps) {
+  const { message } = App.useApp()
   const status = useUpdateStore(s => s.status)
   const updateInfo = useUpdateStore(s => s.updateInfo)
   const progress = useUpdateStore(s => s.progress)
@@ -66,6 +71,26 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
   const [loadingNotes, setLoadingNotes] = useState(false)
   const [notesError, setNotesError] = useState<string | null>(null)
   const [expandedTags, setExpandedTags] = useState<Record<string, boolean>>({})
+  const [diagCopying, setDiagCopying] = useState(false)
+
+  const handleCopyDiagnostics = async () => {
+    setDiagCopying(true)
+    try {
+      const raw = await invoke<string>('collect_diagnostics')
+      // 后端在数据库未初始化等情况下会返回 {"error": "..."}：不能当成功复制给用户
+      let parsed: { error?: string } | null = null
+      try { parsed = JSON.parse(raw) as { error?: string } } catch { /* 非 JSON 时原样复制 */ }
+      if (parsed && typeof parsed.error === 'string' && parsed.error) {
+        throw new Error(parsed.error)
+      }
+      await writeText(raw)
+      message.success('诊断信息已复制到剪贴板（不含密码与令牌）')
+    } catch (err) {
+      message.error(`复制诊断信息失败: ${err}`)
+    } finally {
+      setDiagCopying(false)
+    }
+  }
 
   const loadReleaseNotes = useCallback(async (nextPage: number, append: boolean) => {
     setLoadingNotes(true)
@@ -346,23 +371,34 @@ export default function AboutSettings({ appVersion }: AboutSettingsProps) {
         </details>
       </div>
 
-      <div style={{ display: 'flex', gap: 16 }}>
+      <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
         <a
           href="https://github.com/iTophua/iterminal"
           target="_blank"
           rel="noopener noreferrer"
-          style={{ color: 'var(--color-primary)', fontSize: 13 }}
+          onClick={e => { e.preventDefault(); void open('https://github.com/iTophua/iterminal') }}
+          style={{ color: 'var(--color-primary)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
-          🔗 GitHub 仓库
+          <GithubOutlined /> GitHub 仓库
         </a>
         <a
           href="https://github.com/iTophua/iterminal/issues"
           target="_blank"
           rel="noopener noreferrer"
-          style={{ color: 'var(--color-primary)', fontSize: 13 }}
+          onClick={e => { e.preventDefault(); void open('https://github.com/iTophua/iterminal/issues') }}
+          style={{ color: 'var(--color-primary)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
-          🐛 问题反馈
+          <BugOutlined /> 问题反馈
         </a>
+        <Button
+          size="small"
+          icon={<CopyOutlined />}
+          loading={diagCopying}
+          onClick={() => void handleCopyDiagnostics()}
+          title="复制运行环境、版本与数据统计（不含任何密码、密钥、令牌）"
+        >
+          复制诊断信息
+        </Button>
       </div>
     </div>
   )

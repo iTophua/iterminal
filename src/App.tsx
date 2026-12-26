@@ -37,7 +37,6 @@ interface SavedSession {
 function MenuActionHandler() {
   const navigate = useNavigate()
   const setSettingsVisible = useTerminalStore(s => s.setSettingsVisible)
-  const [aboutVisible, setAboutVisible] = useState(false)
 
   useEffect(() => {
     const unlisten = listen<string>('menu-action', (event) => {
@@ -88,7 +87,10 @@ function MenuActionHandler() {
           getCurrentWindow().toggleMaximize()
           break
         case 'show-about':
-          setAboutVisible(true)
+          // 统一到「设置 → 关于」：菜单栏与设置里的关于页不再各弹一套
+          try { localStorage.setItem('iterminal_settings_category', 'about') } catch {}
+          window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
+          setSettingsVisible(true)
           break
       }
     })
@@ -98,28 +100,7 @@ function MenuActionHandler() {
     }
   }, [navigate, setSettingsVisible])
 
-  if (!aboutVisible) return null
-
-  return (
-    <Modal
-      open={aboutVisible}
-      title="关于 iTerminal"
-      onCancel={() => setAboutVisible(false)}
-      footer={<Button onClick={() => setAboutVisible(false)}>关闭</Button>}
-      width={400}
-    >
-      <div style={{ textAlign: 'center', padding: '16px 0' }}>
-        <div style={{ fontSize: 48, marginBottom: 12 }}>🖥️</div>
-        <div style={{ fontSize: 20, fontWeight: 'bold', marginBottom: 8 }}>iTerminal</div>
-        <div style={{ color: 'var(--color-text-secondary)', marginBottom: 16 }}>
-          SSH 连接管理器
-        </div>
-        <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12 }}>
-          一款现代化的 SSH 终端管理工具
-        </div>
-      </div>
-    </Modal>
-  )
+  return null
 }
 
 /**

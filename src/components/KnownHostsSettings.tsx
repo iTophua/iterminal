@@ -9,6 +9,18 @@ const { Text } = Typography
 /** 后端 settings 表里「连接新主机前先确认主机密钥」这一项的 key，与 src-tauri 的 host_key.rs 一致 */
 export const CONFIRM_NEW_HOSTS_SETTING = 'confirm_new_hosts'
 
+/**
+ * first_seen_at 来自 SQLite 的 CURRENT_TIMESTAMP（UTC，格式 `YYYY-MM-DD HH:MM:SS`，不带时区）。
+ * 直接 new Date(ts) 会被 JS 当成本地时间：东八区下显示会倒退 8 小时。
+ * 无时区的串按 UTC 解析，再按本地时区格式化；带时区的 ISO 串原样解析。
+ */
+function formatFirstSeen(ts: string): string {
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(ts)
+  const normalized = ts.includes('T') ? ts : ts.replace(' ', 'T')
+  const d = new Date(hasZone ? normalized : `${normalized}Z`)
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString()
+}
+
 /** 设置 → 安全：主机密钥校验的方式与已信任的主机 */
 export default function KnownHostsSettings() {
   const [hosts, setHosts] = useState<KnownHost[] | null>(null)
@@ -113,7 +125,9 @@ export default function KnownHostsSettings() {
               {host.fingerprint}
             </Text>
             {host.first_seen_at && (
-              <Text type="secondary" style={{ fontSize: 12 }}>信任于 {host.first_seen_at.replace('T', ' ')} UTC</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                信任于 {formatFirstSeen(host.first_seen_at)}
+              </Text>
             )}
           </div>
           <Popconfirm
@@ -123,7 +137,7 @@ export default function KnownHostsSettings() {
             cancelText="取消"
             onConfirm={() => void handleForget(host)}
           >
-            <Button size="small" danger icon={<DeleteOutlined />} />
+            <Button size="small" danger icon={<DeleteOutlined />} aria-label={`忘记 ${host.host} 的主机密钥`} title="忘记主机密钥" />
           </Popconfirm>
         </div>
       ))}

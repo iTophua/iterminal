@@ -213,6 +213,8 @@ function Sidebar() {
               type="button"
               className="classic-sidebar-toggle"
               onClick={toggleCollapse}
+              aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+              aria-expanded={!collapsed}
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
               {collapsed ? <MenuUnfoldOutlined style={{ fontSize: 14 }} /> : <MenuFoldOutlined style={{ fontSize: 14 }} />}
@@ -249,6 +251,11 @@ function Sidebar() {
               <button
                 type="button"
                 onClick={startUpdate}
+                aria-label={
+                  updateStatus === 'downloading'
+                    ? `正在下载更新 ${updateProgress?.percent ?? 0}%`
+                    : `发现新版本 v${updateInfo.latest_version}，点击下载并更新`
+                }
                 style={{
                   width: '100%',
                   display: 'flex',

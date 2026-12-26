@@ -7,7 +7,7 @@ import { useUpdateStore } from '../stores/updateStore'
 
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, CloudServerOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { CodeOutlined, BgColorsOutlined, KeyOutlined, InfoCircleOutlined, SunOutlined, MoonOutlined, DesktopOutlined, CloudServerOutlined, CheckCircleOutlined, CopyOutlined, CrownOutlined, ReloadOutlined, CheckOutlined, RobotOutlined, CloudDownloadOutlined, SafetyCertificateOutlined, BulbOutlined, LockOutlined } from '@ant-design/icons'
 import KnownHostsSettings from './KnownHostsSettings'
 import AboutSettings from './AboutSettings'
 import HighlightRulesSettings from './HighlightRulesSettings'
@@ -1373,8 +1373,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         <Divider style={{ margin: '8px 0' }} />
 
         <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', lineHeight: 1.7 }}>
-          <div>💡 用法：终端里选中报错文本 → 右键「AI 分析选中内容」，或在工具栏打开 AI 助手。</div>
-          <div>🔒 API Key 经 AES-GCM 加密后存在本地数据库，不会上传。</div>
+          <div><BulbOutlined style={{ marginRight: 4 }} />用法：终端里选中报错文本 → 右键「AI 分析选中内容」，或在工具栏打开 AI 助手。</div>
+          <div><LockOutlined style={{ marginRight: 4 }} />API Key 经 AES-GCM 加密后存在本地数据库，不会上传。</div>
         </div>
       </div>
     )
@@ -1677,7 +1677,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
       open={visible}
       onCancel={onClose}
       footer={null}
-      width={760}
+      width={880}
       styles={{
         body: { padding: 0 },
       }}

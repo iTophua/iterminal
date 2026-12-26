@@ -19,7 +19,7 @@ const TERMINAL_LINES = [
   { text: '$ ssh user@server', delay: 300 },
   { text: 'Connecting to server...', delay: 400 },
   { text: '✓ Authentication successful', delay: 500 },
-  { text: 'Welcome to iTerminal v2.0', delay: 300 },
+  { text: 'Welcome to iTerminal', delay: 300 },
 ]
 
 function TypewriterTerminal() {
@@ -183,7 +183,7 @@ export function SplashScreen({ steps, displayProgress, fadeOut }: SplashScreenPr
         <div className="splash-footer">
           {version && <span>v{version}</span>}
           {version && <span className="divider">·</span>}
-          <span>© 2026 iTerminal</span>
+          <span>© {new Date().getFullYear()} iTerminal</span>
         </div>
       </div>
     </div>

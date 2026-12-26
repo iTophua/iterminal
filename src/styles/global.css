@@ -1621,9 +1621,14 @@ body {
 }
 
 .connection-card:hover {
-  transform: translateY(-2px) scale(1.005);
+  transform: translateY(-1px);
   box-shadow: var(--shadow-md), var(--shadow-glow);
   border-color: color-mix(in srgb, var(--color-primary) 32%, var(--card-border));
+}
+
+.connection-card:focus-within {
+  border-color: color-mix(in srgb, var(--color-primary) 40%, var(--card-border));
+  box-shadow: var(--shadow-sm);
 }
 
 .connection-card:hover::before {
@@ -1631,7 +1636,7 @@ body {
 }
 
 .connection-card:active {
-  transform: translateY(0) scale(0.995);
+  transform: translateY(0);
   box-shadow: var(--shadow-xs), var(--shadow-inner);
   transition-duration: 0.1s;
 }
@@ -1697,8 +1702,7 @@ body {
 }
 
 .sidebar-logo:hover .sidebar-logo-icon {
-  transform: scale(1.08) rotate(-2deg);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
 }
 
 /* 菜单项增强 */
@@ -1741,17 +1745,16 @@ body {
 
 /* 连接卡片列表入场动画 */
 .card-list-enter {
-  animation: cardListEnter 0.4s cubic-bezier(0.4, 0, 0.2, 1) both;
+  animation: cardListEnter 0.18s ease-out both;
+  animation-delay: 0ms !important;
 }
 
 @keyframes cardListEnter {
   from {
     opacity: 0;
-    transform: translateY(16px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -1769,7 +1772,6 @@ body {
   font-size: 64px;
   margin-bottom: 16px;
   opacity: 0.4;
-  animation: emptyStateFloat 3s ease-in-out infinite;
 }
 
 @keyframes emptyStateFloat {
@@ -1852,8 +1854,7 @@ body {
 }
 
 .toolbar-btn-enhanced:hover {
-  transform: translateY(-1px) scale(1.03);
-  box-shadow: var(--shadow-sm);
+  background: var(--state-hover-bg);
 }
 
 .toolbar-btn-enhanced:hover::after {
@@ -1861,29 +1862,24 @@ body {
 }
 
 .toolbar-btn-enhanced:active {
-  transform: translateY(0) scale(0.97);
-  box-shadow: var(--shadow-inner-light);
   transition-duration: 0.1s;
 }
 
 /* 按钮通用微交互 */
 .ant-btn {
   transition:
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
-    box-shadow 0.25s cubic-bezier(0.4, 0, 0.2, 1),
     background-color 0.2s ease,
     border-color 0.2s ease,
-    color 0.2s ease !important;
+    color 0.2s ease,
+    box-shadow 0.2s ease !important;
 }
 
 .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(.ant-btn-link):not(.ant-btn-text):hover {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(.ant-btn-link):not(.ant-btn-text):active {
-  transform: translateY(0) scale(0.98);
-  box-shadow: var(--shadow-inner-light);
+  box-shadow: none;
 }
 
 .ant-btn-primary {
@@ -1892,40 +1888,24 @@ body {
 }
 
 .ant-btn-primary::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-hover));
-  opacity: 0;
-  filter: blur(8px);
-  transition: opacity 0.3s ease;
-  z-index: -1;
+  content: none;
 }
 
 .ant-btn-primary:hover::before {
-  opacity: 0.35;
+  opacity: 0;
 }
 
 .ant-btn-primary:hover {
-  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
 
 .ant-btn-primary:active {
-  transform: translateY(0) scale(0.98);
+  box-shadow: none;
 }
 
 /* 图标按钮微交互 */
 .ant-btn-icon-only {
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.25s ease;
-}
-
-.ant-btn-icon-only:hover {
-  transform: scale(1.08);
-}
-
-.ant-btn-icon-only:active {
-  transform: scale(0.92);
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 /* 开关微交互 - 弹性动画 */
@@ -1959,33 +1939,27 @@ body {
 
 /* 下拉菜单微交互 */
 .ant-dropdown-menu-item {
-  transition: background-color 0.15s ease, transform 0.15s ease;
-}
-
-.ant-dropdown-menu-item:hover {
-  transform: translateX(2px);
+  transition: background-color 0.15s ease;
 }
 
 /* 连接卡片操作按钮 */
 .card-action-btn {
-  opacity: 0.4;
-  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-  transform: scale(0.9);
+  opacity: 0.62;
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 
-.connection-card:hover .card-action-btn {
+.connection-card:hover .card-action-btn,
+.card-action-btn:focus-visible {
   opacity: 1;
-  transform: scale(1);
 }
 
 .card-action-btn:hover {
   background: var(--state-hover-bg) !important;
   color: var(--color-primary) !important;
-  transform: scale(1.12);
 }
 
 .card-action-btn:active {
-  transform: scale(0.95);
+  opacity: 0.85;
 }
 
 /* 分组标识色：直接当连接名的文字色用，所以按明暗各给一档（深色底上提亮、浅色底上加深）。
@@ -2021,21 +1995,21 @@ body {
 /* 标签增强 */
 .tag-enhanced {
   border-radius: var(--radius-sm);
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 6px;
   line-height: 18px;
   font-weight: 500;
-  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
   letter-spacing: 0.3px;
 }
 
 .tag-enhanced:hover {
-  transform: scale(1.06);
+  background: var(--state-hover-bg);
 }
 
 /* 最近连接条 */
 .recent-chip {
-  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
   background: var(--color-bg-elevated);
@@ -2045,8 +2019,7 @@ body {
 .recent-chip:hover {
   border-color: color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
   background: var(--state-hover-bg);
-  transform: translateY(-1px) scale(1.02);
-  box-shadow: var(--shadow-sm);
+  color: var(--color-text);
 }
 
 .recent-chip:active {
@@ -2065,8 +2038,13 @@ body {
   margin-bottom: 0 !important;
 }
 
-.ant-modal-body {
+.ant-modal:not(.settings-modal) .ant-modal-body {
   padding: 20px 24px !important;
+}
+
+/* 设置弹窗的外壳自带内边距；全局 body padding 会把贴边设计的卡片挤进 24px 里 */
+.settings-modal .ant-modal-body {
+  padding: 0 !important;
 }
 
 .ant-modal-footer {
@@ -2083,7 +2061,7 @@ body {
    这里清零会让高亮块贴着弹窗左缘、离右侧卡片却空出一大截 */
 .settings-menu.ant-menu .ant-menu-item {
   padding-inline: 12px 4px !important;
-  border-radius: 6px !important;
+  border-radius: var(--radius-md) !important;
   margin-block: 2px !important;
   transition: all 0.25s ease;
 }
@@ -2212,7 +2190,6 @@ body {
 .search-input-enhanced-focused {
   box-shadow: var(--shadow-glow);
   border-color: var(--color-primary);
-  transform: translateY(-1px);
 }
 
 /* 按钮主要操作发光 */
@@ -2234,15 +2211,15 @@ body {
 }
 
 .btn-primary-glow:hover::before {
-  opacity: 0.35;
+  opacity: 0;
 }
 
 .btn-primary-glow:hover {
-  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
 
 .btn-primary-glow:active {
-  transform: translateY(0) scale(0.98);
+  box-shadow: none;
 }
 
 /* ============================================
@@ -2516,7 +2493,7 @@ body {
    ============================================ */
 
 /* 字体大小层级 */
-.text-xs { font-size: 11px; line-height: 1.5; }
+.text-xs { font-size: 12px; line-height: 1.5; }
 .text-sm { font-size: 12px; line-height: 1.5; }
 .text-base { font-size: 13px; line-height: 1.6; }
 .text-lg { font-size: 14px; line-height: 1.5; }
@@ -2541,7 +2518,7 @@ body {
 
 /* 标题样式 */
 .heading-xs {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.5px;
   text-transform: uppercase;
@@ -2580,7 +2557,7 @@ body {
 
 /* 辅助文字 */
 .caption {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   font-weight: 400;
   letter-spacing: 0.2px;
@@ -2654,7 +2631,7 @@ body {
 }
 .cm-panel.cm-search label {
   color: var(--color-text-tertiary) !important;
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
 /* 补全弹窗 */
@@ -2798,6 +2775,12 @@ body {
   outline: none;
 }
 
+/* 键盘焦点统一可见（鼠标点击不触发），补齐 icon 按钮/自定义可点区域的可达性 */
+:where(button, a, [role="button"], [role="menuitem"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-primary) 70%, transparent);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -2922,9 +2905,9 @@ body {
 /* ==================== 设置弹窗：统一外壳包右侧悬浮卡片 ==================== */
 .settings-modal-shell {
   display: flex;
-  height: 540px;
+  height: min(620px, calc(100vh - 160px));
   background: var(--color-bg-elevated);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   overflow: hidden;
 }
 
@@ -2951,7 +2934,7 @@ body {
   min-width: 0;
   margin: 6px 6px 6px 0;
   padding: 20px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--color-bg-container);
   border: 1px solid var(--hairline-border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
@@ -2966,7 +2949,7 @@ body {
   padding: 0 !important;
   overflow: hidden;
   background: var(--color-bg-elevated) !important;
-  border-radius: 12px !important;
+  border-radius: var(--radius-xl) !important;
 }
 
 .settings-modal .ant-modal-close {
@@ -3012,6 +2995,17 @@ body {
 .dual-pane-resizer:hover::before,
 .dual-pane-root.is-resizing .dual-pane-resizer::before {
   background: var(--color-primary);
+}
+
+.dual-pane-resizer:focus-visible::before {
+  background: var(--color-primary);
+  width: 2px;
+  left: 2px;
+}
+
+.file-list-container:focus-visible {
+  outline-offset: -2px;
+  border-radius: 4px;
 }
 
 .dual-pane-col {

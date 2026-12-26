@@ -97,6 +97,17 @@ function AppWithSplash() {
 
   useWindowState()
 
+  // React 的启动画面已经挂载，立刻淡出静态预加载层：
+  // 否则 #preloader（z-index 99999）会一直盖住 SplashScreen（9999），
+  // 精心写的步骤动画只在末尾淡出时闪现一帧。
+  useEffect(() => {
+    const preloader = document.getElementById('preloader')
+    if (!preloader) return
+    preloader.classList.add('fade-out')
+    const timer = setTimeout(() => preloader.remove(), 300)
+    return () => clearTimeout(timer)
+  }, [])
+
   useEffect(() => {
     const safetyTimer = setTimeout(() => {
       const el = document.getElementById('preloader')
