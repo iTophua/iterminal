@@ -144,7 +144,7 @@ async fn create_sftp_connection(
     let EstablishedSession {
         handle,
         jumps: _,
-    } = super::ssh::establish_session(connection, super::host_key::app_policy(), None)
+    } = super::ssh::establish_session(connection, super::host_key::app_policy(), None, None)
             .await
             .map_err(|e| {
                 format!(
@@ -1737,18 +1737,17 @@ pub async fn compress_file(
     source_path: String,
     output_path: String,
 ) -> Result<bool, String> {
-    let sessions = super::ssh::SESSIONS.read().await;
-    let session = sessions
-        .get(&connection_id)
-        .ok_or("SSH session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("Failed to open channel: {}", e))?;
-    drop(sessions);
+    let handle = {
+        let sessions = super::ssh::SESSIONS.read().await;
+        sessions
+            .get(&connection_id)
+            .ok_or("SSH session not found")?
+            .handle
+            .clone()
+    };
+    let mut channel = super::ssh::open_channel_session(&handle).await?;
 
-    let command = format!("tar -czf \"{}\" \"{}\"", output_path, source_path);
+    let command = build_compress_command(&source_path, &output_path);
     channel
         .exec(true, command)
         .await
@@ -1785,78 +1784,87 @@ pub async fn compress_file(
     Ok(true)
 }
 
+/// 远程压缩命令。所有路径都经过 shell_quote，`--` 防止以 - 开头的路径被当成 tar 选项。
+fn build_compress_command(source_path: &str, output_path: &str) -> String {
+    format!(
+        "tar -czf {} -- {}",
+        shell_quote(output_path),
+        shell_quote(source_path)
+    )
+}
+
+/// 解压后的目标文件路径：`<target_dir>/<输出文件名>`。
+fn extract_dest_path(target_dir: &str, output_name: &str) -> String {
+    format!("{}/{}", target_dir.trim_end_matches('/'), output_name)
+}
+
+/// 远程解压命令。路径/输出文件名全部 shell_quote，不做未转义的字符串拼接。
+fn build_extract_command(file_path: &str, target_dir: &str) -> Result<String, String> {
+    let q_dir = shell_quote(target_dir);
+    let q_file = shell_quote(file_path);
+    let mkdir = format!("mkdir -p -- {}", q_dir);
+
+    let command = if file_path.ends_with(".tar.gz") || file_path.ends_with(".tgz") {
+        format!("{} && tar -xzf {} -C {}", mkdir, q_file, q_dir)
+    } else if file_path.ends_with(".tar.bz2") || file_path.ends_with(".tbz2") {
+        format!("{} && tar -xjf {} -C {}", mkdir, q_file, q_dir)
+    } else if file_path.ends_with(".tar.xz") || file_path.ends_with(".txz") {
+        format!("{} && tar -xJf {} -C {}", mkdir, q_file, q_dir)
+    } else if file_path.ends_with(".tar") {
+        format!("{} && tar -xf {} -C {}", mkdir, q_file, q_dir)
+    } else if file_path.ends_with(".zip") {
+        format!("{} && unzip -o {} -d {}", mkdir, q_file, q_dir)
+    } else if file_path.ends_with(".gz") {
+        let output_file = file_path.trim_end_matches(".gz");
+        let output_name = output_file.rsplit('/').next().unwrap_or("file");
+        format!(
+            "{} && gunzip -c {} > {}",
+            mkdir,
+            q_file,
+            shell_quote(&extract_dest_path(target_dir, output_name))
+        )
+    } else if file_path.ends_with(".bz2") {
+        let output_file = file_path.trim_end_matches(".bz2");
+        let output_name = output_file.rsplit('/').next().unwrap_or("file");
+        format!(
+            "{} && bunzip2 -c {} > {}",
+            mkdir,
+            q_file,
+            shell_quote(&extract_dest_path(target_dir, output_name))
+        )
+    } else if file_path.ends_with(".xz") {
+        let output_file = file_path.trim_end_matches(".xz");
+        let output_name = output_file.rsplit('/').next().unwrap_or("file");
+        format!(
+            "{} && xz -dc {} > {}",
+            mkdir,
+            q_file,
+            shell_quote(&extract_dest_path(target_dir, output_name))
+        )
+    } else {
+        return Err("不支持的压缩格式".to_string());
+    };
+
+    Ok(command)
+}
+
 #[tauri::command]
 pub async fn extract_file(
     connection_id: String,
     file_path: String,
     target_dir: String,
 ) -> Result<bool, String> {
-    let sessions = super::ssh::SESSIONS.read().await;
-    let session = sessions
-        .get(&connection_id)
-        .ok_or("SSH session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("Failed to open channel: {}", e))?;
-    drop(sessions);
-
-    let command = if file_path.ends_with(".tar.gz") || file_path.ends_with(".tgz") {
-        format!(
-            "mkdir -p \"{}\" && tar -xzf \"{}\" -C \"{}\"",
-            target_dir, file_path, target_dir
-        )
-    } else if file_path.ends_with(".tar.bz2") || file_path.ends_with(".tbz2") {
-        format!(
-            "mkdir -p \"{}\" && tar -xjf \"{}\" -C \"{}\"",
-            target_dir, file_path, target_dir
-        )
-    } else if file_path.ends_with(".tar.xz") || file_path.ends_with(".txz") {
-        format!(
-            "mkdir -p \"{}\" && tar -xJf \"{}\" -C \"{}\"",
-            target_dir, file_path, target_dir
-        )
-    } else if file_path.ends_with(".tar") {
-        format!(
-            "mkdir -p \"{}\" && tar -xf \"{}\" -C \"{}\"",
-            target_dir, file_path, target_dir
-        )
-    } else if file_path.ends_with(".zip") {
-        format!(
-            "mkdir -p \"{}\" && unzip -o \"{}\" -d \"{}\"",
-            target_dir, file_path, target_dir
-        )
-    } else if file_path.ends_with(".gz") {
-        let output_file = file_path.trim_end_matches(".gz");
-        format!(
-            "mkdir -p \"{}\" && gunzip -c \"{}\" > \"{}/{}\"",
-            target_dir,
-            file_path,
-            target_dir,
-            output_file.rsplit('/').next().unwrap_or("file")
-        )
-    } else if file_path.ends_with(".bz2") {
-        let output_file = file_path.trim_end_matches(".bz2");
-        format!(
-            "mkdir -p \"{}\" && bunzip2 -c \"{}\" > \"{}/{}\"",
-            target_dir,
-            file_path,
-            target_dir,
-            output_file.rsplit('/').next().unwrap_or("file")
-        )
-    } else if file_path.ends_with(".xz") {
-        let output_file = file_path.trim_end_matches(".xz");
-        format!(
-            "mkdir -p \"{}\" && xz -dc \"{}\" > \"{}/{}\"",
-            target_dir,
-            file_path,
-            target_dir,
-            output_file.rsplit('/').next().unwrap_or("file")
-        )
-    } else {
-        return Err("不支持的压缩格式".to_string());
+    let handle = {
+        let sessions = super::ssh::SESSIONS.read().await;
+        sessions
+            .get(&connection_id)
+            .ok_or("SSH session not found")?
+            .handle
+            .clone()
     };
+    let mut channel = super::ssh::open_channel_session(&handle).await?;
+
+    let command = build_extract_command(&file_path, &target_dir)?;
 
     channel
         .exec(true, command)
@@ -2004,7 +2012,7 @@ pub async fn upload_file_sync(
 
 /// 单引号转义：把路径安全地包进 shell 单引号。
 /// 单引号内的单引号用 '\'' 结束当前引号、转义单引号、再重新开引号。
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     let escaped = s.replace('\'', "'\\''");
     format!("'{}'", escaped)
 }
@@ -2401,6 +2409,19 @@ pub struct SearchResult {
     pub modified: String,
 }
 
+/// 远程搜索命令：优先 `find`，没有 `find` 时退回 `ls -R` + `grep`。
+/// 路径 / 模式全部经过 shell_quote；`find`/`ls` 前加 `--`，`grep` 用 `-e` 传模式，
+/// 防止以 `-` 开头的参数被当成选项。`find -iname` 收到的是包在单引号里的字面量 glob。
+fn build_search_command(path: &str, pattern: &str, max: u32) -> String {
+    let q_path = shell_quote(path);
+    let q_glob = shell_quote(&format!("*{}*", pattern));
+    let q_pattern = shell_quote(pattern);
+    format!(
+        "command -v find >/dev/null 2>&1 && find -- {} -iname {} 2>/dev/null | head -n {} || ls -R -- {} 2>/dev/null | grep -i -e {} | head -n {}",
+        q_path, q_glob, max, q_path, q_pattern, max
+    )
+}
+
 #[tauri::command]
 pub async fn search_files(
     connection_id: String,
@@ -2408,26 +2429,18 @@ pub async fn search_files(
     pattern: String,
     max_results: Option<u32>,
 ) -> Result<Vec<SearchResult>, String> {
-    let sessions = super::ssh::SESSIONS.read().await;
-    let session = sessions
-        .get(&connection_id)
-        .ok_or("SSH session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("Failed to open channel: {}", e))?;
-    drop(sessions);
+    let handle = {
+        let sessions = super::ssh::SESSIONS.read().await;
+        sessions
+            .get(&connection_id)
+            .ok_or("SSH session not found")?
+            .handle
+            .clone()
+    };
+    let mut channel = super::ssh::open_channel_session(&handle).await?;
 
     let max = max_results.unwrap_or(100);
-    let escaped_pattern = pattern.replace('"', "\\\"").replace('\'', "'\\''");
-    let escaped_path = path.replace('"', "\\\"").replace('\'', "'\\''");
-
-    // 尝试使用 find，如果不存在则使用 ls -R 作为替代
-    let command = format!(
-        r#"command -v find >/dev/null 2>&1 && find "{}" -iname "*{}*" 2>/dev/null | head -n {} || ls -R "{}" 2>/dev/null | grep -i "{}" | head -n {}"#,
-        escaped_path, escaped_pattern, max, escaped_path, escaped_pattern, max
-    );
+    let command = build_search_command(&path, &pattern, max);
 
     eprintln!("[search_files] Executing command: {}", command);
 
@@ -2902,5 +2915,148 @@ mod tests {
         assert_eq!(resume_offset(Some(&marker), 1000, Some(1700000000), 400), Some(400));
         let marker = PartialMarker { source_size: 1000, source_mtime: Some(1700000000) };
         assert_eq!(resume_offset(Some(&marker), 1000, None, 400), Some(400));
+    }
+
+    // ============ 远程命令的 shell 转义 ============
+
+    fn nasty_paths() -> Vec<&'static str> {
+        vec![
+            "/tmp/with space/file.tar.gz",
+            "/tmp/it's a file.tar.gz",
+            "/tmp/double\"quote.tar.gz",
+            "/tmp/$(touch /tmp/iterminal-pwned).tar.gz",
+            "/tmp/`touch /tmp/iterminal-pwned-2`.tar.gz",
+            "$HOME/.ssh/config",
+            "/tmp/line\nbreak.tar.gz",
+            "-rf --help",
+            "/tmp/'quoted' \"both\" $HOME `id` $(echo hi).tar.gz",
+        ]
+    }
+
+    #[cfg(unix)]
+    fn sh_syntax_ok(cmd: &str) -> bool {
+        std::process::Command::new("sh")
+            .arg("-n")
+            .arg("-c")
+            .arg(cmd)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_shell_quote_roundtrips_through_real_shell() {
+        for path in nasty_paths() {
+            let quoted = shell_quote(path);
+            assert!(quoted.starts_with('\'') && quoted.ends_with('\''));
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {}", quoted))
+                .output()
+                .expect("run sh");
+            assert!(out.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).as_ref(),
+                path,
+                "path: {:?}",
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn test_compress_command_quotes_paths() {
+        let src = "/tmp/a b/it's $(touch /tmp/iterminal-pwned) `id` $HOME\nnext.tar.gz";
+        let out = "/tmp/out \"q\" 'z'.tar.gz";
+        let cmd = build_compress_command(src, out);
+        assert!(cmd.starts_with("tar -czf "));
+        assert!(cmd.contains(&shell_quote(out)));
+        assert!(cmd.contains(&shell_quote(src)));
+        assert!(cmd.contains(" -- "));
+        // 前导 - 的源路径放在 -- 之后，不会被当成 tar 选项
+        let dash = build_compress_command("-rf /", "-out.tgz");
+        assert!(dash.contains(&format!(" -- {}", shell_quote("-rf /"))));
+        #[cfg(unix)]
+        assert!(sh_syntax_ok(&cmd));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_compress_command_reaches_tar_as_literal_arguments() {
+        let src = "/tmp/a b/it's $(touch /tmp/iterminal-pwned) `id` $HOME";
+        let out = "/tmp/out \"q\" 'z'.tar.gz";
+        let cmd = build_compress_command(src, out);
+        // 用 shell 函数接住 tar，只打印收到的 argv（\0 分隔），不真正执行
+        let script = format!("tar() {{ printf '%s\\0' \"$@\"; }}; {}", cmd);
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("run sh");
+        assert!(output.status.success());
+        let args: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(args, vec!["-czf", out, "--", src]);
+        assert!(!std::path::Path::new("/tmp/iterminal-pwned").exists());
+    }
+
+    #[test]
+    fn test_extract_command_quotes_all_paths() {
+        let dir = "/tmp/ex tract/it's $(touch /tmp/pwned)";
+        let file = "/tmp/arch \"q\" $(id).tar.gz";
+        let cmd = build_extract_command(file, dir).unwrap();
+        assert!(cmd.contains(&format!("mkdir -p -- {}", shell_quote(dir))));
+        assert!(cmd.contains(&format!(
+            "tar -xzf {} -C {}",
+            shell_quote(file),
+            shell_quote(dir)
+        )));
+        #[cfg(unix)]
+        assert!(sh_syntax_ok(&cmd));
+
+        for ext in ["tar.bz2", "tar.xz", "tar", "zip", "gz", "bz2", "xz"] {
+            let f = format!("/tmp/arch 'x' $(id).{}", ext);
+            let c = build_extract_command(&f, dir).unwrap();
+            assert!(c.contains(&shell_quote(&f)), "ext={}: {}", ext, c);
+            assert!(c.contains(&shell_quote(dir)), "ext={}: {}", ext, c);
+            #[cfg(unix)]
+            assert!(sh_syntax_ok(&c), "ext={}: {}", ext, c);
+        }
+
+        // 单文件压缩：`<target>/<去掉扩展名的文件名>` 也要转义
+        let gz = build_extract_command("/tmp/data $(id).txt.gz", dir).unwrap();
+        assert!(gz.contains(&shell_quote(&format!("{}/data $(id).txt", dir))));
+    }
+
+    #[test]
+    fn test_extract_command_rejects_unknown_format() {
+        assert!(build_extract_command("/tmp/file.rar", "/tmp/out").is_err());
+    }
+
+    #[test]
+    fn test_search_command_quotes_path_and_pattern() {
+        let path = "/home/u/a b/it's $(touch /tmp/pwned)";
+        let pattern = "*.log $(id) `id`; rm -rf /";
+        let cmd = build_search_command(path, &pattern, 50);
+        assert!(cmd.contains(&format!(
+            "find -- {} -iname {}",
+            shell_quote(path),
+            shell_quote(&format!("*{}*", pattern))
+        )));
+        assert!(cmd.contains(&format!("ls -R -- {}", shell_quote(path))));
+        assert!(cmd.contains(&format!("grep -i -e {}", shell_quote(pattern))));
+        assert!(cmd.contains("head -n 50"));
+        #[cfg(unix)]
+        assert!(sh_syntax_ok(&cmd));
+
+        // 前导 - 的路径 / 模式不会被当成选项
+        let cmd2 = build_search_command("-weird", "-name", 10);
+        assert!(cmd2.contains("find -- '-weird'"));
+        assert!(cmd2.contains("ls -R -- '-weird'"));
+        assert!(cmd2.contains("grep -i -e '-name'"));
     }
 }

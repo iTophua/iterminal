@@ -98,17 +98,24 @@ pub struct CommandResult {
     pub output_truncated: bool,
 }
 
-/// SSH 客户端回调。目前只负责主机密钥校验，见 host_key.rs
+/// SSH 客户端回调：主机密钥校验（见 host_key.rs）与 `-R` 远程转发的入站 channel
 pub struct SshClientHandler {
     host: String,
     port: u16,
     policy: HostKeyPolicy,
     /// 需要用户确认的主机密钥放这里；随后建连失败，由调用方取出交给界面
     challenge: Arc<std::sync::Mutex<Option<HostKeyChallenge>>>,
+    /// 主连接在 SESSIONS 里的 id；远程转发据此把入站 channel 对应回转发目标
+    connection_id: Option<String>,
 }
 
 impl SshClientHandler {
-    pub fn new(host: String, port: u16, policy: HostKeyPolicy) -> (Self, HostKeyReport) {
+    pub fn new(
+        host: String,
+        port: u16,
+        policy: HostKeyPolicy,
+        connection_id: Option<String>,
+    ) -> (Self, HostKeyReport) {
         let report = HostKeyReport::default();
         (
             Self {
@@ -116,6 +123,7 @@ impl SshClientHandler {
                 port,
                 policy,
                 challenge: report.0.clone(),
+                connection_id,
             },
             report,
         )
@@ -138,6 +146,30 @@ impl Handler for SshClientHandler {
             report,
         )
         .await)
+    }
+
+    /// 服务器为 `-R` 远程转发打开了一个 forwarded-tcpip channel：交给 port_forward
+    /// 模块按 (connection_id, 端口) 找本机目标并桥接。该函数只 spawn 任务就返回，
+    /// 不会阻塞 SSH 会话循环。
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<russh::client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        originator_address: &str,
+        originator_port: u32,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        super::port_forward::handle_forwarded_tcpip(
+            self.connection_id.as_deref(),
+            channel,
+            connected_address,
+            connected_port,
+            originator_address,
+            originator_port,
+        )
+        .await;
+        Ok(())
     }
 }
 
@@ -197,11 +229,57 @@ pub(crate) async fn fetch_host_key(host: &str, port: u16) -> Result<russh::keys:
         .ok_or_else(|| "服务器没有返回主机密钥".to_string())
 }
 
+/// 共享的 SSH 客户端句柄。russh 的 `Handle` 有些方法（如 `tcpip_forward`）需要
+/// `&mut self`，而同一连接会被多个任务并发使用（终端、监控、端口转发），
+/// 所以用 tokio Mutex 包一层。调用方只短暂加锁拿到 channel/发请求，随后立刻释放。
+pub type SharedSshHandle = Arc<tokio::sync::Mutex<Handle<SshClientHandler>>>;
+
 pub struct SshSession {
-    pub handle: Arc<Handle<SshClientHandler>>,
+    pub handle: SharedSshHandle,
     pub connection: SSHConnection,
     /// 经跳板机连接时持有的跳板链，见 EstablishedSession
     pub jumps: Vec<Arc<Handle<SshClientHandler>>>,
+}
+
+/// 打开 channel 时等待「锁 + 服务器确认」的上限。
+///
+/// `Handle` 被共享互斥锁包住是 russh 强制的（`tcpip_forward(&mut self)` 需要 `&mut`），
+/// 代价是同一连接上的 channel 打开会排队：持锁期间要等服务器回 ChannelOpenConfirmation。
+/// 网络分区时这个等待不会自己结束，所以整体限时，超时即释放锁并报错，
+/// 避免一个卡住的打开把后面所有操作（新开终端、监控轮询、断开）一起拖死。
+pub(crate) const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 打开一个 session channel（限时，见 [`CHANNEL_OPEN_TIMEOUT`]）。
+/// 调用方拿到 channel 后锁已释放，后续 exec / PTY / 数据传输不再占用 handle。
+pub(crate) async fn open_channel_session(
+    handle: &SharedSshHandle,
+) -> Result<russh::Channel<russh::client::Msg>, String> {
+    tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, async {
+        handle.lock().await.channel_open_session().await
+    })
+    .await
+    .map_err(|_| "打开 SSH channel 超时，请检查网络或重新连接".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// 打开一个 direct-tcpip channel（本地转发 / 跳板机用，限时）。
+pub(crate) async fn open_channel_direct_tcpip(
+    handle: &SharedSshHandle,
+    host: impl Into<String>,
+    port: u32,
+    originator_address: impl Into<String>,
+    originator_port: u32,
+) -> Result<russh::Channel<russh::client::Msg>, String> {
+    tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, async {
+        handle
+            .lock()
+            .await
+            .channel_open_direct_tcpip(host, port, originator_address, originator_port)
+            .await
+    })
+    .await
+    .map_err(|_| "打开 SSH 转发 channel 超时，请检查网络或重新连接".to_string())?
+    .map_err(|e| e.to_string())
 }
 
 pub struct ShellSession {
@@ -296,12 +374,23 @@ fn connect_error(report: &HostKeyReport, error: Option<&anyhow::Error>) -> Strin
 /// 建立 SSH 连接并完成认证，不登记到 SESSIONS。
 /// 终端连接、测试连接、SFTP 的独立连接都走这里——主机密钥校验和认证方式只有这一份实现。
 /// app 用来在需要用户回答验证提问时通知界面；传 None 则这类提问直接报错
+/// connection_id 只有主连接传 Some(id)（-R 远程转发用它匹配入站 channel）；
+/// 测试连接、SFTP 独立连接和跳板机递归都传 None。
 pub(crate) async fn establish_session(
     connection: &SSHConnection,
     policy: HostKeyPolicy,
     app: Option<&AppHandle>,
+    connection_id: Option<&str>,
 ) -> Result<EstablishedSession, String> {
-    establish_session_inner(connection.clone(), policy, 0, Vec::new(), app).await
+    establish_session_inner(
+        connection.clone(),
+        policy,
+        0,
+        Vec::new(),
+        app,
+        connection_id.map(str::to_owned),
+    )
+    .await
 }
 
 /// path 是这一路连接正在使用的跳板机 id，用来发现 A→B→A 这样的环。
@@ -313,12 +402,14 @@ async fn establish_session_inner(
     depth: usize,
     path: Vec<String>,
     app: Option<&AppHandle>,
+    connection_id: Option<String>,
 ) -> Result<EstablishedSession, String> {
     let mut config = russh::client::Config::default();
     config.keepalive_interval = Some(Duration::from_secs(30));
     config.keepalive_max = 3;
     let config = Arc::new(config);
-    let (handler, report) = SshClientHandler::new(connection.host.clone(), connection.port, policy);
+    let (handler, report) =
+        SshClientHandler::new(connection.host.clone(), connection.port, policy, connection_id);
 
     let (connect_result, jumps) = match connection.jump_host_id.clone() {
         Some(jump_id) => {
@@ -334,6 +425,7 @@ async fn establish_session_inner(
                 depth + 1,
                 path,
                 app,
+                None,
             ))
             .await?;
 
@@ -734,7 +826,7 @@ pub(crate) async fn connect_ssh_with(
     }
 
     let EstablishedSession { handle, jumps } =
-        establish_session(&connection, policy, app.as_ref()).await?;
+        establish_session(&connection, policy, app.as_ref(), Some(&id)).await?;
 
     {
         let mut sessions = SESSIONS.write().await;
@@ -744,7 +836,7 @@ pub(crate) async fn connect_ssh_with(
         sessions.insert(
             id,
             SshSession {
-                handle: Arc::new(handle),
+                handle: Arc::new(tokio::sync::Mutex::new(handle)),
                 connection,
                 jumps,
             },
@@ -763,13 +855,29 @@ pub async fn disconnect_ssh(id: String) -> Result<bool, String> {
 pub(crate) async fn close_session(id: &str) {
     cleanup_connection(id).await;
 
-    if let Some(session) = SESSIONS.write().await.remove(id) {
-        let _ = session
-            .handle
-            .disconnect(Disconnect::ByApplication, "Disconnected", "en")
-            .await;
+    // 先移除会话（释放 SESSIONS 写锁）再锁 handle disconnect，避免持锁 await。
+    // 拿锁限时：连接假死时若某个 channel 打开正持锁等服务器确认，
+    // 这里不能跟着卡到 keepalive 判死（30s × 3）；超时就跳过显式 disconnect，
+    // 会话已从 SESSIONS 移除，Handle 引用释放后底层连接自然结束。
+    let session = SESSIONS.write().await.remove(id);
+    if let Some(session) = session {
+        let handle = session.handle.clone();
+        let disconnect = async {
+            handle
+                .lock()
+                .await
+                .disconnect(Disconnect::ByApplication, "Disconnected", "en")
+                .await
+        };
+        match tokio::time::timeout(DISCONNECT_LOCK_TIMEOUT, disconnect).await {
+            Ok(_) => {}
+            Err(_) => eprintln!("[ssh] 断开 {id} 时等待 handle 超时，跳过显式 disconnect"),
+        }
     }
 }
+
+/// 断开时等待 handle 锁 + disconnect 往返的上限
+const DISCONNECT_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// exec 默认超时：tail -f / journalctl -f 等不退出的命令会永久占用 channel
 /// （泄漏 session 配额、内存无限增长），超时后强制收 channel 返回已收到的输出。
@@ -828,14 +936,11 @@ async fn collect_channel_output(
 
 #[tauri::command]
 pub async fn execute_command(id: String, command: String) -> Result<CommandResult, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     channel
         .exec(true, command.as_str())
@@ -885,14 +990,11 @@ pub async fn execute_command_with_input(
     input: Option<String>,
 ) -> Result<CommandResult, String> {
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let sessions = SESSIONS.read().await;
-        let session = sessions.get(&id).ok_or("Session not found")?;
-        let mut channel = session
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
-        drop(sessions);
+        let handle = {
+            let sessions = SESSIONS.read().await;
+            sessions.get(&id).ok_or("Session not found")?.handle.clone()
+        };
+        let mut channel = open_channel_session(&handle).await?;
 
         channel
             .exec(true, command.as_str())
@@ -954,7 +1056,7 @@ pub(crate) async fn test_connection_with(
     let EstablishedSession {
         handle,
         jumps: _,
-    } = establish_session(&connection, policy, app.as_ref()).await?;
+    } = establish_session(&connection, policy, app.as_ref(), None).await?;
     let _ = handle
         .disconnect(Disconnect::ByApplication, "Test complete", "en")
         .await;
@@ -963,14 +1065,11 @@ pub(crate) async fn test_connection_with(
 
 #[tauri::command]
 pub async fn get_shell(id: String, app: AppHandle) -> Result<String, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     // 请求 PTY 时关闭 ECHO（终端模式 opcode 53），使 shell 启动时不回显 stdin。
     // 这样后端通过 data() 注入的 CWD 钩子脚本不会被回显到终端，注入后再用
@@ -1161,14 +1260,11 @@ pub async fn get_docker_shell(
     container_id: String,
     app: AppHandle,
 ) -> Result<String, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     channel
         .request_pty(true, "xterm", 80, 24, 0, 0, &[])
@@ -1176,7 +1272,10 @@ pub async fn get_docker_shell(
         .map_err(|e| e.to_string())?;
 
     // docker exec -it：进入容器交互。优先 bash，容器若无 bash 会报错（前端提示）
-    let exec_cmd = format!("docker exec -it {} bash", container_id);
+    let exec_cmd = format!(
+        "docker exec -it {} bash",
+        super::sftp::shell_quote(&container_id)
+    );
     channel.exec(true, exec_cmd.as_str()).await.map_err(|e| e.to_string())?;
 
     let (cancel_tx, mut cancel_rx) = oneshot::channel();
@@ -1369,14 +1468,11 @@ fn parse_disk_size(s: &str) -> u64 {
 
 #[tauri::command]
 pub async fn get_system_monitor(id: String) -> Result<MonitorData, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     let script = r#"
 echo "<<H>>";hostname
@@ -1582,14 +1678,11 @@ pub struct NetworkStats {
 
 #[tauri::command]
 pub async fn get_network_stats(id: String) -> Result<NetworkStats, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     channel
         .exec(true, "cat /proc/net/dev")
@@ -1661,14 +1754,11 @@ pub struct ProcessInfo {
 
 #[tauri::command]
 pub async fn list_processes(id: String) -> Result<Vec<ProcessInfo>, String> {
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     channel
         .exec(true, "ps aux --sort=-%mem | head -50")
@@ -1730,14 +1820,11 @@ pub async fn kill_process(id: String, pid: u32, signal: Option<String>) -> Resul
         return Err("Invalid signal name".to_string());
     }
 
-    let sessions = SESSIONS.read().await;
-    let session = sessions.get(&id).ok_or("Session not found")?;
-    let mut channel = session
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(sessions);
+    let handle = {
+        let sessions = SESSIONS.read().await;
+        sessions.get(&id).ok_or("Session not found")?.handle.clone()
+    };
+    let mut channel = open_channel_session(&handle).await?;
 
     let cmd = format!("kill -{} {}", sig, pid);
 
@@ -1882,5 +1969,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// channel 打开 / 断开都对「拿 handle 锁」整体限时：连接假死、别的操作正持锁等服务器确认时，
+    /// 这里必须按时返回而不是跟着卡到 keepalive 判死。用同类型的 Mutex 模拟被长期占用的 handle，
+    /// 验证的正是 open_channel_session / close_session 依赖的 tokio timeout 语义。
+    #[tokio::test]
+    async fn lock_timeout_returns_instead_of_hanging_when_handle_is_held() {
+        let held: std::sync::Arc<tokio::sync::Mutex<u8>> = std::sync::Arc::new(tokio::sync::Mutex::new(0));
+        // 另一个任务先把锁占住并在整个测试期间不释放
+        let holder = held.clone();
+        let hold_task = tokio::spawn(async move {
+            let _guard = holder.lock().await;
+            std::future::pending::<()>().await;
+        });
+        // 让持锁任务先跑起来
+        tokio::task::yield_now().await;
+
+        // 用很短的限时，测试不依赖真实等待几秒
+        let budget = Duration::from_millis(30);
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(budget, held.lock()).await;
+        assert!(result.is_err(), "锁被占用时必须超时返回，不能一直等");
+        assert!(started.elapsed() >= budget, "应当真的等满限时再返回");
+
+        // 超时的 future 被丢弃后没有残留 guard；持锁任务仍持有锁，
+        // 再等一次同样超时，说明第一次超时没有破坏锁状态。
+        let again = tokio::time::timeout(budget, held.lock()).await;
+        assert!(again.is_err());
+        hold_task.abort();
     }
 }
