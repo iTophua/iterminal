@@ -41,6 +41,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<ArrowLeftOutlined />}
+            aria-label="后退"
+            title={canGoBack ? '后退' : '没有可后退的历史记录'}
             onClick={onGoBack}
             disabled={!canGoBack}
             style={{ color: canGoBack ? 'var(--color-text-secondary)' : 'var(--color-text-quaternary)' }}
@@ -51,6 +53,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<ArrowRightOutlined />}
+            aria-label="前进"
+            title={canGoForward ? '前进' : '没有可前进的历史记录'}
             onClick={onGoForward}
             disabled={!canGoForward}
             style={{ color: canGoForward ? 'var(--color-text-secondary)' : 'var(--color-text-quaternary)' }}
@@ -61,6 +65,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<HomeOutlined />}
+            aria-label="主目录"
+            title="主目录"
             onClick={() => onNavigate('/home')}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -73,6 +79,7 @@ export function FileToolbar({
         value={currentPath}
         onChange={e => onPathChange(e.target.value)}
         onPressEnter={() => onNavigate(currentPath)}
+        aria-label="当前目录路径"
         style={{ flex: 1, fontFamily: 'monospace', fontSize: 12 }}
         allowClear
         autoCorrect="off"
@@ -85,6 +92,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<ReloadOutlined spin={loading} />}
+            aria-label="刷新"
+            title="刷新"
             onClick={onRefresh}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -94,6 +103,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={viewMode === 'tree' ? <UnorderedListOutlined /> : <PartitionOutlined />}
+            aria-label={viewMode === 'tree' ? '列表视图' : '树形视图'}
+            title={viewMode === 'tree' ? '列表视图' : '树形视图'}
             onClick={() => onViewModeChange(viewMode === 'tree' ? 'list' : 'tree')}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -103,6 +114,9 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={showHidden ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+            aria-label={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+            title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+            aria-pressed={showHidden}
             onClick={onToggleHidden}
             style={{ color: showHidden ? 'var(--color-primary)' : 'var(--color-text-secondary)' }}
           />
@@ -119,6 +133,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<FileAddOutlined />}
+            aria-label="新建文件"
+            title="新建文件"
             onClick={onNewFile}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -128,6 +144,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<FolderAddOutlined />}
+            aria-label="新建文件夹"
+            title="新建文件夹"
             onClick={onNewFolder}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -137,6 +155,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<UploadOutlined />}
+            aria-label="上传文件"
+            title="上传文件"
             onClick={onUpload}
             style={{ color: 'var(--color-text-secondary)' }}
           />
@@ -146,6 +166,8 @@ export function FileToolbar({
             size="small"
             type="text"
             icon={<CloudUploadOutlined />}
+            aria-label="上传文件夹"
+            title="上传文件夹"
             onClick={onUploadFolder}
             style={{ color: 'var(--color-text-secondary)' }}
           />

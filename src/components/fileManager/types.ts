@@ -92,6 +92,7 @@ export interface FileOperationState {
   searchVisible: boolean
   searchQuery: string
   searchResults: TreeNode[]
+  searchSubmittedQuery: string
   searchLoading: boolean
   extractVisible: boolean
   extractLoading: boolean

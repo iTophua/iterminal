@@ -12,6 +12,8 @@ import {
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { listSnippets, saveSnippet, deleteSnippet, type Snippet } from '../services/snippets'
 import { findInputPrompts } from '../utils/snippetVariables'
+import { useTerminalStore } from '../stores/terminalStore'
+import { terminalFontStack } from '../utils/terminalFont'
 
 interface SnippetsPanelProps {
   onClose: () => void
@@ -22,7 +24,9 @@ interface SnippetsPanelProps {
 }
 
 export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPanelProps) {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
+  // 命令预览跟随终端/app 字体设置，不再写死 Menlo
+  const codeFontFamily = useTerminalStore(s => terminalFontStack(s.terminalSettings.fontFamily))
   const [snippets, setSnippets] = useState<Snippet[]>([])
   const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
@@ -143,7 +147,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
   }, [form, editing, loadSnippets, message])
 
   const handleDelete = useCallback(async (id: string, title: string) => {
-    Modal.confirm({
+    modal.confirm({
       title: '删除片段',
       content: `确定删除「${title}」？`,
       okText: '删除',
@@ -159,7 +163,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
         }
       },
     })
-  }, [loadSnippets, message])
+  }, [loadSnippets, message, modal])
 
   return (
     <div style={{
@@ -184,10 +188,24 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
           <Tooltip title="新建片段">
-            <Button size="small" type="text" icon={<PlusOutlined />} onClick={() => handleEdit(null)} />
+            <Button
+              size="small"
+              type="text"
+              icon={<PlusOutlined />}
+              aria-label="新建片段"
+              title="新建片段"
+              onClick={() => handleEdit(null)}
+            />
           </Tooltip>
           <Tooltip title="关闭">
-            <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} />
+            <Button
+              size="small"
+              type="text"
+              icon={<CloseOutlined />}
+              aria-label="关闭片段库"
+              title="关闭片段库"
+              onClick={onClose}
+            />
           </Tooltip>
         </div>
       </div>
@@ -237,7 +255,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                     <span style={{ fontWeight: 500, color: 'var(--color-text)', fontSize: 13 }}>{s.title}</span>
-                    {s.category && <Tag style={{ margin: 0, fontSize: 11 }}>{s.category}</Tag>}
+                    {s.category && <Tag style={{ margin: 0, fontSize: 12 }}>{s.category}</Tag>}
                   </div>
                   <code style={{
                     display: 'block',
@@ -248,12 +266,12 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
                     borderRadius: 3,
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all',
-                    fontFamily: 'Menlo, Monaco, monospace',
+                    fontFamily: codeFontFamily,
                   }}>
                     {s.command}
                   </code>
                   {s.description && (
-                    <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
                       {s.description}
                     </div>
                   )}
@@ -261,16 +279,46 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
               </div>
               <div style={{ display: 'flex', gap: 2, marginTop: 6, justifyContent: 'flex-end' }}>
                 <Tooltip title="插入终端">
-                  <Button size="small" type="text" icon={<ThunderboltOutlined />} onClick={() => handleInsert(s.command)} disabled={!onInsert} />
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ThunderboltOutlined />}
+                    aria-label="插入终端"
+                    title={onInsert ? '插入终端' : '当前环境不支持插入终端'}
+                    onClick={() => handleInsert(s.command)}
+                    disabled={!onInsert}
+                  />
                 </Tooltip>
                 <Tooltip title="复制">
-                  <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => handleCopy(s.command)} />
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CopyOutlined />}
+                    aria-label="复制片段命令"
+                    title="复制"
+                    onClick={() => handleCopy(s.command)}
+                  />
                 </Tooltip>
                 <Tooltip title="编辑">
-                  <Button size="small" type="text" icon={<EditOutlined />} onClick={() => handleEdit(s)} />
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<EditOutlined />}
+                    aria-label="编辑片段"
+                    title="编辑"
+                    onClick={() => handleEdit(s)}
+                  />
                 </Tooltip>
                 <Tooltip title="删除">
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => handleDelete(s.id, s.title)} />
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    icon={<DeleteOutlined />}
+                    aria-label="删除片段"
+                    title="删除"
+                    onClick={() => handleDelete(s.id, s.title)}
+                  />
                 </Tooltip>
               </div>
             </div>
@@ -296,7 +344,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
           onInsert?.(command)
           message.success('已插入终端')
         }}
-        destroyOnClose
+        destroyOnHidden
       >
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
           这个片段有需要你填写的地方：
@@ -318,7 +366,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
         onCancel={() => setEditVisible(false)}
         okText="保存"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
           <Form.Item name="title" label="标题" rules={[{ required: true, message: '请输入标题' }]}>

@@ -46,7 +46,7 @@ export default function AuthQuestionListener() {
       okText="提交"
       cancelText="取消"
       closable={false}
-      maskClosable={false}
+      mask={{ closable: false }}
       onCancel={() => void answer(null)}
       onOk={() =>
         void answer((question?.prompts ?? []).map((_, i) => String(form.getFieldValue(`q${i}`) ?? '')))

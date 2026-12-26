@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useMemo } from 'react'
-import { EditorState, type Extension } from '@codemirror/state'
+import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
+import { EditorState, Compartment, type Extension } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { indentOnInput, bracketMatching, foldGutter, indentUnit } from '@codemirror/language'
@@ -21,6 +21,8 @@ import { lintGutter } from '@codemirror/lint'
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { useThemeStore } from '../stores/themeStore'
+import { useTerminalStore } from '../stores/terminalStore'
+import { terminalFontStack } from '../utils/terminalFont'
 
 // 语言包按需加载：启动时不 import 任何语言包，打开文件时按扩展名动态 import。
 // 这样 vite 会把每个语言包拆成独立 chunk，降低 WebContent 空闲内存。
@@ -119,17 +121,15 @@ interface CodeEditorProps {
   style?: React.CSSProperties
 }
 
-/** 亮色主题：用项目 CSS 变量 */
+/** 亮色主题：用项目 CSS 变量（字体由字体 Compartment 统一提供，跟随终端设置） */
 const lightTheme = EditorView.theme({
   '&': {
     backgroundColor: 'var(--color-bg-container)',
     color: 'var(--color-text)',
     height: '100%',
-    fontSize: '13px',
   },
   '.cm-content': {
     caretColor: 'var(--color-primary)',
-    fontFamily: 'Menlo, Monaco, "Courier New", monospace',
   },
   '.cm-gutters': {
     backgroundColor: 'var(--color-bg-container)',
@@ -138,10 +138,10 @@ const lightTheme = EditorView.theme({
     borderRight: '1px solid var(--color-border)',
   },
   '.cm-activeLine': {
-    backgroundColor: 'var(--color-fill, rgba(128,128,128,0.06))',
+    backgroundColor: 'var(--color-fill)',
   },
   '.cm-activeLineGutter': {
-    backgroundColor: 'var(--color-fill, rgba(128,128,128,0.06))',
+    backgroundColor: 'var(--color-fill)',
     color: 'var(--color-text-secondary)',
   },
   '.cm-selectionBackground, ::selection': {
@@ -156,17 +156,17 @@ const lightTheme = EditorView.theme({
     borderLeftColor: 'var(--color-primary)',
   },
   '.cm-matchingBracket, .cm-nonmatchingBracket': {
-    backgroundColor: 'var(--color-fill, rgba(128,128,128,0.15))',
+    backgroundColor: 'var(--color-fill)',
     outline: '1px solid var(--color-border)',
   },
   '.cm-searchMatch': {
-    backgroundColor: 'rgba(255, 213, 0, 0.3)',
+    backgroundColor: 'color-mix(in srgb, var(--color-warning) 32%, transparent)',
   },
   '.cm-searchMatch-selected': {
-    backgroundColor: 'rgba(255, 165, 0, 0.5)',
+    backgroundColor: 'color-mix(in srgb, var(--color-warning) 55%, transparent)',
   },
   '.cm-foldPlaceholder': {
-    backgroundColor: 'var(--color-fill, rgba(128,128,128,0.1))',
+    backgroundColor: 'var(--color-fill)',
     border: 'none',
     color: 'var(--color-text-tertiary)',
   },
@@ -190,11 +190,13 @@ export default function CodeEditor({
 
   const appTheme = useThemeStore(s => s.appTheme)
   const isDark = appTheme === 'dark'
+  const terminalFontFamily = useTerminalStore(s => s.terminalSettings.fontFamily)
 
   // 语言扩展异步加载：打开文件时按扩展名动态 import 对应语言包（首次 <50ms，带缓存）
   const [langExtensions, setLangExtensions] = useState<Extension[]>([])
   useEffect(() => {
     let cancelled = false
+    setLangExtensions([])
     loadLanguageExtension(language).then(exts => {
       if (!cancelled) setLangExtensions(exts)
     })
@@ -202,7 +204,7 @@ export default function CodeEditor({
   }, [language])
 
   // 自定义快捷键：Cmd/Ctrl+S 保存
-  // 用 ref 读最新 onSave，keymap 只建一次避免 editor 重建
+  // 用 ref 读最新 onSave，keymap 只建一次
   const saveKeymap = useMemo(() => {
     return [
       keymap.of([
@@ -218,60 +220,87 @@ export default function CodeEditor({
     ]
   }, [])
 
+  // 动态扩展各用一个 Compartment：语言包异步到达 / 主题 / 字体 / 只读变化时只 reconfigure，
+  // 不销毁重建 EditorView —— 否则异步语言包一到就会把刚输入的内容、光标和撤销历史一起重置
+  const compartments = useMemo(() => ({
+    language: new Compartment(),
+    theme: new Compartment(),
+    font: new Compartment(),
+    readOnly: new Compartment(),
+  }), [])
+
+  const themeExtension = useMemo<Extension>(() => (isDark ? oneDark : lightTheme), [isDark])
+
+  // 编辑器字体跟随终端字体设置（内置 Maple Mono + 所选字体），字号统一 13px
+  const fontExtension = useMemo<Extension>(() => {
+    const fontFamily = terminalFontStack(terminalFontFamily)
+    return EditorView.theme({
+      '&': { fontSize: '13px' },
+      '.cm-scroller': { fontFamily },
+      '.cm-content': { fontFamily },
+    })
+  }, [terminalFontFamily])
+
+  // 动态配置的最新值：外部整篇替换 value 时要用当前语言/主题/字体/只读重建 state
+  const langExtensionsRef = useRef(langExtensions)
+  const themeExtensionRef = useRef(themeExtension)
+  const fontExtensionRef = useRef(fontExtension)
+  const readOnlyRef = useRef(readOnly)
+  langExtensionsRef.current = langExtensions
+  themeExtensionRef.current = themeExtension
+  fontExtensionRef.current = fontExtension
+  readOnlyRef.current = readOnly
+
+  const buildExtensions = useCallback((): Extension[] => [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    foldGutter(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    indentUnit.of('  '),
+    bracketMatching(),
+    closeBrackets(),
+    autocompletion(),
+    rectangularSelection(),
+    crosshairCursor(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    highlightSpecialChars(),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    compartments.language.of(langExtensionsRef.current),
+    EditorView.lineWrapping,
+    compartments.readOnly.of(EditorState.readOnly.of(readOnlyRef.current)),
+    // 更新监听：内容变化时回调
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged && onChangeRef.current) {
+        onChangeRef.current(update.state.doc.toString())
+      }
+    }),
+    // 快捷键
+    keymap.of([
+      indentWithTab,
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...completionKeymap,
+    ]),
+    ...saveKeymap,
+    history(),
+    lintGutter(),
+    compartments.theme.of(themeExtensionRef.current),
+    compartments.font.of(fontExtensionRef.current),
+  ], [compartments, saveKeymap])
+
+  // 创建 editor：只在挂载时执行一次；后续变化全部走 Compartment.reconfigure
   useEffect(() => {
     if (!containerRef.current) return
 
-    const extensions: Extension[] = [
-      lineNumbers(),
-      highlightActiveLineGutter(),
-      foldGutter(),
-      drawSelection(),
-      dropCursor(),
-      EditorState.allowMultipleSelections.of(true),
-      indentOnInput(),
-      indentUnit.of('  '),
-      bracketMatching(),
-      closeBrackets(),
-      autocompletion(),
-      rectangularSelection(),
-      crosshairCursor(),
-      highlightActiveLine(),
-      highlightSelectionMatches(),
-      highlightSpecialChars(),
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      ...langExtensions,
-      EditorView.lineWrapping,
-      EditorState.readOnly.of(readOnly),
-      // 更新监听：内容变化时回调
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && onChangeRef.current) {
-          onChangeRef.current(update.state.doc.toString())
-        }
-      }),
-      // 快捷键
-      keymap.of([
-        indentWithTab,
-        ...closeBracketsKeymap,
-        ...defaultKeymap,
-        ...searchKeymap,
-        ...historyKeymap,
-        ...completionKeymap,
-      ]),
-      ...saveKeymap,
-      history(),
-      lintGutter(),
-    ]
-
-    // 主题
-    if (isDark) {
-      extensions.push(oneDark)
-    } else {
-      extensions.push(lightTheme)
-    }
-
     const state = EditorState.create({
       doc: value,
-      extensions,
+      extensions: buildExtensions(),
     })
 
     const view = new EditorView({
@@ -284,21 +313,57 @@ export default function CodeEditor({
       view.destroy()
       viewRef.current = null
     }
-    // 只在 language/readOnly/isDark 变化时重建 editor
+    // 只在挂载时创建：初始值取首次渲染的 value，之后通过下面各 effect 同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language, readOnly, isDark, langExtensions, saveKeymap])
+  }, [buildExtensions])
 
-  // 外部 value 变化时同步到 editor（避免光标跳动：只在内容真正不同时更新）
+  // 语言包加载完成 / 切换文件语言：只替换语言扩展，保留文档、光标与撤销历史
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: compartments.language.reconfigure(langExtensions),
+    })
+  }, [langExtensions, compartments])
+
+  // 明暗主题切换
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: compartments.theme.reconfigure(themeExtension),
+    })
+  }, [themeExtension, compartments])
+
+  // 终端字体设置变化
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: compartments.font.reconfigure(fontExtension),
+    })
+  }, [fontExtension, compartments])
+
+  // 只读切换
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: compartments.readOnly.reconfigure(EditorState.readOnly.of(readOnly)),
+    })
+  }, [readOnly, compartments])
+
+  // 外部 value 变化时同步到 editor（自己输入触发的 onChange 回流不会走到这里，因为两者已相等）
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
     const currentValue = view.state.doc.toString()
-    if (currentValue !== value) {
-      view.dispatch({
-        changes: { from: 0, to: currentValue.length, insert: value },
-      })
-    }
-  }, [value])
+    if (currentValue === value) return
+    // 外部整篇替换（切换编辑文件 / 外部刷新）：重建 EditorState，连同 history() 一起清空。
+    // 不能只用 dispatch 替换文档：那个事务会进入撤销历史，切到文件 B 后按撤销
+    // 会把文件 A 的内容恢复进 B 的编辑器，再保存就写坏 B。EditorView 实例保留，不销毁 DOM。
+    view.setState(EditorState.create({ doc: value, extensions: buildExtensions() }))
+  }, [value, buildExtensions])
 
   return (
     <div

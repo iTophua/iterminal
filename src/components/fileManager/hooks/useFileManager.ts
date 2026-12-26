@@ -89,6 +89,14 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
       if (loadingPathsRef.current.has(path)) return
       loadingPathsRef.current.add(path)
 
+      // 导航 / 路径跳转 / 搜索定位到目录时清空旧选中项：
+      // 旧节点已不在当前目录，保留它会让 Delete / F2 / Enter 等快捷键作用到刚离开的旧文件
+      if (isRoot) {
+        setSelectedNode(null)
+        selectedNodeRef.current = null
+        setSelectedKeys([])
+      }
+
       if (isRoot && viewMode === 'list') {
         setLoading(true)
       }
@@ -136,7 +144,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         }
       }
     },
-    [connectionId, mapFilesToNodes, message, store, updateTreeData, viewMode]
+    [connectionId, mapFilesToNodes, message, selectedNodeRef, setSelectedKeys, setSelectedNode, store, updateTreeData, viewMode]
   )
 
   const loadDirectoryRef = useRef(loadDirectory)
@@ -251,7 +259,12 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         const node = findNodeByPath(treeDataRef.current, nodePath)
         if (node) {
           setSelectedNode(node)
+          selectedNodeRef.current = node
         }
+      } else {
+        // 取消选择时同步清空，避免 selectedNode / ref 残留导致右键、快捷键操作到旧文件
+        setSelectedNode(null)
+        selectedNodeRef.current = null
       }
     },
     [findNodeByPath]
@@ -268,6 +281,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
     selectedKeys,
     setSelectedKeys,
     selectedNode,
+    setSelectedNode,
     selectedNodeRef,
     selectedNodes,
     expandedKeys,

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Progress, Spin, Empty, Select, Button, Tooltip, Tabs, App, InputNumber, Switch, Badge } from 'antd'
+import { Progress, Spin, Empty, Select, Button, Tooltip, Tabs, App, InputNumber, Switch, Badge, Radio } from 'antd'
 import type { TabsProps } from 'antd'
 import {
   CloseOutlined,
@@ -12,6 +12,11 @@ import {
   StopOutlined,
   SettingOutlined,
   AlertOutlined,
+  DesktopOutlined,
+  ThunderboltOutlined,
+  DatabaseOutlined,
+  HddOutlined,
+  ExclamationCircleOutlined,
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -98,6 +103,8 @@ interface MonitorPanelProps {
 }
 
 const MAX_HISTORY_POINTS = 60
+/** 进程页自动刷新间隔（ps aux 比 CPU/内存采集重，单独低频轮询） */
+const PROCESS_REFRESH_MS = 10_000
 
 const formatMemory = (mb: number): string => {
   if (mb >= 1024) {
@@ -122,7 +129,7 @@ const formatBytes = (bytes: number): string => {
 const MonitorCard = ({ title, icon, children, alert }: { title: string; icon: React.ReactNode; children: React.ReactNode; alert?: boolean }) => (
   <div
     style={{
-      background: alert ? 'rgba(255, 77, 79, 0.1)' : 'var(--color-bg-spotlight)',
+      background: alert ? 'color-mix(in srgb, var(--color-error) 10%, transparent)' : 'var(--color-bg-spotlight)',
       borderRadius: 8,
       padding: 12,
       marginBottom: 12,
@@ -154,34 +161,68 @@ const InfoRow = ({ label, value, valueColor }: { label: string; value: string; v
   </div>
 )
 
-const SimpleChart = ({ data, color, height = 40 }: { data: number[]; color: string; height?: number }) => {
+/**
+ * 极简折线图：带 100% / 50% / 0 的 Y 轴刻度和网格线；
+ * viewBox 里留 2 的内边距，当前值圆点落在 98% 处不会被裁掉。
+ */
+const SimpleChart = ({ data, color, height = 44 }: { data: number[]; color: string; height?: number }) => {
   if (data.length < 2) return null
 
   const max = Math.max(...data, 100)
   const width = 100
+  const inset = 2
   const points = data.map((value, index) => {
-    const x = (index / (data.length - 1)) * width
-    const y = height - (value / max) * height
+    const x = inset + (index / (data.length - 1)) * (width - inset * 2)
+    const y = (height - inset) - (value / max) * (height - inset * 2)
     return `${x},${y}`
   })
+  const [lastX, lastY] = points[points.length - 1].split(',').map(Number)
 
   return (
-    <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
-      <polyline
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-        points={points.join(' ')}
-      />
-      {data.length > 0 && (
-        <circle
-          cx={width}
-          cy={height - (data[data.length - 1] / max) * height}
-          r="2"
-          fill={color}
-        />
-      )}
-    </svg>
+    <div style={{ display: 'flex', gap: 6, alignItems: 'stretch' }}>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          height,
+          width: 34,
+          flexShrink: 0,
+          fontSize: 12,
+          lineHeight: 1,
+          color: 'var(--color-text-quaternary)',
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        <span>100%</span>
+        <span>50%</span>
+        <span>0</span>
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ display: 'block' }}>
+          {[0, 0.5, 1].map(ratio => (
+            <line
+              key={ratio}
+              x1={inset}
+              x2={width - inset}
+              y1={inset + ratio * (height - inset * 2)}
+              y2={inset + ratio * (height - inset * 2)}
+              stroke="var(--color-border)"
+              strokeWidth={0.5}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          <polyline
+            fill="none"
+            stroke={color}
+            strokeWidth="1.5"
+            points={points.join(' ')}
+            vectorEffect="non-scaling-stroke"
+          />
+          <circle cx={lastX} cy={lastY} r="2" fill={color} vectorEffect="non-scaling-stroke" />
+        </svg>
+      </div>
+    </div>
   )
 }
 
@@ -198,6 +239,11 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   const [lastUpdateTime, setLastUpdateTime] = useState<Date | null>(null)
   const [activeTab, setActiveTab] = useState('system')
   const [processLoading, setProcessLoading] = useState(false)
+  // 换连接后，旧连接在途请求的迟到结果不能落到新连接的卡片上；每次 connectionId 变化递增
+  const requestSeqRef = useRef(0)
+  // 始终指向最新的 connectionId：终止确认弹窗是异步的，onOk 时要和发起时的目标做比对
+  const latestConnectionIdRef = useRef(connectionId)
+  latestConnectionIdRef.current = connectionId
 
   const historyRef = useRef<HistoryPoint[]>([])
   const prevNetworkRef = useRef<Map<string, { rx: number; tx: number; time: number }>>(new Map())
@@ -220,10 +266,38 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     memory: false,
     disk: false,
   })
+  // 用 ref 保存「上一次告警状态」和最新阈值：
+  // 告警 toast 放在 setState updater 外，避免 StrictMode 重复调用 updater 时弹两次；
+  // 阈值走 ref 也避免每次改阈值都重建轮询定时器。
+  const alertsRef = useRef({ cpu: false, memory: false, disk: false })
+  const thresholdsRef = useRef(thresholds)
+  thresholdsRef.current = thresholds
 
   useEffect(() => {
     localStorage.setItem('iterminal_alert_thresholds', JSON.stringify(thresholds))
   }, [thresholds])
+
+  // 换连接时清掉上一台机器的全部状态（系统信息 / 进程列表 / 网络 / 趋势历史）。
+  // 不清的话旧主机的进程会一直显示，而终止操作用的是当前 connectionId ——
+  // 确认框里是 A 的进程，kill 实际发到 B 的同 PID 上，会误杀。
+  useEffect(() => {
+    requestSeqRef.current += 1
+    setData(null)
+    setProcesses([])
+    setNetworkStats(null)
+    setNetworkSpeed(new Map())
+    setLastUpdateTime(null)
+    setError(null)
+    historyRef.current = []
+  }, [connectionId])
+
+  // 关闭告警后把已触发的告警状态清掉，避免卡片残留红色告警底色
+  useEffect(() => {
+    if (!thresholds.enabled) {
+      alertsRef.current = { cpu: false, memory: false, disk: false }
+      setAlerts({ cpu: false, memory: false, disk: false })
+    }
+  }, [thresholds.enabled])
 
   const fetchMonitorData = useCallback(async () => {
     if (!connectionId) return
@@ -244,33 +318,32 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
         historyRef.current.shift()
       }
 
-      if (thresholds.enabled) {
-        setAlerts(prevAlerts => {
-          const newAlerts = {
-            cpu: result.cpu.usage >= thresholds.cpu,
-            memory: result.memory.usage_percent >= thresholds.memory,
-            disk: result.disks.some((d) => d.usage_percent >= thresholds.disk),
-          }
-
-          if (newAlerts.cpu && !prevAlerts.cpu) {
-            message.warning(`CPU 使用率超过 ${thresholds.cpu}%`)
-          }
-          if (newAlerts.memory && !prevAlerts.memory) {
-            message.warning(`内存使用率超过 ${thresholds.memory}%`)
-          }
-          if (newAlerts.disk && !prevAlerts.disk) {
-            message.warning(`磁盘使用率超过 ${thresholds.disk}%`)
-          }
-
-          return newAlerts
-        })
+      const th = thresholdsRef.current
+      if (th.enabled) {
+        const prevAlerts = alertsRef.current
+        const newAlerts = {
+          cpu: result.cpu.usage >= th.cpu,
+          memory: result.memory.usage_percent >= th.memory,
+          disk: result.disks.some((d) => d.usage_percent >= th.disk),
+        }
+        alertsRef.current = newAlerts
+        setAlerts(newAlerts)
+        if (newAlerts.cpu && !prevAlerts.cpu) {
+          message.warning(`CPU 使用率超过 ${th.cpu}%`)
+        }
+        if (newAlerts.memory && !prevAlerts.memory) {
+          message.warning(`内存使用率超过 ${th.memory}%`)
+        }
+        if (newAlerts.disk && !prevAlerts.disk) {
+          message.warning(`磁盘使用率超过 ${th.disk}%`)
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [connectionId, thresholds, message])
+  }, [connectionId, message])
 
   const fetchNetworkStats = useCallback(async () => {
     if (!connectionId) return
@@ -308,30 +381,80 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
 
   const fetchProcesses = useCallback(async () => {
     if (!connectionId) return
+    const seq = ++requestSeqRef.current
 
     try {
       setProcessLoading(true)
       const result = await invoke<ProcessInfo[]>('list_processes', { id: connectionId })
+      // 期间换过连接：丢弃旧主机的进程列表
+      if (seq !== requestSeqRef.current) return
       setProcesses(result)
     } catch (err) {
+      if (seq !== requestSeqRef.current) return
       console.error('Failed to fetch processes:', err)
+      setProcesses([])
     } finally {
-      setProcessLoading(false)
+      if (seq === requestSeqRef.current) setProcessLoading(false)
     }
   }, [connectionId])
 
   const handleKillProcess = useCallback(
-    async (pid: number) => {
+    (proc: ProcessInfo) => {
+      // 记下发起终止时的目标连接：确认弹窗是异步的，用户可能在点「终止」前切换了连接 tab。
+      // connectionId 是当前 prop；若弹窗期间已切换，就不能把 A 的 PID 发到 B 上。
+      const targetConnectionId = connectionId
+      let signal: 'TERM' | 'KILL' = 'TERM'
       modal.confirm({
         title: '确认终止进程',
-        content: `确定要终止进程 PID: ${pid} 吗？`,
+        width: 460,
+        content: (
+          <div>
+            <div style={{ marginBottom: 8, fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              将向以下进程发送终止信号，操作不可撤销：
+            </div>
+            <pre style={{
+              margin: 0,
+              padding: '8px 10px',
+              fontFamily: 'Menlo, Monaco, monospace',
+              fontSize: 12,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-all',
+              background: 'var(--color-fill)',
+              border: '1px solid var(--color-border)',
+              borderRadius: 4,
+            }}>
+              PID {proc.pid} · {proc.user}{'\n'}{proc.command}
+            </pre>
+            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>信号：</span>
+              <Radio.Group
+                size="small"
+                defaultValue="TERM"
+                onChange={e => { signal = e.target.value as 'TERM' | 'KILL' }}
+                options={[
+                  { label: 'SIGTERM（优雅退出，推荐）', value: 'TERM' },
+                  { label: 'SIGKILL（强制终止）', value: 'KILL' },
+                ]}
+              />
+            </div>
+          </div>
+        ),
         okText: '终止',
         okType: 'danger',
         cancelText: '取消',
         onOk: async () => {
+          if (!targetConnectionId) {
+            message.error('当前没有活动的 SSH 连接，已取消终止')
+            return
+          }
+          // 进程列表归属校验：proc 必须仍属于发起时的那台主机（列表未被换连接清空）
+          if (targetConnectionId !== latestConnectionIdRef.current) {
+            message.error('连接已切换，已取消终止。请在目标主机的进程列表里重新操作')
+            return
+          }
           try {
-            await invoke('kill_process', { id: connectionId, pid, signal: 'TERM' })
-            message.success(`进程 ${pid} 已终止`)
+            await invoke('kill_process', { id: targetConnectionId, pid: proc.pid, signal })
+            message.success(`已向进程 ${proc.pid} 发送 SIG${signal}`)
             fetchProcesses()
           } catch (err) {
             message.error(`终止进程失败: ${err}`)
@@ -371,11 +494,13 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     }
   }, [visible, connectionId, fetchMonitorData, fetchNetworkStats, refreshInterval, paused])
 
+  // 进程页：进入时立即拉取，之后按自己的低频节奏自动刷新（ps aux 比 CPU/内存采集重）
   useEffect(() => {
-    if (visible && connectionId && activeTab === 'processes') {
-      fetchProcesses()
-    }
-  }, [visible, connectionId, activeTab, fetchProcesses])
+    if (!visible || !connectionId || activeTab !== 'processes' || paused) return
+    fetchProcesses()
+    const timer = setInterval(() => fetchProcesses(), PROCESS_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [visible, connectionId, activeTab, paused, fetchProcesses])
 
   useEffect(() => {
     if (!visible) {
@@ -401,17 +526,25 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
           <Spin />
         </div>
       ) : error ? (
-        <Empty description={error} style={{ marginTop: 40 }} />
+        <div style={{ padding: '32px 12px', textAlign: 'center' }}>
+          <ExclamationCircleOutlined style={{ fontSize: 22, color: 'var(--color-error)' }} />
+          <div style={{ margin: '8px 0 12px', fontSize: 12, color: 'var(--color-text-secondary)', wordBreak: 'break-all' }}>
+            {error}
+          </div>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => void fetchMonitorData()}>
+            重试
+          </Button>
+        </div>
       ) : data ? (
         <>
-          <MonitorCard title="系统信息" icon={<span style={{ fontSize: 14 }}>💻</span>}>
+          <MonitorCard title="系统信息" icon={<DesktopOutlined />}>
             <InfoRow label="主机名" value={data.system.hostname} />
             <InfoRow label="系统" value={data.system.os} />
             <InfoRow label="内核" value={data.system.kernel} />
             <InfoRow label="运行时间" value={data.system.uptime} />
           </MonitorCard>
 
-          <MonitorCard title="CPU" icon={<span style={{ fontSize: 14 }}>⚡</span>} alert={alerts.cpu}>
+          <MonitorCard title="CPU" icon={<ThunderboltOutlined />} alert={alerts.cpu}>
             <div style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                 <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12 }}>总体使用率</span>
@@ -422,7 +555,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
               <Progress
                 percent={data.cpu.usage}
                 strokeColor={getProgressColor(data.cpu.usage)}
-                trailColor="var(--color-border)"
+                railColor="var(--color-border)"
                 showInfo={false}
                 size="small"
               />
@@ -430,8 +563,8 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
 
             {cpuHistory.length > 1 && (
               <div style={{ marginBottom: 10 }}>
-                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginBottom: 4 }}>历史趋势</div>
-                <SimpleChart data={cpuHistory} color={getProgressColor(data.cpu.usage)} height={30} />
+                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginBottom: 4 }}>历史趋势</div>
+                <SimpleChart data={cpuHistory} color="var(--color-primary)" />
               </div>
             )}
 
@@ -441,7 +574,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4 }}>
                   {data.cpu.per_core_usage.map((usage, idx) => (
                     <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span style={{ color: 'var(--color-text-quaternary)', fontSize: 10, width: 24 }}>C{idx}</span>
+                      <span style={{ color: 'var(--color-text-quaternary)', fontSize: 12, width: 24 }}>C{idx}</span>
                       <div
                         style={{
                           flex: 1,
@@ -460,7 +593,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                           }}
                         />
                       </div>
-                      <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10, width: 32, textAlign: 'right' }}>
+                      <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12, width: 32, textAlign: 'right' }}>
                         {usage.toFixed(0)}%
                       </span>
                     </div>
@@ -473,7 +606,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
             <InfoRow label="负载均值" value={data.cpu.load_avg} />
           </MonitorCard>
 
-          <MonitorCard title="内存" icon={<span style={{ fontSize: 14 }}>🧠</span>} alert={alerts.memory}>
+          <MonitorCard title="内存" icon={<DatabaseOutlined />} alert={alerts.memory}>
             <div style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                 <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12 }}>内存使用</span>
@@ -484,7 +617,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
               <Progress
                 percent={data.memory.usage_percent}
                 strokeColor={getProgressColor(data.memory.usage_percent)}
-                trailColor="var(--color-border)"
+                railColor="var(--color-border)"
                 showInfo={false}
                 size="small"
               />
@@ -492,8 +625,8 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
 
             {memoryHistory.length > 1 && (
               <div style={{ marginBottom: 10 }}>
-                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginBottom: 4 }}>历史趋势</div>
-                <SimpleChart data={memoryHistory} color={getProgressColor(data.memory.usage_percent)} height={30} />
+                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginBottom: 4 }}>历史趋势</div>
+                <SimpleChart data={memoryHistory} color="var(--color-info)" />
               </div>
             )}
 
@@ -507,7 +640,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
             )}
           </MonitorCard>
 
-          <MonitorCard title="磁盘" icon={<span style={{ fontSize: 14 }}>💾</span>} alert={alerts.disk}>
+          <MonitorCard title="磁盘" icon={<HddOutlined />} alert={alerts.disk}>
             {data.disks.map((disk, idx) => (
               <div key={idx} style={{ marginBottom: idx < data.disks.length - 1 ? 16 : 0 }}>
                 <div style={{ color: 'var(--color-primary)', fontSize: 12, marginBottom: 6 }}>{disk.mount_point}</div>
@@ -527,7 +660,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                   <Progress
                     percent={disk.usage_percent}
                     strokeColor={getProgressColor(disk.usage_percent)}
-                    trailColor="var(--color-border)"
+                    railColor="var(--color-border)"
                     showInfo={false}
                     size="small"
                   />
@@ -551,7 +684,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
           return (
             <MonitorCard key={idx} title={iface.name} icon={<WifiOutlined />}>
               <div style={{ marginBottom: 8 }}>
-                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginBottom: 4 }}>接收 (RX)</div>
+                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginBottom: 4 }}>接收 (RX)</div>
                 <InfoRow label="流量" value={formatBytes(iface.rx_bytes)} />
                 {speed && <InfoRow label="速率" value={`${formatBytes(speed.rxSpeed)}/s`} valueColor="var(--color-primary)" />}
                 <InfoRow label="数据包" value={iface.rx_packets.toLocaleString()} />
@@ -560,7 +693,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                 )}
               </div>
               <div>
-                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginBottom: 4 }}>发送 (TX)</div>
+                <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginBottom: 4 }}>发送 (TX)</div>
                 <InfoRow label="流量" value={formatBytes(iface.tx_bytes)} />
                 {speed && <InfoRow label="速率" value={`${formatBytes(speed.txSpeed)}/s`} valueColor="var(--color-primary)" />}
                 <InfoRow label="数据包" value={iface.tx_packets.toLocaleString()} />
@@ -579,7 +712,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       {/* 进程列表：窄面板里用两行信息替代多列表格，命令、PID、用户、CPU、内存都能看清；
           只有这一层滚动，避免表格 body 和外层容器各出一条滚动条。
-          刷新统一用监控面板顶部的刷新按钮，这里不再重复放一个 */}
+          进程页每 10 秒自动刷新（切到本页时立即拉一次），顶部刷新按钮也可手动刷新 */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 8px' }}>
         {processLoading && processes.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}>
@@ -603,7 +736,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                 <div
                   title={p.command}
                   style={{
-                    fontSize: 11.5,
+                    fontSize: 12,
                     color: 'var(--color-text)',
                     fontFamily: 'ui-monospace, Menlo, monospace',
                     overflow: 'hidden',
@@ -619,7 +752,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                     flexWrap: 'wrap',
                     gap: '3px 8px',
                     marginTop: 3,
-                    fontSize: 10.5,
+                    fontSize: 12,
                     color: 'var(--color-text-tertiary)',
                   }}
                 >
@@ -636,9 +769,13 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
                 </div>
               </div>
               <Tooltip title="终止进程">
-                <StopOutlined
-                  style={{ color: 'var(--color-error)', cursor: 'pointer', fontSize: 12, flexShrink: 0 }}
-                  onClick={() => handleKillProcess(p.pid)}
+                <Button
+                  size="small"
+                  type="text"
+                  danger
+                  icon={<StopOutlined />}
+                  aria-label={`终止进程 ${p.pid}（${p.user}）`}
+                  onClick={() => handleKillProcess(p)}
                 />
               </Tooltip>
             </div>
@@ -658,6 +795,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
               size="small"
               checked={thresholds.enabled}
               onChange={(checked) => setThresholds((t) => ({ ...t, enabled: checked }))}
+              aria-label="启用告警"
             />
           </div>
         </div>
@@ -708,7 +846,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
         </div>
       </MonitorCard>
 
-      <div style={{ color: 'var(--color-text-quaternary)', fontSize: 11 }}>
+      <div style={{ color: 'var(--color-text-quaternary)', fontSize: 12 }}>
         当资源使用率超过阈值时，会显示告警标识并发送通知。
       </div>
     </div>
@@ -742,7 +880,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
         <span>
           进程
           {processes.length > 0 && (
-            <span style={{ marginLeft: 4, fontSize: 10, color: 'var(--color-text-tertiary)' }}>{processes.length}</span>
+            <span style={{ marginLeft: 4, fontSize: 12, color: 'var(--color-text-tertiary)' }}>{processes.length}</span>
           )}
         </span>
       ),
@@ -805,6 +943,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
               type="text"
               icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
               onClick={() => setPaused(!paused)}
+              aria-label={paused ? '恢复刷新' : '暂停刷新'}
               style={{
                 color: paused ? 'var(--color-primary)' : 'var(--color-text-tertiary)',
                 padding: '0 4px',
@@ -812,19 +951,21 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
             />
           </Tooltip>
           <Tooltip title="立即刷新">
-            <ReloadOutlined
+            <Button
+              size="small"
+              type="text"
+              icon={<ReloadOutlined />}
+              aria-label="立即刷新监控数据"
               onClick={() => {
                 fetchMonitorData()
                 fetchNetworkStats()
                 if (activeTab === 'processes') fetchProcesses()
               }}
-              style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', fontSize: 14 }}
             />
           </Tooltip>
-          <CloseOutlined
-            onClick={onClose}
-            style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', fontSize: 14 }}
-          />
+          <Tooltip title="关闭">
+            <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭系统监控" onClick={onClose} />
+          </Tooltip>
         </div>
       </div>
 
@@ -847,14 +988,16 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
           borderTop: '1px solid var(--color-border)',
           textAlign: 'center',
           color: paused ? 'var(--color-warning)' : 'var(--color-text-quaternary)',
-          fontSize: 11,
+          fontSize: 12,
           background: 'var(--color-bg-elevated)',
         }}
       >
         {paused ? (
           <span>已暂停 · {lastUpdateTime ? `最后更新: ${lastUpdateTime.toLocaleTimeString()}` : ''}</span>
+        ) : activeTab === 'processes' ? (
+          <span>系统/网络每 {refreshInterval / 1000} 秒刷新 · 进程每 {PROCESS_REFRESH_MS / 1000} 秒刷新</span>
         ) : (
-          <span>每 {refreshInterval / 1000} 秒自动刷新</span>
+          <span>系统/网络每 {refreshInterval / 1000} 秒自动刷新</span>
         )}
       </div>
     </div>

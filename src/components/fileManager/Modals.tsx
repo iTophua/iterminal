@@ -1,4 +1,5 @@
 import { Modal, Input, Form, Button, Space } from 'antd'
+import { COMPRESS_SUFFIX } from './utils'
 
 interface NewFileModalProps {
   visible: boolean
@@ -296,7 +297,7 @@ export function CompressModal({
           onPressEnter={onConfirm}
           autoFocus
           allowClear
-          suffix=".tar.gz"
+          suffix={COMPRESS_SUFFIX}
         />
       </Form.Item>
     </Modal>

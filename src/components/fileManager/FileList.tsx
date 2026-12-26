@@ -1,9 +1,11 @@
+import { useRef } from 'react'
 import { Empty, Spin, Tree } from 'antd'
 import {
   FolderOutlined,
   FileOutlined,
   ArrowUpOutlined,
   ArrowDownOutlined,
+  SearchOutlined,
 } from '@ant-design/icons'
 import { TreeNode } from './types'
 import { formatSize } from './utils'
@@ -18,6 +20,11 @@ interface FileListProps {
   selectedKeys: string[]
   searchResults: TreeNode[]
   searchLoading: boolean
+  /** 是否处于"已执行过搜索"的状态：为 true 且结果为空时显示"未找到"空状态，而不是普通目录树 */
+  searchActive: boolean
+  /** 已执行的搜索词，仅用于空状态文案 */
+  searchQuery?: string
+  onClearSearch?: () => void
   sortField: 'name' | 'size' | 'modified' | null
   sortOrder: 'asc' | 'desc'
   onSelect: (keys: React.Key[]) => void
@@ -27,6 +34,8 @@ interface FileListProps {
   onSortChange: (field: 'name' | 'size' | 'modified') => void
   onNavigate: (path: string) => void
   dragTargetPath: string | null
+  /** 挂到列表容器上的键盘处理（Enter 打开 / Delete 删除 / F2 重命名 / Esc 取消选择） */
+  onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void
 }
 
 export function FileList({
@@ -37,6 +46,9 @@ export function FileList({
   selectedKeys,
   searchResults,
   searchLoading,
+  searchActive,
+  searchQuery,
+  onClearSearch,
   sortField,
   sortOrder,
   onSelect,
@@ -46,7 +58,10 @@ export function FileList({
   onSortChange,
   onNavigate,
   dragTargetPath,
+  onKeyDown,
 }: FileListProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+
   const renderTreeNode = (node: TreeNode) => (
     <span
       data-dir-path={node.isDirectory ? node.path : undefined}
@@ -58,7 +73,7 @@ export function FileList({
     >
       {node.title}
       {!node.isDirectory && node.size !== undefined && node.size > 0 && (
-        <span style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginLeft: 8 }}>
+        <span style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginLeft: 8 }}>
           {formatSize(node.size)}
         </span>
       )}
@@ -84,6 +99,12 @@ export function FileList({
 
   return (
     <div
+      ref={containerRef}
+      className="file-list-container"
+      role="region"
+      tabIndex={onKeyDown ? 0 : undefined}
+      aria-label="文件列表"
+      onKeyDown={onKeyDown}
       style={{
         height: '100%',
         overflow: 'auto',
@@ -93,84 +114,135 @@ export function FileList({
         WebkitUserSelect: 'none',
       }}
     >
-      {searchResults.length > 0 ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {searchActive || searchLoading ? (
+        searchLoading ? (
+          <div style={{ textAlign: 'center', padding: 40 }}>
+            <Spin />
+          </div>
+        ) : searchResults.length === 0 ? (
           <div
             style={{
-              fontSize: 12,
-              color: 'var(--color-text-secondary)',
-              marginBottom: 8,
-              padding: '0 4px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              padding: '40px 12px',
+              textAlign: 'center',
             }}
           >
-            找到 {searchResults.length} 个结果
-          </div>
-          {searchResults.map((item) => (
-            <div
-              key={item.key}
-              onClick={() => onSearchSelect(item)}
-              onDoubleClick={() => onSearchSelect(item)}
-              style={{
-                padding: '8px 12px',
-        background: 'var(--color-bg-elevated)',
-                borderRadius: 4,
-                cursor: 'pointer',
-                transition: 'background 0.15s',
-                border: '1px solid var(--color-border)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'var(--color-bg-container)'
-              }}
-            >
-              <div
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                <span style={{ color: 'var(--color-text-secondary)', fontSize: 13 }}>
+                  未找到匹配的文件
+                </span>
+              }
+              style={{ margin: 0 }}
+            />
+            {searchQuery && (
+              <span style={{ color: 'var(--color-text-quaternary)', fontSize: 12, wordBreak: 'break-all' }}>
+                没有名称匹配「{searchQuery}」的文件
+              </span>
+            )}
+            {onClearSearch && (
+              <button
+                type="button"
+                onClick={onClearSearch}
                 style={{
-                  fontSize: 13,
-                  marginBottom: 4,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
+                  marginTop: 4,
+                  padding: '4px 12px',
+                  borderRadius: 4,
+                  border: '1px solid var(--color-border)',
+                  background: 'transparent',
+                  color: 'var(--color-primary)',
+                  fontSize: 12,
+                  cursor: 'pointer',
                 }}
               >
-                {item.isDirectory ? (
-                  <FolderOutlined style={{ color: 'var(--color-primary)' }} />
-                ) : (
-                  <FileOutlined style={{ color: 'var(--color-text-secondary)' }} />
-                )}
-                <span
+                清除搜索
+              </button>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div
+              style={{
+                fontSize: 12,
+                color: 'var(--color-text-secondary)',
+                marginBottom: 8,
+                padding: '0 4px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <SearchOutlined />
+              找到 {searchResults.length} 个结果
+            </div>
+            {searchResults.map((item) => (
+              <div
+                key={item.key}
+                onClick={() => onSearchSelect(item)}
+                onDoubleClick={() => onSearchSelect(item)}
+                style={{
+                  padding: '8px 12px',
+                  background: 'var(--color-bg-elevated)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                  transition: 'background 0.15s',
+                  border: '1px solid var(--color-border)',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'var(--color-bg-container)'
+                }}
+              >
+                <div
                   style={{
-                    color: item.isDirectory ? 'var(--color-primary)' : 'var(--color-text)',
+                    fontSize: 13,
+                    marginBottom: 4,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  {item.isDirectory ? (
+                    <FolderOutlined style={{ color: 'var(--color-primary)' }} />
+                  ) : (
+                    <FileOutlined style={{ color: 'var(--color-text-secondary)' }} />
+                  )}
+                  <span
+                    style={{
+                      color: item.isDirectory ? 'var(--color-primary)' : 'var(--color-text)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {item.title}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    color: 'var(--color-text-quaternary)',
+                    fontSize: 12,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {item.title}
-                </span>
+                  {item.path}
+                </div>
               </div>
-              <div
-                style={{
-                  color: 'var(--color-text-quaternary)',
-                  fontSize: 11,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {item.path}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : searchLoading ? (
-        <div style={{ textAlign: 'center', padding: 40 }}>
-          <Spin />
-        </div>
+            ))}
+          </div>
+        )
       ) : loading ? (
         <div style={{ textAlign: 'center', padding: 40 }}>
           <Spin />
@@ -206,7 +278,7 @@ export function FileList({
               onClick={() => onSortChange('name')}
               style={{
                 color: sortField === 'name' ? 'var(--color-primary)' : 'var(--color-text-quaternary)',
-                fontSize: 11,
+                fontSize: 12,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -227,7 +299,7 @@ export function FileList({
               onClick={() => onSortChange('size')}
               style={{
                 color: sortField === 'size' ? 'var(--color-primary)' : 'var(--color-text-quaternary)',
-                fontSize: 11,
+                fontSize: 12,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -248,7 +320,7 @@ export function FileList({
               onClick={() => onSortChange('modified')}
               style={{
                 color: sortField === 'modified' ? 'var(--color-primary)' : 'var(--color-text-quaternary)',
-                fontSize: 11,
+                fontSize: 12,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -272,7 +344,11 @@ export function FileList({
                 key={item.key}
                 data-dir-path={item.isDirectory ? item.path : undefined}
                 className="file-list-item"
-                onClick={() => onSelect([item.key])}
+                onClick={() => {
+                  onSelect([item.key])
+                  // 列表项本身不可聚焦：点击后把焦点交给列表容器，Delete / F2 / Enter 才能直接作用在选中项上
+                  containerRef.current?.focus({ preventScroll: true })
+                }}
                 onDoubleClick={() => {
                   if (item.isDirectory) {
                     onNavigate(item.path)
@@ -328,7 +404,7 @@ export function FileList({
                 <div
                   style={{
                     color: 'var(--color-text-quaternary)',
-                    fontSize: 11,
+                    fontSize: 12,
                     display: 'flex',
                     gap: 12,
                   }}

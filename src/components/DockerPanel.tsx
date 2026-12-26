@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
-import { Button, Tooltip, Empty, Select, App, Tag, Spin, Tabs, Switch, Segmented, Checkbox } from 'antd'
+import { Button, Tooltip, Empty, Select, App, Tag, Spin, Tabs, Switch, Checkbox } from 'antd'
 import type { TabsProps } from 'antd'
 import {
   CloseOutlined,
@@ -14,6 +14,9 @@ import {
   AppstoreOutlined,
   FileTextOutlined,
   DockerOutlined,
+  GlobalOutlined,
+  HddOutlined,
+  LinkOutlined,
 } from '@ant-design/icons'
 import DockerLogViewerModal, { type LogContainerTarget } from './DockerLogViewerModal'
 import {
@@ -41,6 +44,42 @@ interface DockerPanelProps {
 /** 容器排序方式 */
 type SortBy = 'default' | 'cpu' | 'mem'
 
+/** POSIX 单引号转义：容器 id/名称来自 docker，仍按不可信输入处理，避免命令注入 */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/** 进入容器终端的命令：优先 bash，容器里没有 bash（alpine 等）时退回 sh */
+export function buildDockerExecCommand(containerId: string): string {
+  const inner = 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'
+  return `docker exec -it ${shellQuote(containerId)} sh -c ${shellQuote(inner)}`
+}
+
+/** docker 的 state（英文）→ 中文标签；未知状态原样显示 */
+const STATE_LABELS: Record<string, string> = {
+  running: '运行中',
+  exited: '已退出',
+  paused: '已暂停',
+  restarting: '重启中',
+  created: '创建中',
+  dead: '已死亡',
+  removing: '移除中',
+  'removal in progress': '移除中',
+}
+
+export function stateLabel(state: string): string {
+  return STATE_LABELS[state?.toLowerCase()] ?? (state || '未知')
+}
+
+/** 保持原有颜色语义：运行中绿、正常退出灰、其他（暂停/重启/创建）黄、dead 红 */
+export function stateTagColor(state: string): string {
+  const s = state?.toLowerCase()
+  if (s === 'running') return 'success'
+  if (s === 'exited') return 'default'
+  if (s === 'dead') return 'error'
+  return 'warning'
+}
+
 // 静态 CSS（让 antd Tabs 内容区撑满高度），提取到组件外避免每次渲染重建
 const DOCKER_TABS_CSS = `
   .docker-tabs-wrap .ant-tabs { height: 100%; display: flex; flex-direction: column; }
@@ -54,6 +93,8 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   const [activeTab, setActiveTab] = useState<'containers' | 'images'>('containers')
   const [logTargets, setLogTargets] = useState<LogContainerTarget[] | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  // 正在执行操作的容器 → action（防止连续点击重复 start/stop/remove）
+  const [busyActions, setBusyActions] = useState<Record<string, DockerAction>>({})
 
   // 容器
   // 先用悬停预取 / 上次打开留下的缓存顶上，打开面板不用空等 docker ps
@@ -154,7 +195,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
         intervalRef.current = null
       }
     }
-  }, [activeTab, connectionId, paused, refreshInterval])
+  }, [activeTab, connectionId, paused, refreshInterval, showAll])
 
   // stats 独立轮询（15秒，比列表轮询低频。docker stats --no-stream 较昂贵）
   // 等首屏容器列表返回后再开始，避免和首屏 docker ps 抢资源
@@ -204,17 +245,25 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   // ---- 容器操作 ----
   const handleAction = useCallback((c: ContainerInfo, action: DockerAction) => {
     if (!connectionId) return
+    if (busyActions[c.id]) return
     const labels: Record<DockerAction, string> = {
       start: '启动', stop: '停止', restart: '重启', kill: '强制停止', remove: '删除',
     }
     const danger = action === 'remove' || action === 'kill'
     const doAction = async () => {
+      setBusyActions(prev => ({ ...prev, [c.id]: action }))
       try {
         await containerAction(connectionId, c.id, action)
         message.success(`${labels[action]}成功`)
         fetchContainers()
       } catch (err) {
         message.error(`${labels[action]}失败: ${err}`)
+      } finally {
+        setBusyActions(prev => {
+          const next = { ...prev }
+          delete next[c.id]
+          return next
+        })
       }
     }
     if (danger) {
@@ -229,7 +278,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
     } else {
       doAction()
     }
-  }, [connectionId, message, modal, fetchContainers])
+  }, [connectionId, busyActions, message, modal, fetchContainers])
 
   const handleRemoveImage = useCallback((img: ImageInfo) => {
     if (!connectionId) return
@@ -281,7 +330,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
       message.warning('无法连接到终端')
       return
     }
-    onRunCommand(`docker exec -it ${c.id} bash`)
+    onRunCommand(buildDockerExecCommand(c.id))
   }, [onRunCommand, message])
 
   // ---- 排序后的容器列表 ----
@@ -328,6 +377,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
           selectedIds={visibleSelectedIds}
           onToggleSelect={handleToggleSelect}
           onViewAggregatedLogs={handleViewAggregatedLogs}
+          busyActions={busyActions}
         />
       ),
     },
@@ -363,7 +413,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
           <DockerOutlined style={{ color: 'var(--color-primary)' }} /> Docker 管理
         </span>
         <Tooltip title="关闭">
-          <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} />
+          <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} aria-label="关闭 Docker 管理" />
         </Tooltip>
       </div>
 
@@ -375,7 +425,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
           items={tabs}
           style={{ height: '100%' }}
           tabBarStyle={{ padding: '0 10px', margin: 0 }}
-          destroyInactiveTabPane={false}
+          destroyOnHidden={false}
         />
         <style>{DOCKER_TABS_CSS}</style>
       </div>
@@ -401,6 +451,7 @@ function ContainersTab({
   sortBy, setSortBy,
   onRefresh, onAction, onViewLogs, onOpenTerminal,
   selectedIds, onToggleSelect, onViewAggregatedLogs,
+  busyActions,
 }: {
   containers: ContainerInfo[]
   loading: boolean
@@ -420,6 +471,8 @@ function ContainersTab({
   selectedIds: string[]
   onToggleSelect: (id: string) => void
   onViewAggregatedLogs: () => void
+  /** 容器 id → 正在执行的操作 */
+  busyActions: Record<string, DockerAction>
 }) {
   if (!connectionId) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先连接服务器" style={{ marginTop: 60 }} />
@@ -427,51 +480,57 @@ function ContainersTab({
 
   return (
     <div style={{ height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
-      {/* 工具栏 */}
+      {/* 工具栏：拆两行，360px 抽屉宽度下刷新 / 间隔 / 排序 / 显示已停止都不被裁掉 */}
       <div style={{
-        display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
-        borderBottom: '1px solid var(--color-border)', flexShrink: 0, flexWrap: 'wrap',
+        padding: '6px 10px',
+        borderBottom: '1px solid var(--color-border)', flexShrink: 0,
       }}>
-        <Tooltip title="刷新">
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} />
-        </Tooltip>
-        <Tooltip title={paused ? '恢复自动刷新' : '暂停自动刷新'}>
-          <Button size="small" type="text"
-            icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
-            onClick={() => setPaused(!paused)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <Tooltip title="刷新">
+            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} aria-label="刷新容器列表" />
+          </Tooltip>
+          <Tooltip title={paused ? '恢复自动刷新' : '暂停自动刷新'}>
+            <Button size="small" type="text"
+              icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
+              onClick={() => setPaused(!paused)}
+              aria-label={paused ? '恢复自动刷新' : '暂停自动刷新'}
+            />
+          </Tooltip>
+          <Select
+            size="small"
+            value={refreshInterval}
+            onChange={setRefreshInterval}
+            style={{ width: 76 }}
+            options={[
+              { label: '3秒', value: 3000 },
+              { label: '5秒', value: 5000 },
+              { label: '10秒', value: 10000 },
+              { label: '关', value: 0 },
+            ]}
           />
-        </Tooltip>
-        <Select
-          size="small"
-          value={refreshInterval}
-          onChange={setRefreshInterval}
-          style={{ width: 80 }}
-          options={[
-            { label: '3秒', value: 3000 },
-            { label: '5秒', value: 5000 },
-            { label: '10秒', value: 10000 },
-            { label: '关', value: 0 },
-          ]}
-        />
-        {/* 排序 */}
-        <Segmented
-          size="small"
-          value={sortBy}
-          onChange={(v) => setSortBy(v as SortBy)}
-          options={[
-            { label: '默认', value: 'default' },
-            { label: 'CPU', value: 'cpu' },
-            { label: '内存', value: 'mem' },
-          ]}
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginLeft: 'auto' }}>
+          {/* 排序收进下拉，替代原来占宽的 Segmented */}
+          <Select
+            size="small"
+            value={sortBy}
+            onChange={setSortBy}
+            style={{ width: 96 }}
+            options={[
+              { label: '默认排序', value: 'default' },
+              { label: '按 CPU', value: 'cpu' },
+              { label: '按内存', value: 'mem' },
+            ]}
+          />
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
           {selectedIds.length >= 2 && (
             <Button size="small" type="primary" icon={<FileTextOutlined />} onClick={onViewAggregatedLogs}>
               聚合日志 ({selectedIds.length})
             </Button>
           )}
-          <span style={{ color: 'var(--color-text-secondary)' }}>显示已停止</span>
-          <Switch size="small" checked={showAll} onChange={setShowAll} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginLeft: 'auto' }}>
+            <span style={{ color: 'var(--color-text-secondary)' }}>显示已停止</span>
+            <Switch size="small" checked={showAll} onChange={setShowAll} aria-label="显示已停止的容器" />
+          </div>
         </div>
       </div>
 
@@ -494,6 +553,7 @@ function ContainersTab({
               onAction={onAction}
               onViewLogs={onViewLogs}
               onOpenTerminal={onOpenTerminal}
+              busyAction={busyActions[c.id]}
             />
           ))
         )}
@@ -513,7 +573,7 @@ function cpuColor(cpuPercent: string): string {
 }
 
 function ContainerCard({
-  c, selected, onToggleSelect, onAction, onViewLogs, onOpenTerminal,
+  c, selected, onToggleSelect, onAction, onViewLogs, onOpenTerminal, busyAction,
 }: {
   c: ContainerInfo
   selected: boolean
@@ -521,9 +581,11 @@ function ContainerCard({
   onAction: (c: ContainerInfo, action: DockerAction) => void
   onViewLogs: (c: ContainerInfo) => void
   onOpenTerminal: (c: ContainerInfo) => void
+  /** 该容器正在执行的操作（执行中禁用全部操作按钮，避免连点） */
+  busyAction?: DockerAction
 }) {
   const isRunning = c.state === 'running'
-  const stateColor = isRunning ? 'success' : c.state === 'exited' ? 'default' : 'warning'
+  const busy = Boolean(busyAction)
   const cpuTagColor = c.cpuPercent ? cpuColor(c.cpuPercent) : undefined
 
   return (
@@ -536,9 +598,9 @@ function ContainerCard({
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Tooltip title="勾选多个容器可查看聚合日志">
-              <Checkbox checked={selected} onChange={onToggleSelect} />
+              <Checkbox checked={selected} onChange={onToggleSelect} aria-label={`选择容器 ${c.name}`} />
             </Tooltip>
-            <Tag color={stateColor} style={{ margin: 0 }}>{c.state}</Tag>
+            <Tag color={stateTagColor(c.state)} style={{ margin: 0 }}>{stateLabel(c.state)}</Tag>
             <span style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {c.name}
             </span>
@@ -555,6 +617,9 @@ function ContainerCard({
             danger
             icon={<DeleteOutlined />}
             onClick={() => onAction(c, 'remove')}
+            disabled={busy}
+            loading={busyAction === 'remove'}
+            aria-label={`删除容器 ${c.name}`}
             style={{ flexShrink: 0 }}
           />
         </Tooltip>
@@ -562,7 +627,11 @@ function ContainerCard({
       {/* 状态行 */}
       <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 4 }}>
         {c.status}
-        {c.ports && <span style={{ marginLeft: 8 }}>🔌 {c.ports}</span>}
+        {c.ports && (
+          <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            <LinkOutlined /> {c.ports}
+          </span>
+        )}
       </div>
       {/* 资源占用（仅运行中容器有数据） */}
       {isRunning && (c.cpuPercent || c.memUsage || c.netIo) && (
@@ -582,25 +651,32 @@ function ContainerCard({
             </Tag>
           )}
           {c.netIo && (
-            <span title="网络 上行/下行">🌐 {c.netIo}</span>
+            <span title="网络 上行/下行" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              <GlobalOutlined /> {c.netIo}
+            </span>
           )}
           {c.blockIo && (
-            <span title="磁盘 读/写">💾 {c.blockIo}</span>
+            <span title="磁盘 读/写" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              <HddOutlined /> {c.blockIo}
+            </span>
           )}
         </div>
       )}
       {/* 操作按钮（无删除，删除在右上角） */}
       <div style={{ display: 'flex', gap: 4, marginTop: 6, flexWrap: 'wrap' }}>
         {isRunning ? (
-          <Button size="small" type="text" icon={<StopOutlined />} onClick={() => onAction(c, 'stop')}>停止</Button>
+          <Button size="small" type="text" icon={<StopOutlined />}
+            onClick={() => onAction(c, 'stop')} disabled={busy} loading={busyAction === 'stop'}>停止</Button>
         ) : (
-          <Button size="small" type="text" icon={<CaretRightOutlined />} onClick={() => onAction(c, 'start')}>启动</Button>
+          <Button size="small" type="text" icon={<CaretRightOutlined />}
+            onClick={() => onAction(c, 'start')} disabled={busy} loading={busyAction === 'start'}>启动</Button>
         )}
-        <Button size="small" type="text" icon={<RestartIcon />} onClick={() => onAction(c, 'restart')}>重启</Button>
+        <Button size="small" type="text" icon={<RestartIcon />}
+          onClick={() => onAction(c, 'restart')} disabled={busy} loading={busyAction === 'restart'}>重启</Button>
         {isRunning && (
-          <Button size="small" type="text" icon={<CodeOutlined />} onClick={() => onOpenTerminal(c)}>终端</Button>
+          <Button size="small" type="text" icon={<CodeOutlined />} onClick={() => onOpenTerminal(c)} disabled={busy}>终端</Button>
         )}
-        <Button size="small" type="text" icon={<FileTextOutlined />} onClick={() => onViewLogs(c)}>日志</Button>
+        <Button size="small" type="text" icon={<FileTextOutlined />} onClick={() => onViewLogs(c)} disabled={busy}>日志</Button>
       </div>
     </div>
   )
@@ -623,7 +699,7 @@ function ImagesTab({
         borderBottom: '1px solid var(--color-border)', flexShrink: 0,
       }}>
         <Tooltip title="刷新">
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} />
+          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} aria-label="刷新镜像列表" />
         </Tooltip>
         <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>共 {images.length} 个镜像</span>
       </div>
@@ -649,7 +725,8 @@ function ImagesTab({
                   {img.size} · {img.id.slice(0, 19)}
                 </div>
               </div>
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => onRemove(img)}>
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => onRemove(img)}
+                aria-label={`删除镜像 ${img.repository}:${img.tag}`}>
                 删除
               </Button>
             </div>

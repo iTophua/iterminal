@@ -151,6 +151,7 @@ export default function FormatViewerModal({
           <Segmented
             size="small"
             value={mode}
+            aria-label="查看模式"
             onChange={(v) => setMode(v as 'formatted' | 'raw')}
             options={[
               { label: '格式化', value: 'formatted' },
@@ -180,6 +181,8 @@ export default function FormatViewerModal({
       }
     >
       <pre
+        tabIndex={0}
+        aria-label="格式化查看内容"
         style={{
           margin: 0,
           padding: 12,

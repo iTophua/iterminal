@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from 'antd'
 import { TreeNode } from '../types'
-import { getParentPath } from '../utils'
+import { buildCompressFileName, getParentPath } from '../utils'
 
 interface UseFileOperationsOptions {
   connectionId: string
@@ -62,6 +62,9 @@ export function useFileOperations({
   const [searchVisible, setSearchVisible] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<TreeNode[]>([])
+  // 已经执行过搜索的查询词：搜索结果为空时 FileList 据此显示"未找到"空状态，
+  // 而不是退回普通目录树（只在真正搜过之后才生效，避免刚输入就报"未找到"）
+  const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchLoading, setSearchLoading] = useState(false)
 
   const [extractVisible, setExtractVisible] = useState(false)
@@ -262,9 +265,15 @@ export function useFileOperations({
   }, [chmodValue, connectionId, message, refreshCurrent, selectedNode])
 
   const handleCompress = useCallback(async () => {
-    if (!selectedNode || !compressName.trim()) return
+    if (!selectedNode) return
+    // 前缀名 + 固定后缀拼出输出名：输入框右侧已经展示 .tar.gz，用户又手写后缀时也只保留一个
+    const outputName = buildCompressFileName(compressName)
+    if (!outputName) {
+      message.warning('请输入压缩文件名')
+      return
+    }
     try {
-      const outputPath = currentPath + '/' + compressName.trim()
+      const outputPath = currentPath + '/' + outputName
       await invoke('compress_file', { connectionId, sourcePath: selectedNode.path, outputPath })
       message.success('压缩成功')
       setCompressVisible(false)
@@ -275,16 +284,17 @@ export function useFileOperations({
     }
   }, [compressName, connectionId, currentPath, message, refreshCurrent, selectedNode])
 
-  const handlePreview = useCallback(async () => {
-    if (!selectedNode || selectedNode.isDirectory) return
+  const handlePreview = useCallback(async (node?: TreeNode | null) => {
+    const target = node ?? selectedNode
+    if (!target || target.isDirectory) return
     setPreviewLoading(true)
-    setPreviewFile({ name: selectedNode.title, path: selectedNode.path })
+    setPreviewFile({ name: target.title, path: target.path })
     try {
       const result = await invoke<{ content: string; size: number; truncated: boolean; encoding: string }>(
         'read_file_content',
         {
           connectionId,
-          path: selectedNode.path,
+          path: target.path,
           maxSize: 1024 * 1024,
         }
       )
@@ -373,21 +383,37 @@ export function useFileOperations({
     }
   }, [connectionId, editContent, editFile, editTruncated, message, refreshCurrent])
 
+  /** 清空搜索词与结果，但保持搜索栏打开（输入框清空 / 空词回车时用） */
+  const resetSearchResults = useCallback(() => {
+    setSearchQuery('')
+    setSearchResults([])
+    setSearchSubmittedQuery('')
+  }, [])
+
+  /** 关闭搜索栏并清空搜索状态（搜索栏关闭按钮 / 空结果里的「清除搜索」按钮共用） */
+  const clearSearch = useCallback(() => {
+    setSearchVisible(false)
+    resetSearchResults()
+  }, [resetSearchResults])
+
   const handleSearch = useCallback(async () => {
-    if (!searchQuery.trim()) return
+    const query = searchQuery.trim()
+    if (!query) {
+      // 搜索词被清空后回车：不能再沿用上一个词的「未找到」空态/旧结果，回到普通目录列表
+      resetSearchResults()
+      return
+    }
     setSearchLoading(true)
     const searchPath = currentPath || '/'
-    console.log('[Search] Searching:', { connectionId, searchPath, pattern: searchQuery.trim() })
     try {
       const results = await invoke<
         { name: string; path: string; is_directory: boolean; size: number; modified: string }[]
       >('search_files', {
         connectionId,
         path: searchPath,
-        pattern: searchQuery.trim(),
+        pattern: query,
         maxResults: 100,
       })
-      console.log('[Search] Results:', results)
       const nodes: TreeNode[] = results.map((r) => ({
         key: r.path,
         title: r.name,
@@ -398,14 +424,14 @@ export function useFileOperations({
         isLeaf: !r.is_directory,
       }))
       setSearchResults(nodes)
+      setSearchSubmittedQuery(query)
       setSearchVisible(true)
     } catch (err) {
-      console.error('[Search] Error:', err)
       message.error(`搜索失败: ${err}`)
     } finally {
       setSearchLoading(false)
     }
-  }, [connectionId, currentPath, message, searchQuery])
+  }, [connectionId, currentPath, message, resetSearchResults, searchQuery])
 
   const handleExtract = useCallback(async () => {
     if (!selectedNode || selectedNode.isDirectory) return
@@ -494,7 +520,10 @@ export function useFileOperations({
     setSearchQuery,
     searchResults,
     setSearchResults,
+    searchSubmittedQuery,
     searchLoading,
+    clearSearch,
+    resetSearchResults,
     extractVisible,
     setExtractVisible,
     extractLoading,

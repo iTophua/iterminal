@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Input, Button, Tooltip, Modal, Spin, message } from 'antd'
+import { Input, Button, Tooltip, Modal, Spin } from 'antd'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import {
@@ -20,6 +20,7 @@ import {
   PartitionOutlined,
   ExpandOutlined,
   CompressOutlined,
+  WarningOutlined,
 } from '@ant-design/icons'
 import { useTerminalStore } from '../stores/terminalStore'
 import { TreeNode } from './fileManager/types'
@@ -40,7 +41,12 @@ import { useFileManager } from './fileManager/hooks/useFileManager'
 import { useFileOperations } from './fileManager/hooks/useFileOperations'
 import { useTransfer } from './fileManager/hooks/useTransfer'
 import { useDragDrop } from './fileManager/hooks/useDragDrop'
-import { formatSize } from './fileManager/utils'
+import {
+  formatSize,
+  stripCompressSuffix,
+  isEditableEventTarget,
+  resolveFileListShortcut,
+} from './fileManager/utils'
 import CodeEditor from './CodeEditor'
 import { App } from 'antd'
 
@@ -54,7 +60,7 @@ interface FileManagerPanelProps {
 
 export default function FileManagerPanel({ connectionId, visible, onClose, hideCloseButton = false }: FileManagerPanelProps) {
   const store = useTerminalStore()
-  const { modal } = App.useApp()
+  const { modal, message } = App.useApp()
 
   const [contextMenuVisible, setContextMenuVisible] = useState(false)
   const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 })
@@ -109,7 +115,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     return () => {
       if (unlisten) unlisten()
     }
-  }, [connectionId])
+  }, [connectionId, message])
 
   const fileManager = useFileManager({
     connectionId,
@@ -125,6 +131,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     selectedKeys,
     setSelectedKeys,
     selectedNode,
+    setSelectedNode,
     selectedNodeRef,
     selectedNodes,
     expandedKeys,
@@ -220,19 +227,90 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     [findNodeByPath, treeDataRef]
   )
 
+  // 右键/取消选择时同时更新 state 与 ref：其他操作（预览、压缩、删除、工具栏禁用态）
+  // 都读 selectedNode state，只改 ref 会让右键未选中节点的操作落到旧文件上
   const setSelectedNodeState = useCallback((node: TreeNode | null) => {
     selectedNodeRef.current = node
+    setSelectedNode(node)
     fileOps.setRenameValue(node?.title as string || '')
-  }, [selectedNodeRef, fileOps])
+  }, [selectedNodeRef, setSelectedNode, fileOps])
+
+  // 文件列表键盘操作：与右键菜单走同一套流程（Enter 打开 / Delete 删除确认 / F2 重命名 / Esc 取消选择）。
+  // 焦点在输入框（路径、搜索、重命名等）时不拦截，保证正常输入。
+  const handleFileListKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const shortcut = resolveFileListShortcut(e.key, {
+        editable: isEditableEventTarget(e.target),
+        hasModifier: e.metaKey || e.ctrlKey || e.altKey || e.shiftKey,
+      })
+      if (!shortcut) return
+
+      if (shortcut === 'clear-selection') {
+        if (contextMenuVisible) {
+          setContextMenuVisible(false)
+          return
+        }
+        if (selectedKeys.length === 0 && !selectedNodeRef.current) return
+        e.preventDefault()
+        e.stopPropagation()
+        setSelectedKeys([])
+        setSelectedNodeState(null)
+        return
+      }
+
+      const node = selectedNodeRef.current
+      // 选中节点必须仍在当前选中键里：导航 / 外部刷新后旧 ref 不再生效，避免误删、误重命名旧节点
+      if (!node || !selectedKeys.includes(node.key)) {
+        // 没有选中项时也不让 Backspace 触发 WebView 的返回/删除默认行为
+        if (shortcut === 'delete' && e.key === 'Backspace') e.preventDefault()
+        return
+      }
+
+      if (shortcut === 'open') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (node.isDirectory) {
+          store.setCurrentPath(connectionId, node.path)
+          loadDirectory(node.path, true)
+        } else {
+          void fileOps.handlePreview(node)
+        }
+        return
+      }
+
+      if (shortcut === 'delete') {
+        e.preventDefault()
+        e.stopPropagation()
+        fileOps.setDeleteVisible(true)
+        return
+      }
+
+      if (shortcut === 'rename') {
+        e.preventDefault()
+        e.stopPropagation()
+        fileOps.setRenameValue(node.title || '')
+        fileOps.setRenameVisible(true)
+      }
+    },
+    [
+      connectionId,
+      contextMenuVisible,
+      fileOps,
+      loadDirectory,
+      selectedKeys,
+      selectedNodeRef,
+      setSelectedKeys,
+      setSelectedNodeState,
+      store,
+    ]
+  )
 
   const handleSearchSelect = useCallback(
     (node: TreeNode) => {
       const parentPath = node.path.substring(0, node.path.lastIndexOf('/')) || '/'
       store.setCurrentPath(connectionId, parentPath)
       loadDirectory(parentPath, true)
-      fileOps.setSearchVisible(false)
-      fileOps.setSearchQuery('')
-      fileOps.setSearchResults([])
+      fileOps.clearSearch()
     },
     [connectionId, loadDirectory, store, fileOps]
   )
@@ -255,6 +333,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     <div
       ref={panelRef}
       className="file-manager-panel"
+      role="region"
+      aria-label="文件管理面板"
       onClick={(e) => {
         const target = e.target as HTMLElement
         if (target.closest('button, input, .ant-tree, .file-list-item, .ant-tooltip, .ant-modal')) return
@@ -274,7 +354,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
         position: 'relative',
         width: '100%',
         height: '100%',
-        background: dragDrop.isDragOver ? 'rgba(0, 185, 107, 0.05)' : 'var(--color-bg-container)',
+        background: dragDrop.isDragOver
+          ? 'color-mix(in srgb, var(--color-primary) 6%, transparent)'
+          : 'var(--color-bg-container)',
         borderLeft: dragDrop.isDragOver ? '3px solid var(--color-primary)' : 'none',
         display: 'flex',
         flexDirection: 'column',
@@ -322,6 +404,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
               <Button
                 size="small"
                 icon={viewMode === 'tree' ? <UnorderedListOutlined /> : <PartitionOutlined />}
+                aria-label={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}
+                title={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}
                 onClick={() => {
                   const newMode = viewMode === 'tree' ? 'list' : 'tree'
                   setViewMode(newMode)
@@ -340,6 +424,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
               size="small"
               type={dualPane ? 'primary' : 'default'}
               icon={<ColumnWidthOutlined />}
+              aria-label={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}
+              title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}
+              aria-pressed={dualPane}
               onClick={() => {
                 if (dualPane) {
                   setDualPane(false)
@@ -371,6 +458,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                   size="small"
                   type="text"
                   icon={showHidden ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+                  aria-label={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+                  title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+                  aria-pressed={showHidden}
                   onClick={() => setShowHidden(!showHidden)}
                   style={{ color: showHidden ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}
                 />
@@ -380,6 +470,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                   size="small"
                   type="text"
                   icon={<FolderAddOutlined />}
+                  aria-label="新建文件夹"
+                  title="在远程当前目录新建文件夹"
                   onClick={() => fileOps.setNewFolderVisible(true)}
                   style={{ color: 'var(--color-text-tertiary)' }}
                 />
@@ -389,6 +481,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                   size="small"
                   type="text"
                   icon={dualPaneExpanded ? <CompressOutlined /> : <ExpandOutlined />}
+                  aria-label={dualPaneExpanded ? '还原分屏宽度' : '全宽展开双栏'}
+                  title={dualPaneExpanded ? '还原分屏宽度' : '全宽展开双栏'}
+                  aria-pressed={dualPaneExpanded}
                   onClick={() => setDualPaneExpanded(v => !v)}
                   style={{ color: dualPaneExpanded ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}
                 />
@@ -399,6 +494,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             <Button
               size="small"
               icon={<ArrowRightOutlined />}
+              aria-label="收起文件管理面板"
+              title="收起文件管理面板"
               onClick={onClose}
               style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }}
             />
@@ -422,6 +519,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           value={pathInput}
           onChange={(e) => setPathInput(e.target.value)}
           onPressEnter={onPathInputPressEnter}
+          aria-label="远程目录路径"
           placeholder="输入路径..."
           allowClear
           style={{
@@ -446,6 +544,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<HomeOutlined />}
+            aria-label="Home目录"
+            title="Home目录"
             onClick={goHome}
             style={{
               background: 'transparent',
@@ -458,6 +558,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<ArrowLeftOutlined />}
+            aria-label="返回上级目录"
+            title="返回上级目录"
             onClick={() => {
               const parent = currentPath.substring(0, currentPath.lastIndexOf('/')) || '/'
               store.setCurrentPath(connectionId, parent)
@@ -474,6 +576,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<ReloadOutlined />}
+            aria-label="刷新当前文件夹"
+            title="刷新当前文件夹"
             onClick={refreshCurrent}
             style={{
               background: 'transparent',
@@ -487,6 +591,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={showHidden ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+            aria-label={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+            title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
+            aria-pressed={showHidden}
             onClick={() => setShowHidden(!showHidden)}
             style={{
               background: 'transparent',
@@ -499,6 +606,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<UploadOutlined />}
+            aria-label="上传文件"
+            title="上传文件"
             onClick={transfer.handleUploadFile}
             style={{
               background: 'transparent',
@@ -511,6 +620,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<CloudUploadOutlined />}
+            aria-label="上传文件夹"
+            title="上传文件夹"
             onClick={transfer.handleUploadFolder}
             style={{
               background: 'transparent',
@@ -519,22 +630,29 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             }}
           />
         </Tooltip>
-        <Tooltip title="下载选中文件">
-          <Button
-            size="small"
-            icon={<DownloadOutlined />}
-            onClick={transfer.handleDownloadSelected}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
-          />
+        <Tooltip title={selectedNode ? '下载选中文件' : '请先选择要下载的文件'}>
+          <span style={{ display: 'inline-flex', cursor: selectedNode ? undefined : 'not-allowed' }}>
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              disabled={!selectedNode}
+              aria-label="下载选中文件"
+              title={selectedNode ? '下载选中文件' : '请先选择要下载的文件'}
+              onClick={transfer.handleDownloadSelected}
+              style={{
+                background: 'transparent',
+                border: '1px solid var(--color-border)',
+                color: 'var(--color-text-tertiary)',
+              }}
+            />
+          </span>
         </Tooltip>
         <Tooltip title="新建文件夹">
           <Button
             size="small"
             icon={<FolderAddOutlined />}
+            aria-label="新建文件夹"
+            title="新建文件夹"
             onClick={() => fileOps.setNewFolderVisible(true)}
             style={{
               background: 'transparent',
@@ -547,6 +665,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<SearchOutlined />}
+            aria-label="搜索文件"
+            title="搜索文件"
+            aria-pressed={fileOps.searchVisible}
             onClick={() => fileOps.setSearchVisible(!fileOps.searchVisible)}
             style={{
               background: fileOps.searchVisible ? 'color-mix(in srgb, var(--color-primary) 15%, transparent)' : 'transparent',
@@ -571,8 +692,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Input
             size="small"
             value={fileOps.searchQuery}
-            onChange={(e) => fileOps.setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value
+              fileOps.setSearchQuery(next)
+              // 输入框被清空（allowClear / 全删）时同步清掉旧结果与「未找到」状态
+              if (!next.trim()) fileOps.resetSearchResults()
+            }}
             onPressEnter={fileOps.handleSearch}
+            aria-label="搜索文件名"
             placeholder="输入文件名搜索..."
             allowClear
             autoCorrect="off"
@@ -589,11 +716,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           <Button
             size="small"
             icon={<CloseOutlined />}
-            onClick={() => {
-              fileOps.setSearchVisible(false)
-              fileOps.setSearchQuery('')
-              fileOps.setSearchResults([])
-            }}
+            aria-label="关闭搜索"
+            title="关闭搜索并清空结果"
+            onClick={fileOps.clearSearch}
             style={{
               background: 'transparent',
               border: '1px solid var(--color-border)',
@@ -632,6 +757,9 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           selectedKeys={selectedKeys}
           searchResults={fileOps.searchResults}
           searchLoading={fileOps.searchLoading}
+          searchActive={fileOps.searchSubmittedQuery.length > 0}
+          searchQuery={fileOps.searchSubmittedQuery}
+          onClearSearch={fileOps.clearSearch}
           sortField={sortField}
           sortOrder={sortOrder}
           onSelect={onSelect}
@@ -644,6 +772,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             loadDirectory(path, true)
           }}
           dragTargetPath={dragDrop.dragTargetPath}
+          onKeyDown={handleFileListKeyDown}
         />
         )}
       </div>
@@ -724,7 +853,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           setContextMenuVisible(false)
         }}
         onCompress={() => {
-          fileOps.setCompressName((selectedNode?.title || '') + '.tar.gz')
+          // 输入框右侧用 suffix 展示 .tar.gz，回填只放基础名，避免出现 x.tar.gz.tar.gz
+          fileOps.setCompressName(stripCompressSuffix(selectedNode?.title || ''))
           fileOps.setCompressVisible(true)
           setContextMenuVisible(false)
         }}
@@ -894,6 +1024,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
         cancelText="关闭"
         confirmLoading={fileOps.editSaving}
         width={960}
+        // 关闭即销毁编辑器：重新打开任意文件都是全新的 EditorView 与撤销历史
+        destroyOnHidden
         styles={{ body: { padding: 0 } }}
       >
         {fileOps.editLoading ? (
@@ -909,13 +1041,16 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
               justifyContent: 'space-between',
               padding: '4px 12px',
               borderBottom: '1px solid var(--color-border)',
-              fontSize: 11,
+              fontSize: 12,
               color: 'var(--color-text-tertiary)',
               flexShrink: 0,
             }}>
               <span>
                 {fileOps.editTruncated && (
-                  <span style={{ color: 'var(--color-error)' }}>⚠ 已截断（不可保存） · </span>
+                  <span style={{ color: 'var(--color-error)' }}>
+                    <WarningOutlined style={{ marginRight: 4 }} />
+                    已截断（不可保存） ·
+                  </span>
                 )}
                 {fileOps.editContent.split('\n').length} 行 · {fileOps.editContent.length} 字符
               </span>
@@ -924,6 +1059,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             {/* 编辑器 */}
             <div style={{ flex: 1, overflow: 'hidden' }}>
               <CodeEditor
+                key={fileOps.editFile?.path ?? 'no-file'}
                 value={fileOps.editContent}
                 onChange={fileOps.setEditContent}
                 language={fileOps.editFile?.name}

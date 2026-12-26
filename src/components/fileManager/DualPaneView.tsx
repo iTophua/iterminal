@@ -35,6 +35,26 @@ type SortField = 'name' | 'size'
 type SortOrder = 'asc' | 'desc'
 
 const MIN_PANE_WIDTH = 140
+const DEFAULT_SPLIT_PERCENT = 50
+const KEYBOARD_STEP_PERCENT = 5
+const SPLIT_STORAGE_KEY = 'iterminal_dual_pane_split_percent'
+
+/**
+ * 读取上次拖动的分栏比例；非法值回落到均分。
+ * 按 (0, 100) 宽松校验而不是固定 10–90：窗口很宽时拖动/键盘允许保存到 90 以外
+ * （例如 2000px 宽只有每栏 140px 的下限，最大可到 93%），恢复后由容器宽度 effect 再夹紧。
+ */
+function readSavedSplitPercent(): number {
+  try {
+    const raw = localStorage.getItem(SPLIT_STORAGE_KEY)
+    if (raw === null) return DEFAULT_SPLIT_PERCENT
+    const value = Number(raw)
+    if (Number.isFinite(value) && value > 0 && value < 100) return value
+  } catch {
+    // localStorage 不可用时用默认值
+  }
+  return DEFAULT_SPLIT_PERCENT
+}
 
 interface DualPaneViewProps {
   remotePath: string
@@ -93,11 +113,48 @@ export function DualPaneView({
   const [localSort, setLocalSort] = useState<{ field: SortField; order: SortOrder }>({ field: 'name', order: 'asc' })
   const [remoteSort, setRemoteSort] = useState<{ field: SortField; order: SortOrder }>({ field: 'name', order: 'asc' })
   // 两栏宽度按左栏百分比分配，中间分隔线拖动调整；每栏至少留 MIN_PANE_WIDTH
-  const [splitPercent, setSplitPercent] = useState(50)
+  const [splitPercent, setSplitPercent] = useState<number>(readSavedSplitPercent)
   const [dragging, setDragging] = useState(false)
+  const [containerWidth, setContainerWidth] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const splitPercentRef = useRef(splitPercent)
+  splitPercentRef.current = splitPercent
   useEffect(() => () => dragCleanupRef.current?.(), [])
+
+  const minPercent = containerWidth > 0 ? Math.min(50, (MIN_PANE_WIDTH / containerWidth) * 100) : 0
+  const maxPercent = 100 - minPercent
+
+  /** 设置分栏比例并持久化（键盘调整 / 双击复位用；拖动过程另在松手时写入） */
+  const applySplitPercent = useCallback((next: number) => {
+    const clamped = Math.max(minPercent, Math.min(maxPercent, next))
+    setSplitPercent(clamped)
+    try {
+      localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(clamped * 10) / 10))
+    } catch {
+      // 存储不可用时只影响下次恢复，不打断拖动
+    }
+  }, [minPercent, maxPercent])
+
+  // 记录容器宽度：窗口/抽屉变窄时保证两栏最小宽度，同时用于分隔线的 aria-valuemin/max
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const update = () => setContainerWidth(el.getBoundingClientRect().width)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // 容器宽度变化（或恢复上次保存的较宽比例）时，把比例夹回两栏最小宽度允许的范围
+  useEffect(() => {
+    if (containerWidth <= 0) return
+    const min = Math.min(50, (MIN_PANE_WIDTH / containerWidth) * 100)
+    const max = 100 - min
+    setSplitPercent(prev => Math.max(min, Math.min(max, prev)))
+  }, [containerWidth])
 
   const startResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
@@ -127,11 +184,37 @@ export function DualPaneView({
     const onUp = () => {
       cleanup()
       setDragging(false)
+      try {
+        localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(splitPercentRef.current * 10) / 10))
+      } catch {
+        // 存储不可用时忽略
+      }
     }
     dragCleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }, [splitPercent])
+
+  const handleResizerKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault()
+      e.stopPropagation()
+      const step = e.shiftKey ? 1 : KEYBOARD_STEP_PERCENT
+      applySplitPercent(splitPercent + (e.key === 'ArrowRight' ? step : -step))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      applySplitPercent(DEFAULT_SPLIT_PERCENT)
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      e.stopPropagation()
+      applySplitPercent(minPercent)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      e.stopPropagation()
+      applySplitPercent(maxPercent)
+    }
+  }, [applySplitPercent, maxPercent, minPercent, splitPercent])
 
   useEffect(() => {
     setRemotePathInput(remotePath)
@@ -243,7 +326,14 @@ export function DualPaneView({
             style={{ flex: 1, minWidth: 0, fontSize: 12, fontFamily: 'monospace' }}
           />
           <Tooltip title="本地主目录">
-            <Button type="text" size="small" icon={<HomeOutlined style={{ fontSize: 12 }} />} onClick={() => void loadLocal()} />
+            <Button
+              type="text"
+              size="small"
+              icon={<HomeOutlined style={{ fontSize: 12 }} />}
+              aria-label="本地主目录"
+              title="本地主目录"
+              onClick={() => void loadLocal()}
+            />
           </Tooltip>
           <Tooltip title="上级目录">
             <Button
@@ -251,11 +341,20 @@ export function DualPaneView({
               size="small"
               disabled={!localParent}
               icon={<ArrowUpOutlined style={{ fontSize: 12 }} />}
+              aria-label="本地上级目录"
+              title="本地上级目录"
               onClick={() => localParent && void loadLocal(localParent)}
             />
           </Tooltip>
           <Tooltip title="刷新本地目录">
-            <Button type="text" size="small" icon={<ReloadOutlined style={{ fontSize: 12 }} />} onClick={() => void loadLocal(localPath)} />
+            <Button
+              type="text"
+              size="small"
+              icon={<ReloadOutlined style={{ fontSize: 12 }} />}
+              aria-label="刷新本地目录"
+              title="刷新本地目录"
+              onClick={() => void loadLocal(localPath)}
+            />
           </Tooltip>
         </div>
 
@@ -304,6 +403,8 @@ export function DualPaneView({
                         size="small"
                         className="dual-pane-action-btn"
                         icon={<ArrowRightOutlined style={{ fontSize: 11 }} />}
+                        aria-label={`上传 ${entry.name} 到远程`}
+                        title={`上传到 ${remotePath}`}
                         onClick={(e) => {
                           e.stopPropagation()
                           handleUploadEntry(entry)
@@ -318,12 +419,12 @@ export function DualPaneView({
         </div>
 
         <div className="dual-pane-footer">
-          <Text type="secondary" style={{ fontSize: 11 }}>{sortedLocal.length} 项</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{sortedLocal.length} 项</Text>
           {selectedLocalEntry && (
             <Button
               type="link"
               size="small"
-              style={{ padding: 0, height: 'auto', fontSize: 11 }}
+              style={{ padding: 0, height: 'auto', fontSize: 12 }}
               onClick={() => handleUploadEntry(selectedLocalEntry)}
             >
               上传到远程 →
@@ -332,15 +433,21 @@ export function DualPaneView({
         </div>
       </div>
 
-      {/* 中间分隔线：左右拖动调整两栏宽度，双击恢复均分 */}
+      {/* 中间分隔线：左右拖动调整两栏宽度，双击/Enter 恢复均分，左右方向键微调（Shift 每次 1%） */}
       <div
         className="dual-pane-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="拖动调整两栏宽度"
-        title="拖动调整两栏宽度（双击恢复均分）"
+        aria-label="调整本地与远程两栏宽度"
+        aria-valuemin={Math.round(minPercent)}
+        aria-valuemax={Math.round(maxPercent)}
+        aria-valuenow={Math.round(splitPercent)}
+        aria-valuetext={`左栏 ${Math.round(splitPercent)}%，右栏 ${100 - Math.round(splitPercent)}%`}
+        title="拖动调整两栏宽度（双击或按 Enter 恢复均分，左右方向键微调）"
+        tabIndex={0}
+        onKeyDown={handleResizerKeyDown}
         onMouseDown={startResize}
-        onDoubleClick={() => setSplitPercent(50)}
+        onDoubleClick={() => applySplitPercent(DEFAULT_SPLIT_PERCENT)}
         onClick={e => e.stopPropagation()}
       />
 
@@ -360,7 +467,14 @@ export function DualPaneView({
             style={{ flex: 1, minWidth: 0, fontSize: 12, fontFamily: 'monospace' }}
           />
           <Tooltip title="远程主目录">
-            <Button type="text" size="small" icon={<HomeOutlined style={{ fontSize: 12 }} />} onClick={onRemoteHome} />
+            <Button
+              type="text"
+              size="small"
+              icon={<HomeOutlined style={{ fontSize: 12 }} />}
+              aria-label="远程主目录"
+              title="远程主目录"
+              onClick={onRemoteHome}
+            />
           </Tooltip>
           <Tooltip title="上级目录">
             <Button
@@ -368,11 +482,20 @@ export function DualPaneView({
               size="small"
               disabled={!remoteParent}
               icon={<ArrowUpOutlined style={{ fontSize: 12 }} />}
+              aria-label="远程上级目录"
+              title="远程上级目录"
               onClick={() => remoteParent && onRemoteNavigate(remoteParent)}
             />
           </Tooltip>
           <Tooltip title="刷新远程目录">
-            <Button type="text" size="small" icon={<ReloadOutlined style={{ fontSize: 12 }} />} onClick={onRemoteRefresh} />
+            <Button
+              type="text"
+              size="small"
+              icon={<ReloadOutlined style={{ fontSize: 12 }} />}
+              aria-label="刷新远程目录"
+              title="刷新远程目录"
+              onClick={onRemoteRefresh}
+            />
           </Tooltip>
         </div>
 
@@ -421,6 +544,8 @@ export function DualPaneView({
                         size="small"
                         className="dual-pane-action-btn"
                         icon={<ArrowLeftOutlined style={{ fontSize: 11 }} />}
+                        aria-label={`下载 ${node.title} 到本地`}
+                        title={`下载到 ${localPath || '当前本地目录'}`}
                         onClick={(e) => {
                           e.stopPropagation()
                           handleDownloadNode(node)
@@ -435,12 +560,12 @@ export function DualPaneView({
         </div>
 
         <div className="dual-pane-footer">
-          <Text type="secondary" style={{ fontSize: 11 }}>{sortedRemote.length} 项</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{sortedRemote.length} 项</Text>
           {selectedRemoteNode && (
             <Button
               type="link"
               size="small"
-              style={{ padding: 0, height: 'auto', fontSize: 11 }}
+              style={{ padding: 0, height: 'auto', fontSize: 12 }}
               onClick={() => handleDownloadNode(selectedRemoteNode)}
             >
               ← 下载到本地

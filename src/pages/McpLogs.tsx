@@ -99,7 +99,7 @@ const operationLabels: Record<string, string> = {
   search_files: '搜索文件',
 }
 
-// 颜色：连接类绿色、断开类黄/红、文件类紫/青/粉、监控类橙/蓝
+// 颜色：连接类绿、断开类黄、错误类红、文件类主色/青、监控类橙——全部走主题 token
 const getOperationColor = (operation: string): string => {
   const colorMap: Record<string, string> = {
     connect: 'var(--color-success)',
@@ -107,24 +107,24 @@ const getOperationColor = (operation: string): string => {
     quick_connect: 'var(--color-success)',
     list_saved: 'var(--color-text-tertiary)',
     exec: 'var(--color-info)',
-    monitor: '#fa8c16',
-    network_stats: '#fa8c16',
-    list_processes: '#fa8c16',
+    monitor: 'var(--color-warning)',
+    network_stats: 'var(--color-warning)',
+    list_processes: 'var(--color-warning)',
     kill_process: 'var(--color-error)',
-    list_dir: '#722ed1',
-    mkdir: '#13c2c2',
+    list_dir: 'var(--color-primary)',
+    mkdir: 'var(--color-success)',
     rm: 'var(--color-error)',
-    rename: '#eb2f96',
-    create_file: '#13c2c2',
+    rename: 'var(--color-warning)',
+    create_file: 'var(--color-success)',
     delete_directory: 'var(--color-error)',
-    read_file: '#722ed1',
-    write_file: '#722ed1',
-    upload: '#52c41a',
-    upload_folder: '#52c41a',
-    download: '#1890ff',
-    compress: '#a0d911',
-    extract: '#a0d911',
-    search_files: '#722ed1',
+    read_file: 'var(--color-primary)',
+    write_file: 'var(--color-primary)',
+    upload: 'var(--color-success)',
+    upload_folder: 'var(--color-success)',
+    download: 'var(--color-info)',
+    compress: 'var(--color-success)',
+    extract: 'var(--color-success)',
+    search_files: 'var(--color-primary)',
   }
   return colorMap[operation] || 'var(--color-text-secondary)'
 }
@@ -167,6 +167,10 @@ function formatTime(ms: number): string {
 }
 
 const PAGE_SIZE = 200
+/** 筛选时自动向后翻页的最大页数（避免一次筛选把全部历史都拉下来） */
+const AUTO_LOAD_PAGES = 5
+/** 实时事件没有 DB id，用负数 + 自增序号生成唯一临时 id（避免同毫秒 Date.now() 撞车） */
+let realtimeLogSeq = 0
 
 function McpLogs() {
   const { message: msg, modal } = App.useApp()
@@ -174,11 +178,23 @@ function McpLogs() {
   const [stats, setStats] = useState<McpLogStats>({ total: 0, success: 0, failed: 0 })
   const [loading, setLoading] = useState(false)
   const [hasMore, setHasMore] = useState(true)
-  const [offset, setOffset] = useState(0)
+  // 每次加载完成自增：作为自动翻页 effect 的依赖，避免快速响应时 loading true→false 被批量合并后 effect 不再触发
+  const [loadVersion, setLoadVersion] = useState(0)
   const [filter, setFilter] = useState<string>('all')
   const [timeRange, setTimeRange] = useState<string>('all')
   const [keyword, setKeyword] = useState('')
   const unlistenRef = useRef<UnlistenFn | null>(null)
+  const autoLoadRef = useRef(0)
+  // 分页/并发控制：offset、是否在途、待重置都用 ref 同步维护，
+  // 避免同一次 commit 里「筛选变化重置」与「自动翻页」各自基于旧 state 同时发请求。
+  const offsetRef = useRef(0)
+  const loadingLogsRef = useRef(false)
+  const pendingResetRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const filterRef = useRef(filter)
+  filterRef.current = filter
+  const loadLogsRef = useRef<(resetOffset?: boolean) => Promise<void>>(async () => {})
+  const filterInitedRef = useRef(false)
   // 展开查看 exec 结果的日志 id 集合
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set())
 
@@ -205,10 +221,19 @@ function McpLogs() {
   // ============ 加载历史日志 ============
   const loadLogs = useCallback(
     async (resetOffset: boolean = false) => {
+      // 同一时刻只允许一个请求在途：在途期间收到「重置」请求先记下，
+      // 等在途请求结束后丢弃其结果并从头加载（避免旧 offset / 旧筛选的页拼进新列表）
+      if (loadingLogsRef.current) {
+        if (resetOffset) pendingResetRef.current = true
+        return
+      }
+      loadingLogsRef.current = true
       setLoading(true)
-      const newOffset = resetOffset ? 0 : offset
+      const seq = ++requestSeqRef.current
+      const requestFilter = filterRef.current
+      const newOffset = resetOffset ? 0 : offsetRef.current
       const filterSuccess =
-        filter === 'success' ? true : filter === 'fail' ? false : undefined
+        requestFilter === 'success' ? true : requestFilter === 'fail' ? false : undefined
 
       try {
         const result = await invoke<McpLog[]>('list_mcp_logs', {
@@ -217,22 +242,35 @@ function McpLogs() {
           filterSuccess: filterSuccess ?? null,
         })
 
+        // 结果回来前筛选已变 / 被清空 / 已排队重置 → 丢弃这批结果
+        if (seq !== requestSeqRef.current || pendingResetRef.current) return
         if (resetOffset) {
           setLogs(result)
-          setOffset(PAGE_SIZE)
+          offsetRef.current = PAGE_SIZE
         } else {
           setLogs(prev => [...prev, ...result])
-          setOffset(newOffset + PAGE_SIZE)
+          offsetRef.current = newOffset + PAGE_SIZE
         }
         setHasMore(result.length === PAGE_SIZE)
       } catch (err) {
-        msg.error(`加载日志失败: ${err}`)
+        if (seq === requestSeqRef.current) msg.error(`加载日志失败: ${err}`)
       } finally {
-        setLoading(false)
+        if (seq === requestSeqRef.current) {
+          loadingLogsRef.current = false
+          setLoadVersion(v => v + 1)
+          if (pendingResetRef.current) {
+            pendingResetRef.current = false
+            // 用最新的 loadLogs（filterRef 已是最新筛选）从头加载
+            void loadLogsRef.current(true)
+          } else {
+            setLoading(false)
+          }
+        }
       }
     },
-    [offset, filter, msg]
+    [msg]
   )
+  loadLogsRef.current = loadLogs
 
   // 初次加载 + 统计
   useEffect(() => {
@@ -244,7 +282,12 @@ function McpLogs() {
 
   // 筛选变化时重新加载
   useEffect(() => {
-    loadLogs(true)
+    // 初次挂载已有上面的一次加载，这里跳过首次触发；之后筛选变化才重置分页
+    if (!filterInitedRef.current) {
+      filterInitedRef.current = true
+      return
+    }
+    void loadLogs(true)
   }, [filter]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ============ 实时监听新日志 ============
@@ -254,7 +297,7 @@ function McpLogs() {
         const e = event.payload
         // 转换为 McpLog 格式并前插
         const newLog: McpLog = {
-          id: Date.now(), // 实时事件无 DB id，用时间戳暂代
+          id: -(Date.now() * 1000 + (realtimeLogSeq++ % 1000)), // 实时事件无 DB id，用负数临时 id（同毫秒也不撞）
           operation: e.operation,
           connectionId: e.connection_id,
           details: e.details,
@@ -307,6 +350,22 @@ function McpLogs() {
     return result
   }, [logs, timeRange, keyword])
 
+  const filterActive = keyword.trim() !== '' || timeRange !== 'all'
+
+  // 筛选条件变化 → 重置自动翻页计数
+  useEffect(() => {
+    autoLoadRef.current = 0
+  }, [keyword, timeRange, filter])
+
+  // 筛选时如果已加载的日志里一条都没匹配，自动往后翻几页（有上限），
+  // 避免用户误以为「没有记录」其实只是还没加载到；之后可点「继续加载匹配日志」。
+  useEffect(() => {
+    if (!filterActive || !hasMore || loading || loadingLogsRef.current || filteredLogs.length > 0) return
+    if (autoLoadRef.current >= AUTO_LOAD_PAGES) return
+    autoLoadRef.current += 1
+    void loadLogs(false)
+  }, [filterActive, hasMore, loading, filteredLogs.length, loadVersion, loadLogs])
+
   // ============ 清空 ============
   const handleClear = useCallback(() => {
     modal.confirm({
@@ -318,10 +377,15 @@ function McpLogs() {
       onOk: async () => {
         try {
           await invoke('clear_mcp_logs')
+          // 递增序号让在途请求的结果作废，并复位所有分页/并发状态
+          requestSeqRef.current += 1
+          pendingResetRef.current = false
+          loadingLogsRef.current = false
+          offsetRef.current = 0
           setLogs([])
           setStats({ total: 0, success: 0, failed: 0 })
-          setOffset(0)
           setHasMore(false)
+          setLoading(false)
           msg.success('已清空')
         } catch (err) {
           msg.error(`清空失败: ${err}`)
@@ -397,17 +461,19 @@ function McpLogs() {
               size="small"
               type="text"
               icon={<ReloadOutlined />}
+              aria-label="刷新 MCP 日志"
               onClick={() => {
                 loadLogs(true)
                 invoke<McpLogStats>('count_mcp_logs').then(setStats).catch(() => {})
               }}
             />
           </Tooltip>
-          <Tooltip title="下载日志">
+          <Tooltip title="下载当前筛选结果（仅已加载的日志）">
             <Button
               size="small"
               type="text"
               icon={<DownloadOutlined />}
+              aria-label="下载当前筛选结果（仅已加载的日志）"
               onClick={handleDownload}
               disabled={filteredLogs.length === 0}
             />
@@ -418,6 +484,7 @@ function McpLogs() {
               type="text"
               danger
               icon={<ClearOutlined />}
+              aria-label="清空全部 MCP 日志"
               onClick={handleClear}
               disabled={stats.total === 0}
             />
@@ -469,7 +536,10 @@ function McpLogs() {
           style={{ width: 120 }}
         />
         <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginLeft: 'auto' }}>
-          显示 {filteredLogs.length} 条
+          {filterActive
+            ? `已筛选已加载的 ${filteredLogs.length} / ${logs.length} 条`
+            : `已加载 ${logs.length} 条`}
+          {hasMore ? ` · 共 ${stats.total} 条` : ''}
         </span>
       </div>
 
@@ -479,13 +549,14 @@ function McpLogs() {
           <div style={{ textAlign: 'center', padding: 60 }}>
             <Spin />
           </div>
-        ) : filteredLogs.length === 0 ? (
-          <Empty
-            description={logs.length === 0 ? '暂无操作记录' : '没有符合条件的记录'}
-            style={{ marginTop: 80 }}
-          />
         ) : (
           <>
+            {filteredLogs.length === 0 && (
+              <Empty
+                description={logs.length === 0 ? '暂无操作记录' : '已加载的日志中没有匹配项，可继续加载更早的记录'}
+                style={{ marginTop: 60 }}
+              />
+            )}
             {filteredLogs.map((log, idx) => {
               const conn = log.connectionId ? connMap.get(log.connectionId) : null
               return (
@@ -512,7 +583,7 @@ function McpLogs() {
                   <span
                     style={{
                       color: 'var(--color-text-inverse)',
-                      fontSize: 10,
+                      fontSize: 12,
                       padding: '1px 6px',
                       borderRadius: 3,
                       background: log.success ? 'var(--color-success)' : 'var(--color-error)',
@@ -522,8 +593,8 @@ function McpLogs() {
                   </span>
                   {conn && (
                     <Tooltip title={`${conn.username}@${conn.host}:${conn.port}`}>
-                      <span style={{ color: 'var(--color-text-secondary)', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <LinkOutlined style={{ fontSize: 10 }} />
+                      <span style={{ color: 'var(--color-text-secondary)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <LinkOutlined style={{ fontSize: 12 }} />
                         {conn.name}
                         <span style={{ color: 'var(--color-text-tertiary)' }}>{conn.host}</span>
                       </span>
@@ -531,7 +602,7 @@ function McpLogs() {
                   )}
                   {log.connectionId && !conn && (
                     <Tooltip title={log.connectionId}>
-                      <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>
+                      <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12 }}>
                         [临时连接 {log.connectionId.slice(0, 8)}]
                       </span>
                     </Tooltip>
@@ -551,15 +622,13 @@ function McpLogs() {
                   <span style={{ flex: 1 }}>{log.error || log.details}</span>
                   {!log.error && log.details && (
                     <Tooltip title="复制">
-                      <CopyOutlined
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<CopyOutlined />}
+                        aria-label="复制日志详情"
                         onClick={() => handleCopy(log.details)}
-                        style={{
-                          color: 'var(--color-text-tertiary)',
-                          cursor: 'pointer',
-                          fontSize: 12,
-                          flexShrink: 0,
-                          marginTop: 2,
-                        }}
+                        style={{ flexShrink: 0, marginTop: -4, marginRight: -8 }}
                       />
                     </Tooltip>
                   )}
@@ -567,32 +636,40 @@ function McpLogs() {
                 {/* 第三行：exec 结果（可展开/收起） */}
                 {log.result && (
                   <div style={{ marginTop: 4 }}>
-                    <span
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={expandedIds.has(log.id) ? <DownOutlined /> : <RightOutlined />}
+                      aria-expanded={expandedIds.has(log.id)}
+                      aria-label="展开或收起执行结果"
                       onClick={() => toggleExpand(log.id)}
-                      style={{ cursor: 'pointer', fontSize: 11, color: 'var(--color-text-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      style={{ fontSize: 12, color: 'var(--color-text-tertiary)', padding: '0 4px', height: 22 }}
                     >
-                      {expandedIds.has(log.id) ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
                       执行结果
-                    </span>
+                    </Button>
                     {expandedIds.has(log.id) && (
                       <div style={{
                         marginTop: 4,
-                        padding: '6px 8px',
+                        padding: '6px 28px 6px 8px',
                         background: 'var(--color-fill, rgba(128,128,128,0.08))',
                         borderRadius: 4,
                         border: '1px solid var(--color-border)',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-all',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontFamily: 'Menlo, Monaco, monospace',
                         color: 'var(--color-text-secondary)',
                         maxHeight: 300,
                         overflow: 'auto',
                         position: 'relative',
                       }}>
-                        <CopyOutlined
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined />}
+                          aria-label="复制执行结果"
                           onClick={() => handleCopy(log.result!)}
-                          style={{ position: 'absolute', top: 6, right: 6, color: 'var(--color-text-tertiary)', cursor: 'pointer', fontSize: 12 }}
+                          style={{ position: 'absolute', top: 2, right: 2 }}
                         />
                         {log.result}
                       </div>
@@ -603,11 +680,16 @@ function McpLogs() {
               )
             })}
 
-            {/* 加载更多 */}
-            {hasMore && keyword === '' && timeRange === 'all' && (
+            {/* 加载更多：筛选时也保留（搜索/时间过滤不只覆盖已加载的 200 条） */}
+            {hasMore && (
               <div style={{ textAlign: 'center', padding: '12px 0' }}>
+                {filterActive && (
+                  <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginBottom: 4 }}>
+                    筛选仅搜索已加载的 {logs.length} 条日志，还有更早的日志未加载
+                  </div>
+                )}
                 <Button size="small" type="text" loading={loading} onClick={() => loadLogs(false)}>
-                  加载更多
+                  {filterActive ? '继续加载匹配日志' : '加载更多'}
                 </Button>
               </div>
             )}

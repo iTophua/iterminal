@@ -40,7 +40,47 @@ interface ParsedLogLine {
   summary?: string
 }
 
-const CONTAINER_COLORS = ['#32D583', '#4CC9E8', '#C792EA', '#F5B950', '#FF7B86', '#82AAFF']
+// 用主题 token 代替写死色值；不同容器之间保持可区分
+const CONTAINER_COLORS = [
+  'var(--color-success)',
+  'var(--color-info)',
+  'var(--color-primary)',
+  'var(--color-warning)',
+  'var(--color-error)',
+  'var(--color-text-secondary)',
+]
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 搜索关键字高亮（不区分大小写） */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const q = query.trim()
+  if (!q) return <>{text}</>
+  const parts = text.split(new RegExp(`(${escapeRegExp(q)})`, 'ig'))
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <mark
+            key={i}
+            style={{
+              padding: 0,
+              borderRadius: 2,
+              background: 'color-mix(in srgb, var(--color-warning) 35%, transparent)',
+              color: 'inherit',
+            }}
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </>
+  )
+}
 
 export function detectLevel(text: string, jsonObj?: Record<string, unknown>): LogLevel {
   const jsonLevel = String(jsonObj?.level ?? jsonObj?.lvl ?? jsonObj?.severity ?? '').toLowerCase()
@@ -121,7 +161,6 @@ export default function DockerLogViewerModal({
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({})
 
   const listRef = useRef<HTMLDivElement>(null)
-  const lineRefs = useRef<Record<number, HTMLDivElement | null>>({})
   // 上一次的滚动位置，用来区分「用户手动上滚」和列表内容变化引起的滚动
   const lastScrollTopRef = useRef(0)
 
@@ -239,13 +278,16 @@ export default function DockerLogViewerModal({
 
   const jumpToLine = (idx: number) => {
     setAutoScroll(false)
-    lineRefs.current[idx]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // 行元素上带 data-line-idx，按需查找，避免每行一个 ref 回调在刷新时反复注册/注销
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-line-idx="${idx}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
   const levelColor = (lv: LogLevel) => {
-    if (lv === 'error') return '#ef4444'
-    if (lv === 'warn') return '#eab308'
-    if (lv === 'info') return '#3b82f6'
+    if (lv === 'error') return 'var(--color-error)'
+    if (lv === 'warn') return 'var(--color-warning)'
+    if (lv === 'info') return 'var(--color-info)'
     return 'var(--color-text)'
   }
 
@@ -299,6 +341,11 @@ export default function DockerLogViewerModal({
           onChange={e => setSearch(e.target.value)}
           style={{ width: 190 }}
         />
+        {search.trim() && (
+          <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+            命中 {filteredLines.length} / {lines.length} 行
+          </span>
+        )}
         <Select
           size="small"
           value={tailCount}
@@ -331,6 +378,7 @@ export default function DockerLogViewerModal({
               onChange={setAutoScroll}
               checkedChildren={<VerticalAlignBottomOutlined />}
               unCheckedChildren={<VerticalAlignBottomOutlined />}
+              aria-label="自动滚动到底部"
             />
           </Tooltip>
           {onSendToAi && (
@@ -368,18 +416,19 @@ export default function DockerLogViewerModal({
               const isJson = Boolean(line.jsonObj)
               const expanded = Boolean(expandedKeys[line.key])
               const shortTs = line.timestamp ? line.timestamp.slice(11, 19) : ''
+              const displayText = isJson && !expanded && line.summary ? line.summary : line.raw
               return (
                 <div
                   key={line.key}
-                  ref={el => { lineRefs.current[idx] = el }}
+                  data-line-idx={idx}
                   style={{
                     padding: '2px 4px',
                     borderRadius: 4,
                     background:
                       line.level === 'error'
-                        ? 'rgba(239, 68, 68, 0.08)'
+                        ? 'color-mix(in srgb, var(--color-error) 8%, transparent)'
                         : line.level === 'warn'
-                          ? 'rgba(234, 179, 8, 0.06)'
+                          ? 'color-mix(in srgb, var(--color-warning) 6%, transparent)'
                           : 'transparent',
                     wordBreak: 'break-all',
                   }}
@@ -387,9 +436,20 @@ export default function DockerLogViewerModal({
                   <div
                     style={{ display: 'flex', alignItems: 'flex-start', gap: 6, cursor: isJson ? 'pointer' : 'default' }}
                     onClick={isJson ? () => toggleExpand(line.key) : undefined}
+                    role={isJson ? 'button' : undefined}
+                    tabIndex={isJson ? 0 : undefined}
+                    aria-label={isJson ? (expanded ? '收起 JSON 日志详情' : '展开 JSON 日志详情') : undefined}
+                    onKeyDown={isJson
+                      ? e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            toggleExpand(line.key)
+                          }
+                        }
+                      : undefined}
                   >
                     {isJson && (
-                      <span style={{ color: 'var(--color-text-tertiary)', marginTop: 2, fontSize: 10 }}>
+                      <span style={{ color: 'var(--color-text-tertiary)', marginTop: 2, fontSize: 12 }}>
                         {expanded ? <DownOutlined /> : <RightOutlined />}
                       </span>
                     )}
@@ -408,7 +468,7 @@ export default function DockerLogViewerModal({
                       <span style={{ color: 'var(--color-text-tertiary)', flexShrink: 0 }}>{shortTs}</span>
                     )}
                     <span style={{ color: levelColor(line.level), flex: 1 }}>
-                      {isJson && !expanded && line.summary ? line.summary : line.raw}
+                      {search.trim() ? <Highlight text={displayText} query={search} /> : displayText}
                     </span>
                   </div>
                   {isJson && expanded && (
@@ -451,6 +511,15 @@ export default function DockerLogViewerModal({
               <div
                 key={`${m.index}-${m.level}`}
                 onClick={() => jumpToLine(m.index)}
+                role="button"
+                tabIndex={0}
+                aria-label={`${m.level === 'error' ? '错误' : '警告'}日志，跳转到第 ${m.index + 1} 行`}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    jumpToLine(m.index)
+                  }
+                }}
                 style={{
                   position: 'absolute',
                   top: `${m.topPct}%`,
@@ -459,7 +528,7 @@ export default function DockerLogViewerModal({
                   height: 3,
                   borderRadius: 1,
                   cursor: 'pointer',
-                  background: m.level === 'error' ? '#ef4444' : '#eab308',
+                  background: m.level === 'error' ? 'var(--color-error)' : 'var(--color-warning)',
                 }}
               />
             ))}
