@@ -527,9 +527,6 @@ npm run test:run
 
 # 后端测试
 cd src-tauri && cargo test --lib
-
-# E2E 测试
-npm run test:e2e
 ```
 
 ## 注意事项
@@ -542,7 +539,7 @@ npm run test:e2e
 - Shell 输出通过 Events 推送，事件名格式 `shell-output-{shellId}`
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
 - CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
-- 测试覆盖: 前端 135 tests, 后端 38 tests, E2E 18 tests
+- 测试覆盖: 前端 vitest（组件/单测，`pnpm test:run`），后端 `cargo test --lib`；浏览器 E2E 已移除（旧套件 mock 掉 Tauri 且长期失修，不再作为门禁）
 - russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+；`app_instance.rs` 用标准库文件锁 `File::try_lock`，需要 Rust 1.89+（以 1.89 为准）
 - License 系统: 免费版 3 连接限制，付费版无限连接
 - 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)；克隆后先执行一次 `git config core.hooksPath .githooks` 启用提交前校验

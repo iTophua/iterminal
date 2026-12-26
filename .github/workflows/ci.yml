@@ -1,15 +1,17 @@
 name: CI
 
-# 推送 v* tag、提 PR 或手动触发时跑一遍类型检查、测试和构建。
-# 发版流程（打 tag → 构建 → Release）在 release.yml，那边只构建不测试；
-# 这里负责把关，打 tag 时和发版并行跑。
+# 推到 main、提 PR 或手动触发时跑一遍类型检查、测试和构建。
+# 打 v* tag 时由 release.yml 以 workflow_call 复用本 workflow 做发版门禁：
+# CI 不过，release.yml 的 build 不会开始。本 workflow 不再直接监听 tag，
+# 避免同一个 tag 上重复跑两遍。
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

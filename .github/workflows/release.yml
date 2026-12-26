@@ -10,6 +10,15 @@ permissions:
   contents: write
 
 jobs:
+  # 发版门禁：复用 ci.yml 的完整 CI（license stub 校验、前端类型检查/测试/构建、
+  # Rust 测试 + MCP 契约测试）。CI 失败时 build 不会开始。
+  ci:
+    name: CI 门禁
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: write
+
   # 发版正文取自 CHANGELOG.md 里这个版本的记录（应用「关于」页显示的就是它）。
   # 开头先单独校验它存在，没写就直接失败，不白跑十几分钟的构建
   prepare:
@@ -25,7 +34,7 @@ jobs:
         run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
 
   build:
-    needs: prepare
+    needs: [prepare, ci]
     strategy:
       fail-fast: false
       matrix:
