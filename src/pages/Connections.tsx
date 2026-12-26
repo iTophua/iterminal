@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { Button, Input, Space, Tag, Modal, Form, Select, Typography, App, Upload, Checkbox, Row, Col, Radio } from 'antd'
-import { PlusOutlined, SearchOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, EnvironmentOutlined, KeyOutlined, CopyOutlined, ImportOutlined, LoadingOutlined, ExportOutlined, UploadOutlined, FolderOpenOutlined, SwapOutlined, CheckSquareOutlined, DesktopOutlined, CloudOutlined, DatabaseOutlined, ContainerOutlined, InboxOutlined, CodeOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Alert, Button, Input, Space, Tag, Modal, Form, Select, Typography, App, Checkbox, Row, Col, Radio, Dropdown } from 'antd'
+import { PlusOutlined, SearchOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, EnvironmentOutlined, KeyOutlined, CopyOutlined, ImportOutlined, LoadingOutlined, ExportOutlined, UploadOutlined, FolderOpenOutlined, SwapOutlined, CheckSquareOutlined, DesktopOutlined, CloudOutlined, DatabaseOutlined, ContainerOutlined, InboxOutlined, CodeOutlined, ThunderboltOutlined, FileTextOutlined, DownOutlined } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { connectSsh, testConnection, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import SshConfigImport from '../components/SshConfigImport'
@@ -25,6 +25,7 @@ import {
   deleteConnection as deleteConnectionFromDb,
   importConnections,
   exportConnections,
+  getConnections,
   readImportFile,
   recordConnectionHistory,
   getRecentConnections,
@@ -86,6 +87,8 @@ function Connections() {
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
   const [selectedExportIds, setSelectedExportIds] = useState<string[]>([])
   const [exportAll, setExportAll] = useState(true)
+  const [includePassword, setIncludePassword] = useState(false)
+  const [sshConfigOpen, setSshConfigOpen] = useState(false)
   const [authType, setAuthType] = useState<AuthType>('password')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchGroup, setBatchGroup] = useState<string>('')
@@ -97,6 +100,11 @@ function Connections() {
   const [dragPosition, setDragPosition] = useState<{ x: number; y: number } | null>(null)
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | null>(null)
   const dragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 拖拽排序结束的那一下 click 要吞掉：pointerup 里已经把 isReorderMode 复位，
+  // 随后浏览器派发的 click 拿到的是新闭包（isReorderMode=false），原来的守卫会放行，
+  // 结果拖完一张卡片就直接发起 SSH 连接并跳到终端页（Chromium 系会把 click 重定向到被捕获元素）
+  const suppressClickRef = useRef(false)
+  const jsonFileInputRef = useRef<HTMLInputElement>(null)
   const testIdRef = useRef(0)
   const [isReorderMode, setIsReorderMode] = useState(false)
   const clearConnectionHistory = useHistoryStore(state => state.clearConnectionHistory)
@@ -134,6 +142,19 @@ function Connections() {
       setRecentConnections(recent)
     } catch (error) {
       console.error('[Connections] Failed to refresh recent connections:', error)
+    }
+  }
+
+  // 导入 ssh config / JSON 文件后从数据库重新加载连接列表，避免要刷新页面才能看到新连接
+  const refreshConnections = async () => {
+    try {
+      const conns = await getConnections()
+      // 数据库里不存在线状态，整表替换前沿用旧状态，免得已连接/在线的卡片被打回「离线」
+      const previousStatus = new Map(connectionsRef.current.map(conn => [conn.id, conn.status]))
+      setAllConnections(conns.map(conn => ({ ...conn, status: previousStatus.get(conn.id) ?? conn.status })))
+    } catch (error) {
+      console.error('[Connections] Failed to reload connections:', error)
+      message.error(`刷新连接列表失败: ${error}`)
     }
   }
 
@@ -246,12 +267,13 @@ function Connections() {
   }, []) // 空依赖数组，只在挂载时运行一次
 
 
+  const searchQuery = searchText.trim().toLowerCase()
   const filteredConnections = connections.filter(conn => {
     const matchGroup = selectedGroup === '全部' || conn.group === selectedGroup
-    const matchSearch = !searchText ||
-      conn.name.toLowerCase().includes(searchText.toLowerCase()) ||
-      conn.host.toLowerCase().includes(searchText.toLowerCase()) ||
-      conn.tags.some(tag => tag.toLowerCase().includes(searchText.toLowerCase()))
+    const matchSearch = !searchQuery ||
+      conn.name.toLowerCase().includes(searchQuery) ||
+      conn.host.toLowerCase().includes(searchQuery) ||
+      conn.tags.some(tag => tag.toLowerCase().includes(searchQuery))
     return matchGroup && matchSearch
   })
 
@@ -432,6 +454,7 @@ function Connections() {
     }
     setIsDraggingActive(false)
     if (isReorderMode) {
+      suppressClickRef.current = true
       handleDragEnd()
       setIsReorderMode(false)
     }
@@ -596,6 +619,22 @@ function Connections() {
     }
   }
 
+  // 整卡点击（鼠标便利）：批量模式切换选择，否则连接（或打开已连接会话）；键盘走卡片内原生按钮
+  const handleCardActivate = (conn: Connection) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false
+      return
+    }
+    if (isReorderMode) return
+    if (isBatchMode) {
+      setSelectedIds(prev =>
+        prev.includes(conn.id) ? prev.filter(id => id !== conn.id) : [...prev, conn.id]
+      )
+    } else if (conn.status !== 'connecting') {
+      void handleConnect(conn)
+    }
+  }
+
 
   const groupOptions = [
     { value: '生产环境', label: '生产环境' },
@@ -730,6 +769,7 @@ function Connections() {
     }
     setSelectedExportIds(connections.map(c => c.id))
     setExportAll(true)
+    setIncludePassword(false)
     setIsExportModalOpen(true)
   }
 
@@ -751,10 +791,14 @@ function Connections() {
       if (!filePath) return
       
       const ids = toExport.map(c => c.id)
-      const exportData = await exportConnections(ids)
+      const exportData = await exportConnections(ids, includePassword)
       await writeTextFile(filePath, exportData)
       setIsExportModalOpen(false)
-      message.success(`已导出 ${toExport.length} 个连接`)
+      message.success(
+        includePassword
+          ? `已导出 ${toExport.length} 个连接（含明文密码，请妥善保管文件）`
+          : `已导出 ${toExport.length} 个连接（不含密码）`
+      )
     } catch (error) {
       message.error(`导出失败: ${error}`)
     }
@@ -764,8 +808,7 @@ function Connections() {
     try {
       const jsonData = await readImportFile(file)
       const count = await importConnections(jsonData, true)
-      const { getConnections: fetchConnections } = await import('../services/database')
-      const conns = await fetchConnections()
+      const conns = await getConnections()
       setAllConnections(conns)
       message.success(`成功导入 ${count} 个连接`)
       window.dispatchEvent(new CustomEvent('connections-updated'))
@@ -776,15 +819,28 @@ function Connections() {
   }
 
 
+  const hasActiveFilters = searchText.trim().length > 0 || selectedGroup !== '全部'
+
+  // 清空搜索与分组筛选，回到完整列表
+  const clearFilters = () => {
+    setSearchText('')
+    if (selectedGroup !== '全部') {
+      setSelectedGroup('全部')
+      // 分组来自 URL 查询参数，一并清掉，刷新后筛选状态才一致
+      navigate('/connections', { replace: true })
+    }
+  }
+
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
         <Input
+          aria-label="搜索连接"
           placeholder="搜索连接..."
           prefix={<SearchOutlined />}
           value={searchText}
           onChange={e => setSearchText(e.target.value)}
-          style={{ width: 240 }}
+          style={{ flex: '1 1 180px', minWidth: 150, maxWidth: 320 }}
           allowClear
         />
         <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
@@ -816,20 +872,50 @@ function Connections() {
         >
           本地终端
         </Button>
-        <Button icon={<ImportOutlined />} onClick={() => setIsQuickImportOpen(true)}>
-          快速导入
-        </Button>
-        <SshConfigImport />
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              {
+                key: 'ssh-config',
+                icon: <FileTextOutlined />,
+                label: '导入 ~/.ssh/config',
+                onClick: () => setSshConfigOpen(true),
+              },
+              {
+                key: 'quick-import',
+                icon: <ImportOutlined />,
+                label: '快速导入',
+                onClick: () => setIsQuickImportOpen(true),
+              },
+              {
+                key: 'json-file',
+                icon: <UploadOutlined />,
+                label: '导入 JSON 文件',
+                onClick: () => jsonFileInputRef.current?.click(),
+              },
+            ],
+          }}
+        >
+          <Button icon={<ImportOutlined />}>
+            导入 <DownOutlined style={{ fontSize: 10 }} />
+          </Button>
+        </Dropdown>
         <Button icon={<ExportOutlined />} onClick={handleExportConnections}>
           导出
         </Button>
-        <Upload
-          accept=".json"
-          showUploadList={false}
-          beforeUpload={handleImportFile}
-        >
-          <Button icon={<UploadOutlined />}>导入文件</Button>
-        </Upload>
+        <input
+          ref={jsonFileInputRef}
+          type="file"
+          accept=".json,application/json"
+          aria-label="选择要导入的 JSON 文件"
+          style={{ display: 'none' }}
+          onChange={e => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) void handleImportFile(file)
+          }}
+        />
         <Button 
           type={isBatchMode ? 'primary' : 'default'}
           icon={<CheckSquareOutlined />} 
@@ -844,6 +930,12 @@ function Connections() {
           {isBatchMode ? '退出批管理' : '批管理'}
         </Button>
       </div>
+
+      <SshConfigImport
+        open={sshConfigOpen}
+        onOpenChange={setSshConfigOpen}
+        onImported={() => void refreshConnections()}
+      />
 
       {recentConnections.length > 0 && (
         <div style={{ 
@@ -863,7 +955,10 @@ function Connections() {
           {recentConnections.slice(0, 6).map(conn => (
             <button
               key={conn.id}
+              type="button"
               className="recent-chip"
+              title={`连接到 ${conn.name}`}
+              aria-label={`连接到 ${conn.name}（${conn.username}@${conn.host}:${conn.port}）`}
               onClick={() => handleConnect(conn)}
               style={{
                 padding: '4px 10px',
@@ -896,17 +991,29 @@ function Connections() {
               <InboxOutlined style={{ fontSize: 56, color: 'var(--color-text-quaternary)' }} />
             </div>
             <div className="empty-state-title">
-              {searchText ? '未找到匹配的连接' : '暂无连接'}
+              {hasActiveFilters ? '未找到匹配的连接' : '暂无连接'}
             </div>
             <div className="empty-state-desc">
-              {searchText
+              {hasActiveFilters
                 ? '尝试更换搜索关键词，或清除筛选条件'
                 : '创建您的第一个 SSH 连接，开始管理远程服务器'
               }
             </div>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd} className="btn-primary-glow">
-              {searchText ? '清除搜索' : '新建连接'}
-            </Button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+              <Button
+                type="primary"
+                icon={hasActiveFilters ? undefined : <PlusOutlined />}
+                onClick={hasActiveFilters ? clearFilters : handleAdd}
+                className="btn-primary-glow"
+              >
+                {searchText.trim() ? '清除搜索' : (selectedGroup !== '全部' ? '查看全部连接' : '新建连接')}
+              </Button>
+              {connections.length === 0 && !searchText.trim() && (
+                <Button icon={<FileTextOutlined />} onClick={() => setSshConfigOpen(true)}>
+                  导入 ~/.ssh/config
+                </Button>
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -915,8 +1022,9 @@ function Connections() {
                 marginBottom: 12,
                 padding: '10px 14px',
                 display: 'flex',
+                flexWrap: 'wrap',
                 alignItems: 'center',
-                gap: 12,
+                gap: 8,
               }}>
                 <span style={{ color: 'var(--color-primary)', fontWeight: 500 }}>
                   已选择 {selectedIds.length} 项
@@ -970,7 +1078,7 @@ function Connections() {
               WebkitUserSelect: isDraggingActive ? 'none' : 'auto',
             }}>
               {filteredConnections.map(conn => (
-                <div key={conn.id} style={{ position: 'relative' }}>
+                <div key={conn.id} style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
                   {dragOverId === conn.id && dropPosition === 'before' && (
                     <div style={{
                       position: 'absolute',
@@ -990,6 +1098,10 @@ function Connections() {
                       cursor: isReorderMode ? 'grabbing' : 'pointer',
                       opacity: draggedId === conn.id ? 0.35 : (conn.status === 'connecting' ? 0.88 : 1),
                       animationDelay: `${(filteredConnections.indexOf(conn) % 20) * 40}ms`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      flex: 1,
+                      minWidth: 0,
                     }}
                     onPointerDown={(e) => handlePointerDown(conn.id, e)}
                     onPointerUp={handlePointerUp}
@@ -1002,23 +1114,15 @@ function Connections() {
                         setIsDraggingActive(false)
                       }
                     }}
-                    onClick={() => {
-                      if (isReorderMode) return
-                      if (isBatchMode) {
-                        setSelectedIds(prev =>
-                          prev.includes(conn.id) ? prev.filter(id => id !== conn.id) : [...prev, conn.id]
-                        )
-                      } else if (conn.status !== 'connecting') {
-                        handleConnect(conn)
-                      }
-                    }}
+                    onClick={() => handleCardActivate(conn)}
                   >
-                    <div style={{ padding: '12px 14px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', flex: 1 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1, minWidth: 0 }}>
                           {isBatchMode && (
                             <Checkbox
                               checked={selectedIds.includes(conn.id)}
+                              aria-label={`选择连接 ${conn.name}`}
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => {
                                 if (e.target.checked) {
@@ -1084,9 +1188,11 @@ function Connections() {
                             type="text"
                             size="small"
                             className="card-action-btn"
-                            icon={<EnvironmentOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`复制 IP 地址 ${conn.host}`}
+                            title="复制 IP 地址"
+                            icon={<EnvironmentOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => handleQuickCopy(e, conn.host, 'IP')}
-                            style={{ color: 'var(--color-text-secondary)', fontSize: 10, padding: '0 5px', height: 20, borderRadius: 4, opacity: 0.7 }}
+                            style={{ color: 'var(--color-text-secondary)', fontSize: 12, padding: '0 5px', height: 22, borderRadius: 4 }}
                           >
                             IP
                           </Button>
@@ -1094,40 +1200,48 @@ function Connections() {
                             type="text"
                             size="small"
                             className="card-action-btn"
-                            icon={<KeyOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`复制连接信息 ${conn.name}`}
+                            title="复制连接信息（含密码）"
+                            icon={<KeyOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => handleQuickCopy(e, `名称: ${conn.name}\n地址: ${conn.host}\n端口: ${conn.port}\n用户: ${conn.username}\n密码: ${conn.password || '无'}`, '信息')}
-                            style={{ color: 'var(--color-text-secondary)', fontSize: 10, padding: '0 5px', height: 20, borderRadius: 4, opacity: 0.7 }}
+                            style={{ color: 'var(--color-text-secondary)', fontSize: 12, padding: '0 5px', height: 22, borderRadius: 4 }}
                           >
                             信息
                           </Button>
                         </div>
                       </div>
                       {!isBatchMode && (
-                        <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end', gap: 4, borderTop: '1px solid var(--color-border-secondary)', paddingTop: 8 }}>
+                        <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'flex-end', gap: 4, borderTop: '1px solid var(--color-border-secondary)', paddingTop: 8 }}>
                           <Button
                             type="text"
                             size="small"
                             danger
                             className="card-action-btn"
-                            icon={<DeleteOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`删除连接 ${conn.name}`}
+                            title="删除连接"
+                            icon={<DeleteOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => handleDelete(e, conn.id, conn.name)}
-                            style={{ padding: '0 5px', height: 22, fontSize: 11, borderRadius: 4 }}
+                            style={{ padding: '0 5px', height: 24, fontSize: 12, borderRadius: 4 }}
                           />
                           <Button
                             type="text"
                             size="small"
                             className="card-action-btn"
-                            icon={<EditOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`编辑连接 ${conn.name}`}
+                            title="编辑连接"
+                            icon={<EditOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => handleEdit(e, conn)}
-                            style={{ padding: '0 5px', height: 22, fontSize: 11, borderRadius: 4 }}
+                            style={{ padding: '0 5px', height: 24, fontSize: 12, borderRadius: 4 }}
                           />
                           <Button
                             type="text"
                             size="small"
                             className="card-action-btn"
-                            icon={<CopyOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`复制连接 ${conn.name}`}
+                            title="复制连接（新建副本）"
+                            icon={<CopyOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => handleCopyConfig(e, conn)}
-                            style={{ padding: '0 5px', height: 22, fontSize: 11, borderRadius: 4 }}
+                            style={{ padding: '0 5px', height: 24, fontSize: 12, borderRadius: 4 }}
                           >
                             复制
                           </Button>
@@ -1135,12 +1249,14 @@ function Connections() {
                             type="text"
                             size="small"
                             className="card-action-btn"
-                            icon={conn.status === 'connecting' ? <LoadingOutlined style={{ fontSize: 11 }} /> : <PlayCircleOutlined style={{ fontSize: 11 }} />}
+                            aria-label={`${conn.status === 'connecting' ? '正在连接' : (isConnected(conn.id) ? '打开' : '连接')} ${conn.name}`}
+                            title={conn.status === 'connecting' ? '正在连接' : (isConnected(conn.id) ? '打开已连接的会话' : '连接')}
+                            icon={conn.status === 'connecting' ? <LoadingOutlined style={{ fontSize: 12 }} /> : <PlayCircleOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => {
                               e.stopPropagation()
                               if (conn.status !== 'connecting') handleConnect(conn)
                             }}
-                            style={{ color: conn.status === 'connecting' ? 'var(--color-info)' : 'var(--color-primary)', padding: '0 5px', height: 22, fontSize: 11, borderRadius: 4 }}
+                            style={{ color: conn.status === 'connecting' ? 'var(--color-info)' : 'var(--color-primary)', padding: '0 5px', height: 24, fontSize: 12, borderRadius: 4 }}
                           >
                             {conn.status === 'connecting' ? '连接中' : (isConnected(conn.id) ? '打开' : '连接')}
                           </Button>
@@ -1344,7 +1460,7 @@ function Connections() {
             padding: 10,
             borderRadius: 4,
             marginTop: 8,
-            fontSize: 11,
+            fontSize: 12,
             color: 'var(--color-text-tertiary)',
             border: '1px solid var(--color-border)',
             lineHeight: 1.8
@@ -1397,6 +1513,7 @@ function Connections() {
         onCancel={() => setIsExportModalOpen(false)}
         onOk={handleExportConfirm}
         okText="导出"
+        okButtonProps={{ danger: includePassword }}
         cancelText="取消"
         width={500}
       >
@@ -1449,7 +1566,7 @@ function Connections() {
                         <span style={{ fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {conn.name}
                         </span>
-                        <span style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginLeft: 8, whiteSpace: 'nowrap' }}>
+                        <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginLeft: 8, whiteSpace: 'nowrap' }}>
                           ({conn.host})
                         </span>
                       </Checkbox>
@@ -1463,6 +1580,28 @@ function Connections() {
         
         <div style={{ marginTop: 12, color: 'var(--color-text-secondary)', fontSize: 12 }}>
           已选择 {exportAll ? connections.length : selectedExportIds.length} 个连接
+        </div>
+
+        <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--color-border-secondary)' }}>
+          <Checkbox
+            checked={includePassword}
+            onChange={(e) => setIncludePassword(e.target.checked)}
+          >
+            包含密码与私钥口令（明文）
+          </Checkbox>
+          {includePassword ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 8 }}
+              title="导出的 JSON 将包含明文密码与私钥口令"
+              description="任何拿到文件的人都能直接读取这些凭据。请只在可信设备上保存，不要通过不安全的渠道发送，用完及时删除。"
+            />
+          ) : (
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 6 }}>
+              不勾选时导出的 JSON 不含密码与私钥口令，导入后需要重新填写。
+            </Typography.Text>
+          )}
         </div>
       </Modal>
 
@@ -1506,7 +1645,7 @@ function Connections() {
           background: 'var(--color-bg-elevated)',
           border: '2px solid var(--color-primary)',
           borderRadius: 8,
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.3)',
+          boxShadow: 'var(--shadow-lg)',
           zIndex: 1000,
           pointerEvents: 'none',
           opacity: 0.95
@@ -1518,7 +1657,7 @@ function Connections() {
               fontSize: 13,
             }}>{draggedConnection.name}</span>
           </div>
-          <div style={{ color: 'var(--color-text-tertiary)', fontSize: 11, marginTop: 2 }}>
+          <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginTop: 2 }}>
             {draggedConnection.username}@{draggedConnection.host}:{draggedConnection.port}
           </div>
         </div>

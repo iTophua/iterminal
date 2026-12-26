@@ -109,10 +109,11 @@ export async function saveSetting(key: string, value: string): Promise<boolean> 
   return invoke<boolean>('save_setting', { key, value })
 }
 
-export async function exportConnections(connectionIds?: string[]): Promise<string> {
+/** 导出连接。默认不包含密码与私钥口令；includePassword 为 true 时才以明文导出（需用户显式确认） */
+export async function exportConnections(connectionIds?: string[], includePassword = false): Promise<string> {
   await initDatabase()
   
-  return invoke<string>('export_connections', { connectionIds })
+  return invoke<string>('export_connections', { connectionIds, includePassword })
 }
 
 export async function importConnections(jsonData: string, merge: boolean): Promise<number> {

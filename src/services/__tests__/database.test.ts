@@ -245,7 +245,10 @@ describe('database service', () => {
       
       const result = await database.exportConnections()
 
-      expect(mockInvoke).toHaveBeenLastCalledWith('export_connections', { connectionIds: undefined })
+      expect(mockInvoke).toHaveBeenLastCalledWith('export_connections', {
+        connectionIds: undefined,
+        includePassword: false,
+      })
       expect(result).toBe(mockExportData)
     })
 
@@ -261,7 +264,29 @@ describe('database service', () => {
 
       const result = await database.exportConnections(['1', '2'])
 
-      expect(mockInvoke).toHaveBeenLastCalledWith('export_connections', { connectionIds: ['1', '2'] })
+      expect(mockInvoke).toHaveBeenLastCalledWith('export_connections', {
+        connectionIds: ['1', '2'],
+        includePassword: false,
+      })
+      expect(result).toBe(mockExportData)
+    })
+
+    it('should export plaintext credentials only when includePassword is true', async () => {
+      const mockExportData = JSON.stringify({
+        version: '1.0',
+        exported_at: '2024-01-01',
+        connections: [{ id: '1', name: 'Test', password: 'secret' }],
+      })
+
+      mockInvoke.mockResolvedValueOnce(true)
+      mockInvoke.mockResolvedValueOnce(mockExportData)
+
+      const result = await database.exportConnections(['1'], true)
+
+      expect(mockInvoke).toHaveBeenLastCalledWith('export_connections', {
+        connectionIds: ['1'],
+        includePassword: true,
+      })
       expect(result).toBe(mockExportData)
     })
 

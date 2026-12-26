@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { List, Button, Tag, Empty, Select, Tabs, Dropdown, Space, Progress, Tooltip, Modal, App } from 'antd'
+import { List, Button, Tag, Empty, Select, Tabs, Dropdown, Space, Progress, Tooltip, Modal, App, Input } from 'antd'
 import {
-  DownloadOutlined, UploadOutlined, SwapOutlined, FilterOutlined,
+  DownloadOutlined, UploadOutlined, SwapOutlined, ClearOutlined, SearchOutlined,
   CloseCircleOutlined, ReloadOutlined, PauseOutlined, CaretRightOutlined, DeleteOutlined
 } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
@@ -31,13 +31,17 @@ function Transfers() {
   const progress = useTransferStore(state => state.progress)
   const retentionPeriod = useTransferStore(state => state.retentionPeriod)
   const [filter, setFilter] = useState<FilterType>('all')
+  const [searchText, setSearchText] = useState('')
   // 删除没传完的记录时，询问是否连断点文件一起删
   const [discardTarget, setDiscardTarget] = useState<TransferRecord | null>(null)
   const [discarding, setDiscarding] = useState(false)
 
+  const query = searchText.trim().toLowerCase()
   const filteredRecords = records.filter(record => {
-    if (filter === 'all') return true
-    return record.type === filter
+    if (filter !== 'all' && record.type !== filter) return false
+    if (!query) return true
+    return [record.fileName, record.connectionName, record.connectionHost, record.localPath, record.remotePath]
+      .some(value => value.toLowerCase().includes(query))
   })
 
   const uploadingCount = records.filter(t => t.type === 'upload' && t.status === 'transferring').length
@@ -288,6 +292,8 @@ function Transfers() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 8,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <span style={{ color: 'var(--color-text)', fontSize: 16, fontWeight: 500 }}>传输记录</span>
@@ -316,6 +322,7 @@ function Transfers() {
             onChange={handleRetentionChange}
             options={RETENTION_OPTIONS}
             size="small"
+            aria-label="记录保留时间"
             style={{ width: 100 }}
           />
         </div>
@@ -327,6 +334,8 @@ function Transfers() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 8,
       }}>
         <Tabs
           activeKey={filter}
@@ -363,30 +372,48 @@ function Transfers() {
             },
           ]}
         />
-        <Dropdown
-          menu={{
-            items: [
-              { key: 'clearCompleted', label: '清除已完成', onClick: clearCompleted },
-              { key: 'clearFailed', label: '清除失败', onClick: clearFailed },
-              { key: 'clearAll', label: '清除全部', danger: true, onClick: clearAll },
-            ]
-          }}
-        >
-          <Button
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+          <Input
             size="small"
-            icon={<FilterOutlined />}
-            style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-tertiary)' }}
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="搜索文件 / 连接..."
+            aria-label="搜索传输记录"
+            value={searchText}
+            onChange={e => setSearchText(e.target.value)}
+            style={{ width: 180 }}
+          />
+          <Dropdown
+            menu={{
+              items: [
+                { key: 'clearCompleted', label: '清除已完成', onClick: clearCompleted },
+                { key: 'clearFailed', label: '清除失败', onClick: clearFailed },
+                { key: 'clearAll', label: '清除全部', danger: true, onClick: clearAll },
+              ]
+            }}
           >
-            清除
-          </Button>
-        </Dropdown>
+            <Button
+              size="small"
+              icon={<ClearOutlined />}
+              aria-label="清除传输记录"
+              title="清除传输记录"
+              style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-tertiary)' }}
+            >
+              清除
+            </Button>
+          </Dropdown>
+        </div>
       </div>
 
       <div style={{ flex: 1, overflow: 'auto', padding: '8px 0' }}>
         {filteredRecords.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={<span style={{ color: 'var(--color-text-quaternary)' }}>暂无传输记录</span>}
+            description={
+              <span style={{ color: 'var(--color-text-quaternary)' }}>
+                {query ? '没有匹配的传输记录' : '暂无传输记录'}
+              </span>
+            }
             style={{ marginTop: 80 }}
           />
         ) : (
@@ -406,6 +433,7 @@ function Transfers() {
                         size="small"
                         type="link"
                         icon={<PauseOutlined />}
+                        aria-label={`暂停传输 ${record.fileName}`}
                         style={{ color: 'var(--color-warning)', padding: 0 }}
                         onClick={() => pauseTask(record.id)}
                       >
@@ -419,6 +447,7 @@ function Transfers() {
                         size="small"
                         type="link"
                         icon={<CaretRightOutlined />}
+                        aria-label={`恢复传输 ${record.fileName}`}
                         style={{ color: 'var(--color-success)', padding: 0 }}
                         onClick={() => resumeTask(record.id)}
                       >
@@ -432,6 +461,7 @@ function Transfers() {
                         size="small"
                         type="link"
                         icon={<CloseCircleOutlined />}
+                        aria-label={`取消传输 ${record.fileName}`}
                         style={{ color: 'var(--color-error)', padding: 0 }}
                         onClick={() => cancelTask(record.id)}
                       >
@@ -445,6 +475,7 @@ function Transfers() {
                         size="small"
                         type="link"
                         icon={<ReloadOutlined />}
+                        aria-label={`重试传输 ${record.fileName}`}
                         style={{ color: 'var(--color-info)', padding: 0 }}
                         onClick={() => retryTask(record)}
                       >
@@ -457,6 +488,7 @@ function Transfers() {
                       key={`open-${record.id}`}
                       size="small"
                       type="link"
+                      aria-label={`打开位置 ${record.fileName}`}
                       style={{ color: 'var(--color-success)', padding: 0 }}
                       onClick={() => openFileLocation(record.localPath)}
                     >
@@ -468,6 +500,7 @@ function Transfers() {
                     size="small"
                     type="link"
                     danger
+                    aria-label={`删除传输记录 ${record.fileName}`}
                     style={{ padding: 0 }}
                     onClick={() => requestRemove(record)}
                   >
@@ -490,21 +523,21 @@ function Transfers() {
                         <span>@</span>
                         <span>{record.connectionHost}</span>
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
                         {record.type === 'upload' ? (
                           <>本地: {record.localPath}</>
                         ) : (
                           <>远程: {record.remotePath}</>
                         )}
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
                         {record.type === 'upload' ? (
                           <>远程: {record.remotePath}</>
                         ) : (
                           <>本地: {record.localPath}</>
                         )}
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
                         <span>{formatTime(record.startTime)}</span>
                         <span>{formatSize(record.fileSize || record.transferred)}</span>
                       </div>
@@ -527,7 +560,7 @@ function Transfers() {
                                 ? ` (${p.completedFiles || 0}/${p.totalFiles} 文件)` 
                                 : ''
                               return (
-                                <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
+                                <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
                                   {formatSize(p?.transferred || 0)} / {formatSize(p?.fileSize || 0)}{speed}{fileCount}
                                 </span>
                               )
@@ -536,7 +569,7 @@ function Transfers() {
                         </div>
                       )}
                       {record.status === 'failed' && record.error && (
-                        <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+                        <div style={{ fontSize: 12, color: 'var(--color-error)', marginTop: 4 }}>
                           错误: {record.error}
                         </div>
                       )}

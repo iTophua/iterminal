@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, App, Button, Checkbox, Modal, Select, Space, Tag, Typography } from 'antd'
 import { FileTextOutlined, KeyOutlined } from '@ant-design/icons'
 import { importSshConfig, previewSshConfig, type SshConfigEntry } from '../services/sshConfig'
@@ -8,20 +8,30 @@ interface Props {
   onImported?: () => void
   /** 驾驶舱工具栏用自定义样式的按钮时传 */
   buttonClassName?: string
+  /** 受控打开：由页面工具栏的导入菜单触发时传；传入后不再渲染自带按钮 */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
 /** 「导入 ~/.ssh/config」按钮 + 预览勾选弹窗 */
-export default function SshConfigImport({ onImported, buttonClassName }: Props) {
+export default function SshConfigImport({ onImported, buttonClassName, open: controlledOpen, onOpenChange }: Props) {
   const { message } = App.useApp()
-  const [open, setOpen] = useState(false)
+  const [innerOpen, setInnerOpen] = useState(false)
   const [entries, setEntries] = useState<SshConfigEntry[] | null>(null)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [group, setGroup] = useState<string>('默认')
   const [importing, setImporting] = useState(false)
 
-  const load = async () => {
-    setOpen(true)
+  const isControlled = controlledOpen !== undefined
+  const open = isControlled ? controlledOpen : innerOpen
+
+  const setOpen = (next: boolean) => {
+    if (!isControlled) setInnerOpen(next)
+    onOpenChange?.(next)
+  }
+
+  const loadPreview = async () => {
     setEntries(null)
     setError('')
     try {
@@ -32,6 +42,19 @@ export default function SshConfigImport({ onImported, buttonClassName }: Props) 
       setError(String(e))
     }
   }
+
+  const load = () => {
+    setOpen(true)
+    void loadPreview()
+  }
+
+  // 受控模式下由外部（工具栏导入菜单 / 空状态按钮）置 open=true，这里补上预览加载
+  useEffect(() => {
+    if (!isControlled || !controlledOpen) return
+    void loadPreview()
+    // loadPreview 每次渲染都是新函数，只跟随受控 open 变化即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isControlled, controlledOpen])
 
   const run = async () => {
     const chosen = (entries ?? []).filter(entry => selected.includes(entry.alias) && !entry.unsupported)
@@ -52,18 +75,24 @@ export default function SshConfigImport({ onImported, buttonClassName }: Props) 
   }
 
   const trigger = buttonClassName ? (
-    <button className={buttonClassName} title="导入 ~/.ssh/config" onClick={() => void load()}>
+    <button
+      type="button"
+      className={buttonClassName}
+      title="导入 ~/.ssh/config"
+      aria-haspopup="dialog"
+      onClick={load}
+    >
       <FileTextOutlined style={{ fontSize: 12 }} /> ssh config
     </button>
   ) : (
-    <Button icon={<FileTextOutlined />} onClick={() => void load()}>
+    <Button icon={<FileTextOutlined />} aria-haspopup="dialog" onClick={load}>
       导入 ssh config
     </Button>
   )
 
   return (
     <>
-      {trigger}
+      {!isControlled && trigger}
       <Modal
         title="导入 ~/.ssh/config"
         open={open}
@@ -74,10 +103,10 @@ export default function SshConfigImport({ onImported, buttonClassName }: Props) 
         onOk={() => void run()}
         width={640}
       >
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && <Alert type="error" showIcon title={error} />}
         {entries === null && !error && <Typography.Text type="secondary">正在读取…</Typography.Text>}
         {entries && entries.length === 0 && (
-          <Alert type="info" showIcon message="~/.ssh/config 里没有可导入的 Host 配置" />
+          <Alert type="info" showIcon title="~/.ssh/config 里没有可导入的 Host 配置" />
         )}
         {entries && entries.length > 0 && (
           <>
