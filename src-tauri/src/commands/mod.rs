@@ -3,6 +3,7 @@ pub mod auth_prompt;
 pub mod batch_exec;
 pub mod api;
 pub mod db;
+pub mod diagnostics;
 pub mod docker;
 pub mod host_key;
 pub mod license;

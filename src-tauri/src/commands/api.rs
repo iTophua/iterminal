@@ -2017,6 +2017,11 @@ pub async fn is_api_server_running() -> bool {
     API_RUNNING.load(Ordering::SeqCst)
 }
 
+/// 同步读取 API 服务是否在运行（诊断信息用，不经过异步命令层）。
+pub(crate) fn is_api_server_running_now() -> bool {
+    API_RUNNING.load(Ordering::SeqCst)
+}
+
 #[tauri::command]
 pub async fn stop_api_server() -> Result<bool, String> {
     if !API_RUNNING.load(Ordering::SeqCst) {

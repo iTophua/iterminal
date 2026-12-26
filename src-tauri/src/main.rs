@@ -135,6 +135,7 @@ fn main() {
             iterminal::commands::docker::remove_image,
             iterminal::commands::ssh::get_docker_shell,
             iterminal::commands::db::init_database,
+            iterminal::commands::diagnostics::collect_diagnostics,
             iterminal::commands::db::get_connections,
             iterminal::commands::db::save_connection,
             iterminal::commands::db::delete_connection,

@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ssh::execute_command;
+use super::sftp::shell_quote;
 
 // ============ 数据结构 ============
 
@@ -187,7 +188,7 @@ pub async fn container_action(
         "remove" | "rm" => "rm",
         other => return Err(format!("不支持的操作: {}", other)),
     };
-    let cmd = format!("docker {} {}", docker_sub, container_id);
+    let cmd = format!("docker {} {}", docker_sub, shell_quote(&container_id));
     let result = execute_command(connection_id, cmd).await?;
     if !result.success {
         return Err(format_docker_error(&result));
@@ -204,7 +205,7 @@ pub async fn container_logs(
     tail: Option<u32>,
 ) -> Result<String, String> {
     let n = tail.unwrap_or(500);
-    let cmd = format!("docker logs --tail {} {}", n, container_id);
+    let cmd = format!("docker logs --tail {} {}", n, shell_quote(&container_id));
     let result = execute_command(connection_id, cmd).await?;
     // docker logs 输出走 stdout+stderr，合并返回（保留顺序近似）
     // 注意：success 判断对 logs 意义不大（容器退出码非0也会让 logs 返回非0），
@@ -264,7 +265,7 @@ fn parse_image_lines(output: &str) -> Vec<ImageInfo> {
 /// 删除镜像
 #[tauri::command]
 pub async fn remove_image(connection_id: String, image_id: String) -> Result<bool, String> {
-    let cmd = format!("docker rmi {}", image_id);
+    let cmd = format!("docker rmi {}", shell_quote(&image_id));
     let result = execute_command(connection_id, cmd).await?;
     if !result.success {
         return Err(format_docker_error(&result));

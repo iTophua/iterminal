@@ -4,6 +4,7 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use rand::Rng;
+use sha2::{Digest, Sha256};
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::hash::{Hash, Hasher};
@@ -91,7 +92,36 @@ fn get_stable_machine_id() -> String {
     components.join("|")
 }
 
-fn derive_encryption_key() -> [u8; 32] {
+/// 新版（v2）密文前缀。历史密文是裸的 base64(nonce || ciphertext)，没有前缀。
+const CIPHERTEXT_V2_PREFIX: &str = "v2:";
+
+/// v2 密钥派生的固定域分隔串；改动会让所有已保存的密码无法解密。
+const KEY_DERIVATION_DOMAIN: &[u8] = b"iterminal-credential-key-v2\0";
+
+/// v2 密钥：SHA-256(域分隔串 || machine_id)。
+///
+/// 为什么换掉 DefaultHasher：它的算法未承诺跨 Rust 版本稳定，编译器一升级，老密文就可能
+/// 全部解不开。SHA-256 是固定标准。v2 密文带 "v2:" 前缀，老密文仍按 v1 / v0 密钥解密。
+fn derive_key_v2_from_machine_id(machine_id: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_DERIVATION_DOMAIN);
+    hasher.update(machine_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    key
+}
+
+fn derive_encryption_key_v2() -> [u8; 32] {
+    derive_key_v2_from_machine_id(&get_stable_machine_id())
+}
+
+static ENCRYPTION_KEY_V2: once_cell::sync::Lazy<[u8; 32]> =
+    once_cell::sync::Lazy::new(derive_encryption_key_v2);
+
+/// v1 密钥（历史）：四轮 DefaultHasher 派生自 machine_id。
+/// 只用于解密老密文，新写入一律走 v2。
+fn derive_encryption_key_v1() -> [u8; 32] {
     let machine_id = get_stable_machine_id();
 
     // 使用多轮哈希增加强度
@@ -120,8 +150,8 @@ fn derive_encryption_key() -> [u8; 32] {
     key
 }
 
-static ENCRYPTION_KEY: once_cell::sync::Lazy<[u8; 32]> =
-    once_cell::sync::Lazy::new(derive_encryption_key);
+static ENCRYPTION_KEY_V1: once_cell::sync::Lazy<[u8; 32]> =
+    once_cell::sync::Lazy::new(derive_encryption_key_v1);
 
 // 老版本密钥派生（用于迁移旧数据）
 fn derive_legacy_encryption_key() -> [u8; 32] {
@@ -157,8 +187,9 @@ fn derive_legacy_encryption_key() -> [u8; 32] {
 static LEGACY_ENCRYPTION_KEY: once_cell::sync::Lazy<[u8; 32]> =
     once_cell::sync::Lazy::new(derive_legacy_encryption_key);
 
-pub fn encrypt_password(password: &str) -> String {
-    let cipher = Aes256Gcm::new_from_slice(&*ENCRYPTION_KEY).expect("Invalid key size");
+/// 用指定密钥加密，返回裸 base64(nonce || ciphertext)（不带版本前缀）。
+fn encrypt_with_key(key: &[u8; 32], password: &str) -> String {
+    let cipher = Aes256Gcm::new_from_slice(key).expect("Invalid key size");
     let mut rng = rand::thread_rng();
     let mut nonce_bytes = [0u8; 12];
     rng.fill(&mut nonce_bytes);
@@ -174,61 +205,75 @@ pub fn encrypt_password(password: &str) -> String {
     BASE64.encode(combined)
 }
 
+fn decrypt_with_key(key: &[u8; 32], encrypted: &str) -> Option<String> {
+    let combined = BASE64.decode(encrypted).ok()?;
+    if combined.len() < 12 {
+        return None;
+    }
+
+    let (nonce_bytes, ciphertext) = combined.split_at(12);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+
+    let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
+
+    String::from_utf8(plaintext).ok()
+}
+
+pub fn encrypt_password(password: &str) -> String {
+    format!(
+        "{}{}",
+        CIPHERTEXT_V2_PREFIX,
+        encrypt_with_key(&ENCRYPTION_KEY_V2, password)
+    )
+}
+
 pub fn decrypt_password(encrypted: &str) -> Option<String> {
-    let combined = BASE64.decode(encrypted).ok()?;
-    if combined.len() < 12 {
-        return None;
+    if let Some(raw) = encrypted.strip_prefix(CIPHERTEXT_V2_PREFIX) {
+        // 带 v2 前缀的只能用 v2 密钥解；解不开说明被篡改或换了机器，不再回退老密钥
+        return decrypt_with_key(&ENCRYPTION_KEY_V2, raw);
     }
 
-    let (nonce_bytes, ciphertext) = combined.split_at(12);
-    let cipher = Aes256Gcm::new_from_slice(&*ENCRYPTION_KEY).ok()?;
-    let nonce = Nonce::from_slice(nonce_bytes);
-
-    let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
-
-    String::from_utf8(plaintext).ok()
+    // 历史密文：先试 v1（machine_id DefaultHasher），再试更早的 v0（HOME/USER/PATH）密钥
+    decrypt_with_key(&ENCRYPTION_KEY_V1, encrypted)
+        .or_else(|| decrypt_with_key(&LEGACY_ENCRYPTION_KEY, encrypted))
 }
 
-fn decrypt_with_legacy_key(encrypted: &str) -> Option<String> {
-    let combined = BASE64.decode(encrypted).ok()?;
-    if combined.len() < 12 {
-        return None;
-    }
-
-    let (nonce_bytes, ciphertext) = combined.split_at(12);
-    let cipher = Aes256Gcm::new_from_slice(&*LEGACY_ENCRYPTION_KEY).ok()?;
-    let nonce = Nonce::from_slice(nonce_bytes);
-
-    let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
-
-    String::from_utf8(plaintext).ok()
+/// 是否已经是带版本前缀的 v2 密文（只判断格式，不代表一定能解密）。
+pub fn is_current_ciphertext(encrypted: &str) -> bool {
+    encrypted.starts_with(CIPHERTEXT_V2_PREFIX)
 }
 
-/// 迁移用老密钥加密的密码到新密钥
+/// 仅供测试/迁移测试构造老格式密文（v1 DefaultHasher 密钥，无前缀）。
+#[cfg(test)]
+pub(crate) fn encrypt_legacy_v1_for_test(plaintext: &str) -> String {
+    encrypt_with_key(&ENCRYPTION_KEY_V1, plaintext)
+}
+
+/// 迁移用老密钥（v1 DefaultHasher 或更早的 v0）加密的密码到 v2 密钥。
 /// 返回 (是否需要迁移, 迁移后的新密文)
 /// 如果返回 (false, None)，说明密码为空或无需迁移
 /// 如果返回 (true, new_encrypted)，说明迁移成功
-/// 如果返回 (false, Some(_))，说明用新密钥能解密，无需迁移
+/// 如果返回 (false, Some(_))，说明已经是 v2 密文，无需迁移
 pub fn migrate_encrypted_password(encrypted: Option<&str>) -> (bool, Option<String>) {
     let encrypted = match encrypted {
         Some(e) if !e.is_empty() => e,
         _ => return (false, None), // 空密码，无需迁移
     };
 
-    // 先尝试用新密钥解密
-    if decrypt_password(encrypted).is_some() {
-        return (false, Some(encrypted.to_string())); // 已经是新格式，无需迁移
+    if is_current_ciphertext(encrypted) {
+        // 已经是 v2 格式：解密成功说明无需迁移，解不开则视为损坏
+        return (
+            false,
+            decrypt_password(encrypted).map(|_| encrypted.to_string()),
+        );
     }
 
-    // 尝试用老密钥解密
-    if let Some(password) = decrypt_with_legacy_key(encrypted) {
-        // 用新密钥重新加密
-        let new_encrypted = encrypt_password(&password);
-        return (true, Some(new_encrypted));
+    // 老密文：v1 或 v0 密钥能解开就重新用 v2 加密
+    match decrypt_password(encrypted) {
+        Some(password) => (true, Some(encrypt_password(&password))),
+        None => (false, None), // 两个密钥都解不开，可能是损坏的数据
     }
-
-    // 两个密钥都解密不了，可能是损坏的数据
-    (false, None)
 }
 
 #[cfg(test)]
@@ -279,7 +324,8 @@ mod tests {
         let wrong_key: &[u8; 32] = b"12345678901234567890123456789012";
         let cipher = Aes256Gcm::new(wrong_key.into());
 
-        let combined = BASE64.decode(&encrypted).unwrap();
+        let raw = encrypted.strip_prefix(CIPHERTEXT_V2_PREFIX).unwrap();
+        let combined = BASE64.decode(raw).unwrap();
         let (nonce_bytes, ciphertext) = combined.split_at(12);
         let nonce = Nonce::from_slice(nonce_bytes);
 
@@ -307,5 +353,82 @@ mod tests {
         let id1 = get_stable_machine_id();
         let id2 = get_stable_machine_id();
         assert_eq!(id1, id2, "Machine ID should be consistent within a session");
+    }
+
+    #[test]
+    fn test_new_ciphertext_is_versioned() {
+        let encrypted = encrypt_password("secret");
+        assert!(encrypted.starts_with(CIPHERTEXT_V2_PREFIX));
+        assert!(is_current_ciphertext(&encrypted));
+        assert!(!is_current_ciphertext("not-a-ciphertext"));
+    }
+
+    /// 固定输入 -> 固定密钥。这个断言失败说明 v2 KDF 变了，已有密文会解不开，
+    /// 必须同时升版本前缀并保留旧密钥解密路径，不能直接改这个向量。
+    #[test]
+    fn test_v2_key_derivation_known_vector_is_stable() {
+        let key = derive_key_v2_from_machine_id("iterminal-test-machine|user|/home/test");
+        assert_eq!(
+            hex::encode(key),
+            "aaff9d68f21219917c842f1af77e5c5c4c82e673045ec25e2a8ee789be829297"
+        );
+    }
+
+    #[test]
+    fn test_v1_legacy_ciphertext_still_decrypts_and_migrates() {
+        // 模拟旧版本写下的密文：裸 base64(nonce || ciphertext)，用 v1 DefaultHasher 密钥
+        let legacy = encrypt_with_key(&ENCRYPTION_KEY_V1, "legacy-pass-123");
+        assert!(!legacy.starts_with(CIPHERTEXT_V2_PREFIX));
+        assert_eq!(
+            decrypt_password(&legacy).as_deref(),
+            Some("legacy-pass-123")
+        );
+
+        let (needs_migrate, new_encrypted) = migrate_encrypted_password(Some(&legacy));
+        assert!(needs_migrate);
+        let new_encrypted = new_encrypted.expect("should return re-encrypted value");
+        assert!(new_encrypted.starts_with(CIPHERTEXT_V2_PREFIX));
+        assert_eq!(
+            decrypt_password(&new_encrypted).as_deref(),
+            Some("legacy-pass-123")
+        );
+
+        // 已经是 v2 的密文不再迁移
+        let (needs_migrate, same) = migrate_encrypted_password(Some(&new_encrypted));
+        assert!(!needs_migrate);
+        assert_eq!(same.as_deref(), Some(new_encrypted.as_str()));
+    }
+
+    #[test]
+    fn test_v0_legacy_ciphertext_still_decrypts_and_migrates() {
+        // 更早的一版密文（HOME/USER/PATH 派生），迁移逻辑也要认得
+        let legacy = encrypt_with_key(&LEGACY_ENCRYPTION_KEY, "ancient-pass");
+        assert_eq!(decrypt_password(&legacy).as_deref(), Some("ancient-pass"));
+        let (needs_migrate, new_encrypted) = migrate_encrypted_password(Some(&legacy));
+        assert!(needs_migrate);
+        assert_eq!(
+            decrypt_password(&new_encrypted.unwrap()).as_deref(),
+            Some("ancient-pass")
+        );
+    }
+
+    #[test]
+    fn test_tampered_v2_ciphertext_fails() {
+        let encrypted = encrypt_password("tamper-me");
+        let raw = encrypted.strip_prefix(CIPHERTEXT_V2_PREFIX).unwrap();
+        let mut bytes = BASE64.decode(raw).unwrap();
+        // 改动密文最后一个字节（GCM 认证应失败）
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        let tampered = format!("{}{}", CIPHERTEXT_V2_PREFIX, BASE64.encode(bytes));
+        assert_eq!(decrypt_password(&tampered), None);
+
+        // 只截掉前缀也不行：老密钥解不开 v2 密文
+        assert_eq!(decrypt_password(raw), None);
+
+        // 空 / 损坏的迁移输入不 panic，也不产生新密文
+        assert_eq!(migrate_encrypted_password(Some(&tampered)), (false, None));
+        assert_eq!(migrate_encrypted_password(Some("")), (false, None));
+        assert_eq!(migrate_encrypted_password(None), (false, None));
     }
 }

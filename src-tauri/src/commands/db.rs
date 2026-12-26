@@ -36,7 +36,8 @@ pub struct ConnectionRecord {
     pub sort_order: Option<i32>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub theme: Option<String>,
     pub terminal_font: Option<String>,
@@ -53,6 +54,7 @@ pub struct ExportData {
     pub version: String,
     pub exported_at: String,
     pub connections: Vec<ConnectionRecord>,
+    #[serde(default)]
     pub settings: Option<AppSettings>,
 }
 
@@ -79,12 +81,19 @@ pub(crate) fn get_db() -> Result<Connection, String> {
 /// 读取一条 setting（供其它模块内部复用，不经 Tauri 命令层）
 pub(crate) fn get_setting_inner(key: &str) -> Result<Option<String>, String> {
     let conn = get_db()?;
-    let result: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .ok();
-    Ok(result)
+    Ok(get_setting_from(&conn, key))
+}
+
+fn get_setting_from(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+        row.get(0)
+    })
+    .ok()
+}
+
+/// 当前数据库文件路径（诊断信息用；没初始化时返回 None）
+pub(crate) fn current_db_path() -> Option<String> {
+    DB_PATH.lock().ok().and_then(|guard| guard.clone())
 }
 
 /// 写入一条 setting（供其它模块内部复用）
@@ -333,11 +342,24 @@ pub fn init_database(app_handle: tauri::AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// settings 里保存了加密凭据的 JSON 字段：迁移到新 KDF 时一并重新加密。
+const SECRET_SETTING_FIELDS: &[(&str, &[&str])] = &[
+    ("ai_config", &["encrypted_api_key"]),
+    (
+        "webdav_sync_config",
+        &["gist_token_enc", "password_enc", "passphrase_enc"],
+    ),
+];
+
+/// 一次性迁移：把老 KDF（v1 DefaultHasher / v0）写的密文透明地换成 v2 密文。
+///
+/// 老的 `password_migration_v2` 标记是 v0→v1 迁移留下的，那时密文还是无前缀格式；
+/// 现在 v2 密文带 "v2:" 前缀，靠独立的 `credential_kdf_v2_migrated` 标记再迁一次。
+/// 没来得及迁移的老密文也不会丢：decrypt_password 会自动回退 v1 / v0 密钥。
 fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
-    // 检查是否已完成迁移
     let migrated: bool = conn
         .query_row(
-            "SELECT value FROM settings WHERE key = 'password_migration_v2'",
+            "SELECT value FROM settings WHERE key = 'credential_kdf_v2_migrated'",
             [],
             |row| row.get::<_, String>(0),
         )
@@ -348,38 +370,29 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
         return Ok(());
     }
 
-    // 获取所有连接的 id 和 password
-    let mut stmt = conn
-        .prepare("SELECT id, password FROM connections WHERE password IS NOT NULL")
-        .map_err(|e| e.to_string())?;
-
-    let records: Vec<(String, String)> = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    if records.is_empty() {
-        // 没有需要迁移的密码，直接标记完成
-        conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES ('password_migration_v2', 'true')",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-
-    let mut migrated_count = 0;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut migrated_count = 0usize;
 
-    for (id, encrypted) in records {
-        let (needs_migrate, new_encrypted) = migrate_encrypted_password(Some(&encrypted));
+    // 1. connections：登录密码 + 私钥口令
+    {
+        let mut stmt = tx
+            .prepare("SELECT id, password, key_passphrase FROM connections")
+            .map_err(|e| e.to_string())?;
+        let records: Vec<(String, Option<String>, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
 
-        if needs_migrate {
-            if let Some(new_pass) = new_encrypted {
+        for (id, password, key_passphrase) in records {
+            let (password_needs, new_password) = migrate_encrypted_password(password.as_deref());
+            let (passphrase_needs, new_passphrase) =
+                migrate_encrypted_password(key_passphrase.as_deref());
+
+            if password_needs || passphrase_needs {
                 tx.execute(
-                    "UPDATE connections SET password = ?1 WHERE id = ?2",
-                    rusqlite::params![new_pass, id],
+                    "UPDATE connections SET password = COALESCE(?1, password), key_passphrase = COALESCE(?2, key_passphrase) WHERE id = ?3",
+                    rusqlite::params![new_password, new_passphrase, id],
                 )
                 .map_err(|e| e.to_string())?;
                 migrated_count += 1;
@@ -387,9 +400,11 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
         }
     }
 
-    // 标记迁移完成
+    // 2. settings 里嵌着的加密字段（AI API Key、WebDAV / Gist / 同步口令）
+    migrated_count += migrate_setting_secrets(&tx)?;
+
     tx.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('password_migration_v2', 'true')",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('credential_kdf_v2_migrated', 'true')",
         [],
     )
     .map_err(|e| e.to_string())?;
@@ -398,7 +413,7 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
 
     if migrated_count > 0 {
         println!(
-            "[Database] Migrated {} passwords to new encryption key",
+            "[Database] Migrated {} secrets to v2 encryption key",
             migrated_count
         );
     }
@@ -406,10 +421,63 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// 把 settings 里 JSON 中的加密字段从老 KDF 换成 v2（只动已知字段，其它内容原样保留）。
+fn migrate_setting_secrets(conn: &Connection) -> Result<usize, String> {
+    let mut migrated = 0usize;
+
+    for (setting_key, fields) in SECRET_SETTING_FIELDS {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [setting_key],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(raw) = raw else { continue };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(obj) = value.as_object_mut() else {
+            continue;
+        };
+
+        let mut changed = false;
+        for field in fields.iter() {
+            let enc = match obj.get(*field).and_then(|v| v.as_str()) {
+                Some(s) if !s.is_empty() => s.to_string(),
+                _ => continue,
+            };
+            let (needs, new_value) = migrate_encrypted_password(Some(&enc));
+            if needs {
+                if let Some(new_value) = new_value {
+                    obj.insert((*field).to_string(), serde_json::Value::String(new_value));
+                    changed = true;
+                    migrated += 1;
+                }
+            }
+        }
+
+        if changed {
+            let updated = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = ?2",
+                [&updated, *setting_key],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(migrated)
+}
+
 #[tauri::command]
 pub fn get_connections() -> Result<Vec<ConnectionRecord>, String> {
     let conn = get_db()?;
+    get_connections_from(&conn)
+}
 
+/// 从指定连接读取全部连接（测试用内存库，生产走 get_db 的库文件）。
+fn get_connections_from(conn: &Connection) -> Result<Vec<ConnectionRecord>, String> {
     let mut stmt = conn.prepare(
         "SELECT id, name, host, port, username, password, key_file, group_name, tags, last_connected_at, created_at, updated_at, sort_order, key_passphrase, auth_method, jump_host_id, color FROM connections ORDER BY sort_order, name"
     ).map_err(|e| e.to_string())?;
@@ -550,13 +618,27 @@ struct LegacyConnection {
     color: Option<String>,
 }
 
-#[tauri::command]
-pub fn export_connections(connection_ids: Option<Vec<String>>) -> Result<String, String> {
-    let all_connections = get_connections()?;
-    let connections = match connection_ids {
-        Some(ids) => all_connections.into_iter().filter(|c| ids.contains(&c.id)).collect(),
+/// 把连接序列化为导出 JSON。
+/// `include_password=false`（默认）时抹掉登录密码和私钥口令，其它字段与 JSON 结构不变。
+fn export_connections_json(
+    all_connections: Vec<ConnectionRecord>,
+    connection_ids: Option<Vec<String>>,
+    include_password: bool,
+) -> Result<String, String> {
+    let mut connections: Vec<ConnectionRecord> = match connection_ids {
+        Some(ids) => all_connections
+            .into_iter()
+            .filter(|c| ids.contains(&c.id))
+            .collect(),
         None => all_connections,
     };
+
+    if !include_password {
+        for c in &mut connections {
+            c.password = None;
+            c.key_passphrase = None;
+        }
+    }
 
     let export_data = ExportData {
         version: "1.0".to_string(),
@@ -568,14 +650,27 @@ pub fn export_connections(connection_ids: Option<Vec<String>>) -> Result<String,
     serde_json::to_string_pretty(&export_data).map_err(|e| e.to_string())
 }
 
+/// 导出连接。`includePassword` 默认 false（不导出密码/私钥口令），前端传 true 才带上。
 #[tauri::command]
-pub fn import_connections(json_data: String, merge: bool) -> Result<usize, String> {
+pub fn export_connections(
+    connection_ids: Option<Vec<String>>,
+    include_password: Option<bool>,
+) -> Result<String, String> {
+    let all_connections = get_connections()?;
+    export_connections_json(
+        all_connections,
+        connection_ids,
+        include_password.unwrap_or(false),
+    )
+}
+
+fn parse_import_connections(json_data: &str) -> Result<Vec<ConnectionRecord>, String> {
     // 尝试解析为新的 ExportData 格式
-    let connections: Vec<ConnectionRecord> = if let Ok(export_data) = serde_json::from_str::<ExportData>(&json_data) {
+    let connections: Vec<ConnectionRecord> = if let Ok(export_data) = serde_json::from_str::<ExportData>(json_data) {
         export_data.connections
     } else {
         // 兼容旧格式：直接是 Connection[] 数组（前端旧版导出的格式）
-        let legacy: Vec<LegacyConnection> = serde_json::from_str(&json_data)
+        let legacy: Vec<LegacyConnection> = serde_json::from_str(json_data)
             .map_err(|e| format!("无效的导入文件格式: {}", e))?;
         legacy.into_iter().map(|c| ConnectionRecord {
             id: c.id,
@@ -597,8 +692,15 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
             sort_order: None,
         }).collect()
     };
+    Ok(connections)
+}
 
-    let conn = get_db()?;
+fn import_connections_into(
+    conn: &Connection,
+    json_data: &str,
+    merge: bool,
+) -> Result<usize, String> {
+    let connections = parse_import_connections(json_data)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     if !merge {
@@ -637,22 +739,27 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
 }
 
 #[tauri::command]
-pub fn export_all_data() -> Result<String, String> {
-    let connections = get_connections()?;
+pub fn import_connections(json_data: String, merge: bool) -> Result<usize, String> {
+    let conn = get_db()?;
+    import_connections_into(&conn, &json_data, merge)
+}
+
+fn export_all_data_from(conn: &Connection) -> Result<String, String> {
+    let connections = get_connections_from(conn)?;
 
     let settings = AppSettings {
-        theme: get_setting("theme".to_string())?,
-        terminal_font: get_setting("terminal_font".to_string())?,
-        terminal_font_size: get_setting("terminal_font_size".to_string())?
+        theme: get_setting_from(conn, "theme"),
+        terminal_font: get_setting_from(conn, "terminal_font"),
+        terminal_font_size: get_setting_from(conn, "terminal_font_size")
             .and_then(|s| s.parse().ok()),
-        terminal_scrollback: get_setting("terminal_scrollback".to_string())?
+        terminal_scrollback: get_setting_from(conn, "terminal_scrollback")
             .and_then(|s| s.parse().ok()),
-        terminal_cursor_style: get_setting("terminal_cursor_style".to_string())?,
-        terminal_cursor_blink: get_setting("terminal_cursor_blink".to_string())?
+        terminal_cursor_style: get_setting_from(conn, "terminal_cursor_style"),
+        terminal_cursor_blink: get_setting_from(conn, "terminal_cursor_blink")
             .and_then(|s| s.parse().ok()),
-        terminal_copy_on_select: get_setting("terminal_copy_on_select".to_string())?
+        terminal_copy_on_select: get_setting_from(conn, "terminal_copy_on_select")
             .and_then(|s| s.parse().ok()),
-        terminal_theme: get_setting("terminal_theme".to_string())?,
+        terminal_theme: get_setting_from(conn, "terminal_theme"),
     };
 
     let export_data = ExportData {
@@ -666,15 +773,23 @@ pub fn export_all_data() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn import_all_data(json_data: String) -> Result<usize, String> {
-    let import_data: ExportData = serde_json::from_str(&json_data).map_err(|e| e.to_string())?;
-
+pub fn export_all_data() -> Result<String, String> {
     let conn = get_db()?;
+    export_all_data_from(&conn)
+}
+
+/// 全量导入（同步拉取入口）。
+///
+/// 注意：只覆盖 AppSettings 白名单（theme / terminal_font / …）里、payload 带值的设置键。
+/// 以前这里是 `DELETE FROM settings` 全清，会把 ai_config、mcp_api_token、confirm_new_hosts、
+/// webdav_sync_config 等本机设置一起抹掉。现在白名单之外的键一条都不动；
+/// 白名单内 payload 为 null 的键也保留本地原值（对方没设置 ≠ 要把本地清空）。
+pub(crate) fn import_all_data_into(conn: &Connection, json_data: &str) -> Result<usize, String> {
+    let import_data: ExportData = serde_json::from_str(json_data).map_err(|e| e.to_string())?;
+
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     tx.execute("DELETE FROM connections", [])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM settings", [])
         .map_err(|e| e.to_string())?;
 
     let mut imported_count = 0;
@@ -704,22 +819,9 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
     }
 
     if let Some(settings) = import_data.settings {
-        for (key, value) in [
+        let pairs: [(&str, Option<String>); 8] = [
             ("theme", settings.theme),
             ("terminal_font", settings.terminal_font),
-            ("terminal_cursor_style", settings.terminal_cursor_style),
-            ("terminal_theme", settings.terminal_theme),
-        ] {
-            if let Some(v) = value {
-                tx.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                    [key, &v],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
-
-        for (key, value) in [
             (
                 "terminal_font_size",
                 settings.terminal_font_size.map(|v| v.to_string()),
@@ -728,6 +830,7 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
                 "terminal_scrollback",
                 settings.terminal_scrollback.map(|v| v.to_string()),
             ),
+            ("terminal_cursor_style", settings.terminal_cursor_style),
             (
                 "terminal_cursor_blink",
                 settings.terminal_cursor_blink.map(|v| v.to_string()),
@@ -736,7 +839,9 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
                 "terminal_copy_on_select",
                 settings.terminal_copy_on_select.map(|v| v.to_string()),
             ),
-        ] {
+            ("terminal_theme", settings.terminal_theme),
+        ];
+        for (key, value) in pairs {
             if let Some(v) = value {
                 tx.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -749,6 +854,12 @@ pub fn import_all_data(json_data: String) -> Result<usize, String> {
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(imported_count)
+}
+
+#[tauri::command]
+pub fn import_all_data(json_data: String) -> Result<usize, String> {
+    let conn = get_db()?;
+    import_all_data_into(&conn, &json_data)
 }
 
 #[tauri::command]
@@ -1980,5 +2091,258 @@ mod tests {
             let password = conn.password.as_ref().unwrap();
             assert!(password.starts_with("pass"));
         }
+    }
+
+    // ============ 导出 / 导入（密码选项 + 设置白名单） ============
+
+    fn sample_connection(id: &str) -> ConnectionRecord {
+        ConnectionRecord {
+            id: id.to_string(),
+            name: format!("Server {}", id),
+            host: "10.0.0.1".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            password: Some("login-secret".to_string()),
+            key_file: Some("/root/.ssh/id_ed25519".to_string()),
+            key_passphrase: Some("passphrase-secret".to_string()),
+            auth_method: Some("password".to_string()),
+            jump_host_id: None,
+            color: Some("red".to_string()),
+            group_name: Some("prod".to_string()),
+            tags: Some(r#"["tag1"]"#.to_string()),
+            last_connected_at: None,
+            created_at: None,
+            updated_at: Some("2026-01-01 00:00:00".to_string()),
+            sort_order: Some(0),
+        }
+    }
+
+    fn setting_value(conn: &Connection, key: &str) -> Option<String> {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .ok()
+    }
+
+    #[test]
+    fn test_export_connections_without_flag_strips_secrets() {
+        let json = export_connections_json(vec![sample_connection("c1")], None, false).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let c = &v["connections"][0];
+        assert!(c["password"].is_null());
+        assert!(c["key_passphrase"].is_null());
+        // 其它字段和结构保持原样
+        assert_eq!(c["name"], "Server c1");
+        assert_eq!(c["key_file"], "/root/.ssh/id_ed25519");
+        assert_eq!(c["color"], "red");
+        assert_eq!(c["auth_method"], "password");
+        assert_eq!(v["version"], "1.0");
+    }
+
+    #[test]
+    fn test_export_connections_with_flag_keeps_secrets() {
+        let json = export_connections_json(vec![sample_connection("c1")], None, true).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["connections"][0]["password"], "login-secret");
+        assert_eq!(v["connections"][0]["key_passphrase"], "passphrase-secret");
+    }
+
+    #[test]
+    fn test_export_connections_json_roundtrips_through_import() {
+        let db = init_test_db();
+        let original = vec![sample_connection("c1"), sample_connection("c2")];
+
+        // 默认导出（无密码）也能被 import_connections 正常导入
+        let stripped = export_connections_json(original.clone(), None, false).unwrap();
+        let count = import_connections_into(&db.lock().unwrap(), &stripped, false).unwrap();
+        assert_eq!(count, 2);
+        let got = get_connections_test(&db).unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got
+            .iter()
+            .all(|c| c.password.is_none() && c.key_passphrase.is_none()));
+
+        // 带密码导出（可按 id 筛选），导入后密码能还原
+        let with_secrets =
+            export_connections_json(original, Some(vec!["c1".to_string()]), true).unwrap();
+        let count = import_connections_into(&db.lock().unwrap(), &with_secrets, true).unwrap();
+        assert_eq!(count, 1);
+        let got = get_connections_test(&db).unwrap();
+        let c1 = got.iter().find(|c| c.id == "c1").unwrap();
+        assert_eq!(c1.password.as_deref(), Some("login-secret"));
+        assert_eq!(c1.key_passphrase.as_deref(), Some("passphrase-secret"));
+    }
+
+    #[test]
+    fn test_import_all_data_preserves_non_synced_settings() {
+        let db = init_test_db();
+        let conn = db.lock().unwrap();
+
+        conn.execute_batch(
+            "INSERT INTO settings (key, value) VALUES
+                ('theme', 'dark'),
+                ('terminal_font', 'local-mono'),
+                ('ai_config', '{\"encrypted_api_key\":\"local-ai-ciphertext\"}'),
+                ('mcp_api_token', 'local-mcp-token'),
+                ('confirm_new_hosts', 'true'),
+                ('webdav_sync_config', '{\"last_sync_at\":\"2026-01-01T00:00:00+00:00\"}');
+             INSERT INTO connections (id, name, host, port, username) VALUES ('old', 'old', 'h', 22, 'u');",
+        )
+        .unwrap();
+
+        let payload = serde_json::json!({
+            "version": "1.0",
+            "exported_at": "2026-01-02T00:00:00Z",
+            "connections": [sample_connection("new")],
+            "settings": {
+                "theme": "light",
+                "terminal_font": null,
+                "terminal_font_size": 16,
+                "terminal_scrollback": 5000,
+                "terminal_cursor_style": null,
+                "terminal_cursor_blink": true,
+                "terminal_copy_on_select": null,
+                "terminal_theme": null
+            }
+        });
+
+        let count = import_all_data_into(&conn, &payload.to_string()).unwrap();
+        assert_eq!(count, 1);
+
+        // 同步白名单里 payload 给了值的键被覆盖
+        assert_eq!(setting_value(&conn, "theme").as_deref(), Some("light"));
+        assert_eq!(
+            setting_value(&conn, "terminal_font_size").as_deref(),
+            Some("16")
+        );
+        assert_eq!(
+            setting_value(&conn, "terminal_scrollback").as_deref(),
+            Some("5000")
+        );
+        assert_eq!(
+            setting_value(&conn, "terminal_cursor_blink").as_deref(),
+            Some("true")
+        );
+        // 白名单里 payload 为 null 的键保留本地原值（不能被空值清掉）
+        assert_eq!(
+            setting_value(&conn, "terminal_font").as_deref(),
+            Some("local-mono")
+        );
+        // 不同步的本机设置一条都不能丢
+        assert_eq!(
+            setting_value(&conn, "ai_config").as_deref(),
+            Some(r#"{"encrypted_api_key":"local-ai-ciphertext"}"#)
+        );
+        assert_eq!(
+            setting_value(&conn, "mcp_api_token").as_deref(),
+            Some("local-mcp-token")
+        );
+        assert_eq!(
+            setting_value(&conn, "confirm_new_hosts").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            setting_value(&conn, "webdav_sync_config").as_deref(),
+            Some(r#"{"last_sync_at":"2026-01-01T00:00:00+00:00"}"#)
+        );
+
+        // 连接被 payload 里的全量连接替换
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM connections ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert_eq!(ids, vec!["new".to_string()]);
+    }
+
+    #[test]
+    fn test_import_all_data_without_settings_keeps_all_local_settings() {
+        let db = init_test_db();
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('theme', 'dark')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('ai_config', 'keep-me')",
+            [],
+        )
+        .unwrap();
+
+        let payload = serde_json::json!({
+            "version": "1.0",
+            "exported_at": "2026-01-02T00:00:00Z",
+            "connections": [],
+            "settings": null
+        });
+        import_all_data_into(&conn, &payload.to_string()).unwrap();
+        assert_eq!(setting_value(&conn, "theme").as_deref(), Some("dark"));
+        assert_eq!(
+            setting_value(&conn, "ai_config").as_deref(),
+            Some("keep-me")
+        );
+    }
+
+    #[test]
+    fn test_migrate_passwords_migrates_legacy_ciphertexts() {
+        use crate::db::crypto::{encrypt_legacy_v1_for_test, is_current_ciphertext};
+
+        let db = init_test_db();
+        let conn = db.lock().unwrap();
+        let legacy_pw = encrypt_legacy_v1_for_test("legacy-pw");
+        let legacy_pp = encrypt_legacy_v1_for_test("legacy-pp");
+        let legacy_ai = encrypt_legacy_v1_for_test("sk-legacy");
+        assert!(!is_current_ciphertext(&legacy_pw));
+
+        conn.execute(
+            "INSERT INTO connections (id, name, host, port, username, password, key_passphrase) VALUES ('c1', 'C1', 'h', 22, 'root', ?1, ?2)",
+            rusqlite::params![legacy_pw, legacy_pp],
+        )
+        .unwrap();
+        let ai_config = serde_json::json!({
+            "base_url": "https://example.test",
+            "encrypted_api_key": legacy_ai,
+            "model": "m"
+        });
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('ai_config', ?1)",
+            [ai_config.to_string()],
+        )
+        .unwrap();
+
+        migrate_passwords_if_needed(&conn).unwrap();
+
+        let (password, pp): (String, String) = conn
+            .query_row(
+                "SELECT password, key_passphrase FROM connections WHERE id = 'c1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(is_current_ciphertext(&password));
+        assert!(is_current_ciphertext(&pp));
+        assert_eq!(decrypt_password(&password).as_deref(), Some("legacy-pw"));
+        assert_eq!(decrypt_password(&pp).as_deref(), Some("legacy-pp"));
+
+        let ai: serde_json::Value =
+            serde_json::from_str(&setting_value(&conn, "ai_config").unwrap()).unwrap();
+        let enc = ai["encrypted_api_key"].as_str().unwrap();
+        assert!(is_current_ciphertext(enc));
+        assert_eq!(decrypt_password(enc).as_deref(), Some("sk-legacy"));
+        assert_eq!(ai["base_url"], "https://example.test");
+
+        // 迁移标记生效：再跑一次不会重复加密
+        migrate_passwords_if_needed(&conn).unwrap();
+        let password_again: String = conn
+            .query_row(
+                "SELECT password FROM connections WHERE id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(password_again, password);
     }
 }
