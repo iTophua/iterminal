@@ -5,6 +5,7 @@ import {
   CopyOutlined,
   ThunderboltOutlined,
   ReloadOutlined,
+  WarningOutlined,
 } from '@ant-design/icons'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { aiAnalyze, getAiConfig, type AiKind, type AiConfig } from '../services/ai'
@@ -32,7 +33,7 @@ export default function AiAssistantModal({
   const [suggested, setSuggested] = useState<string | null>(null)
   const [aiConfig, setAiConfig] = useState<AiConfig | null>(null)
 
-  // 每次打开时同步 initialText（destroyOnClose 下会重挂载，
+  // 每次打开时同步 initialText（destroyOnHidden 下会重挂载，
   // 但 initialText 变化时也需同步，用 useEffect 保险）
   useEffect(() => {
     setText(initialText)
@@ -96,7 +97,6 @@ export default function AiAssistantModal({
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <BulbOutlined style={{ color: 'var(--color-primary)' }} />
           AI 助手
-          <Tag color="gold" style={{ marginLeft: 8 }}>Pro</Tag>
           {configured && (
             <Tag color="blue" style={{ margin: 0 }}>{aiConfig?.model}</Tag>
           )}
@@ -106,7 +106,7 @@ export default function AiAssistantModal({
       onCancel={onClose}
       footer={null}
       width={560}
-      destroyOnClose
+      destroyOnHidden
     >
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
         <Tooltip title="解释报错原因并给修复建议">
@@ -141,7 +141,8 @@ export default function AiAssistantModal({
           border: '1px solid color-mix(in srgb, var(--color-warning, #d48806) 30%, transparent)',
           borderRadius: 4,
         }}>
-          ⚠️ 尚未配置 AI 服务，请先到「设置 → AI 助手」填写 Base URL、API Key 和模型。
+          <WarningOutlined style={{ marginRight: 6 }} />
+          尚未配置 AI 服务，请先到「设置 → AI 助手」填写 Base URL、API Key 和模型。
         </div>
       )}
 
@@ -154,8 +155,8 @@ export default function AiAssistantModal({
       />
 
       <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-          AI 助手为 Pro 功能，结果仅供参考
+        <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+          结果仅供参考，可在「设置 → AI 助手」调整模型与 API
         </span>
         <Button type="primary" icon={<ReloadOutlined />} loading={loading} onClick={handleAnalyze}>
           分析
@@ -166,6 +167,8 @@ export default function AiAssistantModal({
         <div style={{
           marginTop: 16,
           padding: 12,
+          maxHeight: 'min(360px, 45vh)',
+          overflowY: 'auto',
           background: 'var(--color-fill)',
           borderRadius: 4,
           border: '1px solid var(--color-border)',

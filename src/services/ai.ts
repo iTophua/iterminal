@@ -192,13 +192,15 @@ export async function confirmAgentTool(confirmId: string, approved: boolean): Pr
  *
  * options.agentMode: 开启智能体模式，AI 可自主执行命令
  * options.connectionId: Agent 模式需要的 SSH 连接 ID
+ * options.retry: 失败重试标记。后端仅在 retry=true 且历史末尾已是同内容 user 消息时
+ *   复用已持久化的那条（不再重复写入），否则照常保存。
  */
 export async function chatSendStream(
   conversationId: string,
   userText: string,
   context: TerminalContext | undefined,
   onChunk: (chunk: AiChatChunk) => void,
-  options?: { agentMode?: boolean; connectionId?: string }
+  options?: { agentMode?: boolean; connectionId?: string; retry?: boolean }
 ): Promise<{ cancel: () => void }> {
   const requestId = `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
   const eventName = `ai-chat-chunk-${requestId}`
@@ -224,6 +226,7 @@ export async function chatSendStream(
     requestId,
     agentMode: options?.agentMode ?? false,
     connectionIdForAgent: options?.connectionId ?? null,
+    retry: options?.retry ?? false,
   })
     .catch((e) => {
       // invoke 失败（如 license 未激活/配置缺失）→ 通过 chunk 通知
@@ -244,6 +247,5 @@ export async function chatSendStream(
     },
   }
 }
-
 
 

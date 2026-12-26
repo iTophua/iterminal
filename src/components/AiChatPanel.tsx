@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, memo } from 'react'
-import { Button, Tooltip, Empty, Input, Select, App, Tag, Spin, Switch, Dropdown, Modal } from 'antd'
+import { Alert, Button, Tooltip, Empty, Input, Select, App, Tag, Spin, Switch, Dropdown, Modal } from 'antd'
 import {
   CloseOutlined,
   PlusOutlined,
@@ -18,6 +18,7 @@ import {
   CheckCircleOutlined,
   ExclamationCircleOutlined,
   ClearOutlined,
+  FolderOutlined,
 } from '@ant-design/icons'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import ReactMarkdown from 'react-markdown'
@@ -39,6 +40,7 @@ import {
   type TerminalContext,
   type ToolEvent,
 } from '../services/ai'
+import { useTerminalStore } from '../stores/terminalStore'
 
 interface AiChatPanelProps {
   /** 当前活动连接 id（用于筛选/新建关联对话） */
@@ -61,6 +63,30 @@ function getSelectionFromContext(getTerminalContext?: () => TerminalContext | nu
   return ctx?.selection || ''
 }
 
+/** 空会话时的示例提问（点击填入输入框） */
+const EXAMPLE_PROMPTS = [
+  '这台机器的磁盘快满了吗？怎么清理？',
+  '最近有哪些进程占用内存最高？',
+  '帮我看看 nginx 为什么启动失败',
+]
+
+/** 临时消息 id：同一毫秒内连发两条也不会撞（Date.now() 精度不够） */
+function tmpId(suffix: string): string {
+  return `tmp-${suffix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+}
+
+/**
+ * 流式空闲兜底：超过该时长没有收到任何 chunk（delta/done/error/tool）就视为流已失联，
+ * 取消后端任务并复位发送状态，避免模型/网络卡死时界面永远卡在「停止」。
+ */
+const STREAM_IDLE_TIMEOUT_MS = 180_000
+/**
+ * 等待用户确认危险命令时的看门狗时长。
+ * 后端为确认保留 300 秒（ai.rs 的 confirm 超时），这里必须比它长：
+ * 否则前端先超时取消，弹窗还开着、后端任务却已中止——点「允许执行」无效，消息停在半截且没有重试入口。
+ */
+const CONFIRM_WAIT_TIMEOUT_MS = 330_000
+
 export default function AiChatPanel({
   connectionId,
   onClose,
@@ -75,22 +101,100 @@ export default function AiChatPanel({
   const [messages, setMessages] = useState<AiMessage[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  // 同步的发送中标志：重试按钮的闭包可能是旧 render 的（发送中），不能依赖 sending state 做防重
+  const sendingRef = useRef(false)
   const [loadingConvs, setLoadingConvs] = useState(false)
   const [loadingMsgs, setLoadingMsgs] = useState(false)
   const [attachContext, setAttachContext] = useState(true)
   // Agent 智能体模式开关
   const [agentEnabled, setAgentEnabled] = useState(true)
 
+  // 发送失败的 assistant 占位消息：id → 错误信息 + 原始提问（用于重试）
+  const [sendErrors, setSendErrors] = useState<Record<string, { error: string; userText: string; userId: string }>>({})
+
+  // 连接列表用于在危险命令确认弹窗里显示目标主机（解析见 confirmState 声明之后）
+  const allConnections = useTerminalStore(s => s.allConnections)
+
   // 流式：正在生成的消息 id（用于显示打字光标 + 允许停止）
   const [streamingId, setStreamingId] = useState<string | null>(null)
   // 流式中对应的 conversationId（防止 effect 重新加载覆盖乐观消息）
   const streamingConvRef = useRef<string | null>(null)
   const cancelRef = useRef<(() => void) | null>(null)
+  // 流式空闲兜底定时器（见 STREAM_IDLE_TIMEOUT_MS）
+  const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 流式代际：停止/收尾/新发送都会自增；旧流的迟到 chunk 会被丢弃
+  const streamEpochRef = useRef(0)
+  // 看门狗超时生成错误卡片时要用的占位消息 id / 原提问（streamingId 是 state，定时器闭包里拿不到最新值）
+  const streamingIdRef = useRef<string | null>(null)
+  const streamUserTextRef = useRef('')
+  const streamUserIdRef = useRef<string | undefined>(undefined)
+  // 发起本次流式时用的连接：危险命令确认弹窗显示的目标必须以它为准（connectionId prop 跟随当前 tab）
+  const streamConnectionIdRef = useRef<string | null>(null)
+  // 流式期间切走再切回时，要重新接上的乐观消息（见加载消息的 effect）
+  const streamMessagesRef = useRef<AiMessage[]>([])
 
-  // Agent 工具步骤（按 messageId 索引）
-  const [agentSteps, setAgentSteps] = useState<Record<string, ToolEvent[]>>({})
-  // 危险命令确认弹窗
-  const [confirmState, setConfirmState] = useState<{ confirmId: string; command: string } | null>(null)
+  // ---- 流式生命周期：sending 必须覆盖整个流式期间（直到 done/error/停止/兜底超时）----
+  // 注意 chatSendStream 只负责注册监听并立刻返回 cancel 句柄，
+  // 不能在 await 之后立刻复位发送状态，否则「停止」按钮会立刻消失、发送中防重也失效。
+  const finishStream = useCallback(() => {
+    if (watchdogRef.current) {
+      clearTimeout(watchdogRef.current)
+      watchdogRef.current = null
+    }
+    sendingRef.current = false
+    cancelRef.current = null
+    streamingConvRef.current = null
+    streamConnectionIdRef.current = null
+    streamMessagesRef.current = []
+    streamEpochRef.current += 1
+    setStreamingId(null)
+    setSending(false)
+    // 流已结束（含看门狗超时 / 停止）：确认弹窗引用的后端任务已不在，留着只会让用户点了没反应
+    setConfirmState(null)
+  }, [])
+
+  const armWatchdog = useCallback((ms: number = STREAM_IDLE_TIMEOUT_MS) => {
+    if (watchdogRef.current) clearTimeout(watchdogRef.current)
+    watchdogRef.current = setTimeout(() => {
+      watchdogRef.current = null
+      // 长时间无任何 chunk：取消后端任务并复位。把占位消息标成失败卡片，用户才有「重试」入口，
+      // 否则界面只剩半截回复、没有任何提示
+      const placeholderId = streamingIdRef.current
+      const userText = streamUserTextRef.current
+      const userId = streamUserIdRef.current ?? ''
+      cancelRef.current?.()
+      finishStream()
+      if (placeholderId) {
+        setMessages(prev => prev.map(m => m.id === placeholderId ? { ...m, content: '' } : m))
+        setSendErrors(prev => ({
+          ...prev,
+          [placeholderId]: { error: '等待模型响应超时，已停止本次生成', userText, userId },
+        }))
+      }
+    }, ms)
+  }, [finishStream])
+
+  // Agent 工具步骤（按 messageId 索引）。ref 与 state 同步：切走再切回流式中的对话时，
+  // effect 开头的 setAgentSteps({}) 会清掉 state，需要从 ref 把本对话的步骤接回来
+  const [agentSteps, setAgentStepsState] = useState<Record<string, ToolEvent[]>>({})
+  const agentStepsRef = useRef<Record<string, ToolEvent[]>>({})
+  const setAgentSteps = useCallback((update: React.SetStateAction<Record<string, ToolEvent[]>>) => {
+    setAgentStepsState(prev => {
+      const next = typeof update === 'function' ? update(prev) : update
+      agentStepsRef.current = next
+      return next
+    })
+  }, [])
+  // 危险命令确认弹窗。targetConnectionId 是发起这次流式时用的连接：
+  // connectionId prop 跟随当前激活的终端 tab，用户在弹窗期间切到别的 tab 时 prop 会变，
+  // 而命令实际是在发起时的那台主机上执行，弹窗显示的目标必须以发起时为准。
+  const [confirmState, setConfirmState] = useState<{ confirmId: string; command: string; targetConnectionId: string | null } | null>(null)
+  // 确认弹窗显示的目标主机：以发起流式时的连接为准，而不是当前的 connectionId prop
+  // （prop 跟随激活的终端 tab，用户在弹窗期间切 tab 后 prop 会变，但命令是在发起时的那台主机上执行）
+  const targetConnectionId = confirmState?.targetConnectionId ?? null
+  const targetConnection = targetConnectionId
+    ? allConnections.find(c => c.id === targetConnectionId) ?? null
+    : null
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
@@ -123,6 +227,11 @@ export default function AiChatPanel({
       cancelRef.current?.()
       cancelRef.current = null
       streamingConvRef.current = null
+      sendingRef.current = false
+      if (watchdogRef.current) {
+        clearTimeout(watchdogRef.current)
+        watchdogRef.current = null
+      }
     }
   }, [])
 
@@ -132,13 +241,42 @@ export default function AiChatPanel({
   //   或只含 user 消息 → 覆盖掉正在接收 delta 的 placeholder → 看不到 AI 回复。
   // 但切换到其他对话时正常加载。
   useEffect(() => {
+    // 切换对话后，上一个对话的发送失败卡片不再适用（正在流式的对话自身的错误卡在下面按需恢复）
+    // 先把流式对话的工具步骤留一份：下面的 setAgentSteps({}) 会连 ref 一起清空
+    const streamingSteps = streamingConvRef.current === activeId
+      ? agentStepsRef.current[streamingIdRef.current ?? '']
+      : undefined
+    setSendErrors({})
     if (!activeId) {
       setMessages([])
       setAgentSteps({})
       return
     }
     // 正在对此对话流式生成 → 跳过加载（保留乐观消息）
-    if (streamingConvRef.current === activeId) return
+    if (streamingConvRef.current === activeId) {
+      // 中间切到过别的对话时 agentSteps 已被清空：恢复本对话流式的工具步骤
+      if (streamingSteps?.length) setAgentSteps({ [streamingIdRef.current!]: streamingSteps })
+      // 但若中间切到过别的对话，messages 已被那个对话的内容覆盖（标题是 A、正文是 B）。
+      // 这里重新拉一次 A 的历史，再把流式中的乐观消息接回去，流结束后也不会串台。
+      if (streamingIdRef.current && !messages.some(m => m.id === streamingIdRef.current)) {
+        let cancelled = false
+        setLoadingMsgs(true)
+        getMessages(activeId)
+          .then(msgs => {
+            if (cancelled) return
+            setMessages(prev => {
+              // 请求期间又切走了就不动
+              if (streamingConvRef.current !== activeId) return prev
+              const live = streamMessagesRef.current
+              return live.length ? [...msgs, ...live] : msgs
+            })
+          })
+          .catch(err => { if (!cancelled) message.error(`加载消息失败: ${err}`) })
+          .finally(() => { if (!cancelled) setLoadingMsgs(false) })
+        return () => { cancelled = true }
+      }
+      return
+    }
     // 切换对话时恢复自动跟随到底部
     stickToBottomRef.current = true
     setAgentSteps({})
@@ -271,9 +409,10 @@ export default function AiChatPanel({
   }, [conversations, message, modal])
 
   // ---- 发送消息（流式）----
-  const handleSend = useCallback(async () => {
-    const text = input.trim()
-    if (!text || sending) return
+  const sendMessage = useCallback(async (rawText: string, opts?: { retry?: boolean }) => {
+    const text = rawText.trim()
+    if (!text || sendingRef.current) return
+    sendingRef.current = true
     stickToBottomRef.current = true
     // 必须有活动对话；没有则自动建一个
     let convId = activeId
@@ -285,6 +424,7 @@ export default function AiChatPanel({
         setActiveId(conv.id)
       } catch (err) {
         message.error(`新建对话失败: ${err}`)
+        sendingRef.current = false
         return
       }
     }
@@ -294,7 +434,7 @@ export default function AiChatPanel({
 
     // 乐观插入 user 消息
     const optimisticUser: AiMessage = {
-      id: `tmp-user-${Date.now()}`,
+      id: tmpId('user'),
       conversationId: convId,
       role: 'user',
       content: text,
@@ -302,7 +442,7 @@ export default function AiChatPanel({
       createdAt: Date.now(),
     }
     // 占位 assistant 消息（流式填充）
-    const placeholderId = `tmp-assistant-${Date.now()}`
+    const placeholderId = tmpId('assistant')
     const placeholder: AiMessage = {
       id: placeholderId,
       conversationId: convId,
@@ -318,31 +458,53 @@ export default function AiChatPanel({
     setSending(true)
     setStreamingId(placeholderId)
     streamingConvRef.current = convId
+    // 记录本次流式的上下文，供热插拔的场景使用：看门狗超时生成错误卡片、切回对话时接回乐观消息、确认弹窗显示目标主机
+    streamingIdRef.current = placeholderId
+    streamUserTextRef.current = text
+    streamUserIdRef.current = optimisticUser.id
+    streamConnectionIdRef.current = connectionId ?? null
+    streamMessagesRef.current = [optimisticUser, placeholder]
+
+    // 本次流式是否已收尾（done / error / 停止 / 兜底超时），避免重复复位
+    let settled = false
+    const epoch = ++streamEpochRef.current
+    const settle = () => {
+      if (settled) return
+      settled = true
+      finishStream()
+    }
 
     try {
       const useAgent = agentEnabled && !!connectionId
       const { cancel } = await chatSendStream(convId, text, ctx, (chunk) => {
+        // 已收尾（done/error/停止/超时）或已被新一轮发送接替后，忽略迟到的 chunk
+        if (settled || epoch !== streamEpochRef.current || !sendingRef.current) return
+        // 任何 chunk 都重置空闲兜底计时（长时间无输出才判定失联）
+        armWatchdog()
         if (chunk.error) {
-          // 出错：把占位消息内容设为错误提示
+          // 出错：清空占位内容，改为错误卡片（带重试按钮）
           setMessages(prev => prev.map(m => m.id === placeholderId
-            ? { ...m, content: `⚠️ ${chunk.error}` }
+            ? { ...m, content: '' }
             : m))
-          setStreamingId(null)
-          streamingConvRef.current = null
-          cancelRef.current = null
+          setSendErrors(prev => ({
+            ...prev,
+            [placeholderId]: { error: String(chunk.error), userText: text, userId: optimisticUser.id },
+          }))
+          settle()
         } else if (chunk.done) {
           // 完成：后端已持久化 assistant 消息。保留占位消息（内容已完整），
           // 下次加载对话时会自动替换为真实 id。仅刷新对话列表（标题可能更新）。
           refreshConversations()
-          setStreamingId(null)
-          streamingConvRef.current = null
-          cancelRef.current = null
+          settle()
         } else if (chunk.tool) {
           // Agent 工具事件
           const tool = chunk.tool
           if (tool.status === 'confirm') {
-            // 危险命令确认弹窗
-            setConfirmState({ confirmId: tool.confirmId!, command: tool.args })
+            // 危险命令确认弹窗：目标主机按发起流式时的连接显示
+            setConfirmState({ confirmId: tool.confirmId!, command: tool.args, targetConnectionId: streamConnectionIdRef.current })
+            // 等用户确认期间不会有 chunk：看门狗改用比后端确认超时（300s）更长的时限，
+            // 否则前端先取消、弹窗还开着，点「允许执行」却已没有后端任务
+            armWatchdog(CONFIRM_WAIT_TIMEOUT_MS)
           } else {
             // running / done：累积到 agentSteps
             setAgentSteps(prev => {
@@ -364,32 +526,61 @@ export default function AiChatPanel({
             })
           }
         } else if (chunk.delta) {
-          // 增量拼接
+          // 增量拼接（同时同步到 ref，切走再切回时接回的是最新内容）
+          streamMessagesRef.current = streamMessagesRef.current.map(m => m.id === placeholderId
+            ? { ...m, content: m.content + chunk.delta }
+            : m)
           setMessages(prev => prev.map(m => m.id === placeholderId
             ? { ...m, content: m.content + chunk.delta }
             : m))
         }
-      }, useAgent ? { agentMode: true, connectionId: connectionId! } : undefined)
-      cancelRef.current = cancel
+      }, {
+        agentMode: useAgent,
+        connectionId: useAgent ? connectionId! : undefined,
+        retry: opts?.retry ?? false,
+      })
+      // chatSendStream 在注册好监听后就返回 cancel 句柄（不等待生成结束）：
+      // 只有流尚未结束时才挂上 cancel 并启动空闲兜底；sending 保持到 done/error。
+      if (!settled && sendingRef.current) {
+        cancelRef.current = cancel
+        armWatchdog()
+      } else if (!settled) {
+        // 监听建立之前用户就点了「停止」：cancelRef 还没挂上，这里补取消后端任务
+        cancel()
+      }
     } catch (err) {
+      // 启动阶段就失败（listen 注册失败等）：撤回乐观消息并复位
+      if (settled) return
       setMessages(prev => prev.filter(m => m.id !== optimisticUser.id && m.id !== placeholderId))
       message.error(`发送失败: ${err}`)
-      setStreamingId(null)
-      streamingConvRef.current = null
-      cancelRef.current = null
-    } finally {
-      setSending(false)
+      settle()
     }
-  }, [input, sending, activeId, connectionId, attachContext, agentEnabled, getTerminalContext, message, refreshConversations])
+  }, [activeId, connectionId, attachContext, agentEnabled, getTerminalContext, message, refreshConversations, finishStream, armWatchdog])
+
+  const handleSend = useCallback(() => {
+    void sendMessage(input)
+  }, [sendMessage, input])
+
+  // ---- 失败重试：撤掉失败的一对临时消息，用原提问重新发送 ----
+  // 带 retry: true 重发：后端发现历史末尾已是同内容的 user 消息时复用已持久化的那条，
+  // 不再重复写入；刷新对话后不会出现两条相同的提问。
+  const handleRetry = useCallback((placeholderId: string) => {
+    const entry = sendErrors[placeholderId]
+    if (!entry) return
+    setSendErrors(prev => {
+      const next = { ...prev }
+      delete next[placeholderId]
+      return next
+    })
+    setMessages(prev => prev.filter(m => m.id !== placeholderId && m.id !== entry.userId))
+    void sendMessage(entry.userText, { retry: true })
+  }, [sendErrors, sendMessage])
 
   // ---- 停止生成 ----
   const handleStop = useCallback(() => {
     cancelRef.current?.()
-    cancelRef.current = null
-    setStreamingId(null)
-    streamingConvRef.current = null
-    setSending(false)
-  }, [])
+    finishStream()
+  }, [finishStream])
 
   // ---- Agent 危险命令确认 ----
   const handleConfirm = useCallback(async (approved: boolean) => {
@@ -477,15 +668,15 @@ export default function AiChatPanel({
             }}
           >
             <Tooltip title="对话操作">
-              <Button size="small" type="text" icon={<MoreOutlined />} />
+              <Button size="small" type="text" icon={<MoreOutlined />} aria-label="对话操作" />
             </Tooltip>
           </Dropdown>
         )}
         <Tooltip title="新建对话">
-          <Button size="small" type="text" icon={<PlusOutlined />} onClick={handleNewConversation} />
+          <Button size="small" type="text" icon={<PlusOutlined />} onClick={handleNewConversation} aria-label="新建对话" />
         </Tooltip>
         <Tooltip title="关闭">
-          <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} />
+          <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} aria-label="关闭 AI 面板" />
         </Tooltip>
       </div>
 
@@ -499,11 +690,44 @@ export default function AiChatPanel({
         {loadingMsgs ? (
           <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
         ) : messages.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={activeId ? '发送第一条消息开始对话' : '新建对话或从下拉选择'}
-            style={{ marginTop: 60 }}
-          />
+          <div style={{ marginTop: 40 }}>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={activeId ? '发送第一条消息开始对话' : '新建对话或从下拉选择'}
+              style={{ marginTop: 0 }}
+            />
+            {activeId && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', textAlign: 'center', marginBottom: 6 }}>
+                  试试这些示例：
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}>
+                  {EXAMPLE_PROMPTS.map(prompt => (
+                    <Tag
+                      key={prompt}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`使用示例提问：${prompt}`}
+                      style={{ margin: 0, cursor: 'pointer', fontSize: 12 }}
+                      onClick={() => {
+                        setInput(prompt)
+                        setTimeout(() => inputRef.current?.focus(), 30)
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setInput(prompt)
+                          setTimeout(() => inputRef.current?.focus(), 30)
+                        }
+                      }}
+                    >
+                      {prompt}
+                    </Tag>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <>
             {messages.map(m => (
@@ -512,6 +736,8 @@ export default function AiChatPanel({
                 message={m}
                 streaming={m.id === streamingId}
                 agentSteps={agentSteps[m.id]}
+                error={sendErrors[m.id]?.error}
+                onRetry={sendErrors[m.id] ? () => handleRetry(m.id) : undefined}
                 onCopy={handleCopy}
                 onInsert={onInsertCommand}
                 onRun={onRunCommand}
@@ -537,16 +763,34 @@ export default function AiChatPanel({
         }}>
           <Tooltip title="自动带上终端选中的内容">
             <Tag
+              role="button"
+              tabIndex={0}
+              aria-label="解释报错（自动带上终端选中的内容）"
               style={{ margin: 0, cursor: 'pointer', fontSize: 11 }}
               onClick={handleQuickExplain}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  handleQuickExplain()
+                }
+              }}
             >
               <BulbOutlined /> 解释报错
             </Tag>
           </Tooltip>
           <Tooltip title="自动带上终端选中的命令">
             <Tag
+              role="button"
+              tabIndex={0}
+              aria-label="优化命令（自动带上终端选中的命令）"
               style={{ margin: 0, cursor: 'pointer', fontSize: 11 }}
               onClick={handleQuickOptimize}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  handleQuickOptimize()
+                }
+              }}
             >
               <ThunderboltOutlined /> 优化命令
             </Tag>
@@ -578,22 +822,61 @@ export default function AiChatPanel({
           flexWrap: 'wrap',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            {/* 整行可点，但点 Switch 自身时由 Switch 的 onChange 处理，避免点一次切两次 */}
             <Tooltip title={connectionId ? "AI 可自主执行命令查看系统状态、诊断问题，危险命令会弹窗确认" : "需要先连接服务器才能使用智能体"}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: 12, color: 'var(--color-text-secondary)' }}
-                onClick={() => connectionId && setAgentEnabled(v => !v)}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  cursor: connectionId ? 'pointer' : 'not-allowed',
+                  fontSize: 12,
+                  color: 'var(--color-text-secondary)',
+                }}
+                onClick={e => {
+                  if ((e.target as HTMLElement).closest('[data-switch-control]')) return
+                  if (!connectionId) return
+                  setAgentEnabled(v => !v)
+                }}
               >
                 <RobotOutlined style={{ color: agentEnabled && connectionId ? 'var(--color-primary)' : undefined }} />
                 <span style={{ color: agentEnabled && connectionId ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}>智能体</span>
-                <Switch size="small" checked={agentEnabled && !!connectionId} onChange={setAgentEnabled} disabled={!connectionId} />
+                <span data-switch-control onClick={e => e.stopPropagation()}>
+                  <Switch
+                    size="small"
+                    checked={agentEnabled && !!connectionId}
+                    onChange={setAgentEnabled}
+                    disabled={!connectionId}
+                    aria-label="启用智能体（AI 自主执行命令）"
+                  />
+                </span>
               </div>
             </Tooltip>
             <Tooltip title="开启后，本轮会附带当前终端最近输出和选中文本">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: 12, color: 'var(--color-text-secondary)' }}
-                onClick={() => setAttachContext(v => !v)}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  color: 'var(--color-text-secondary)',
+                }}
+                onClick={e => {
+                  if ((e.target as HTMLElement).closest('[data-switch-control]')) return
+                  setAttachContext(v => !v)
+                }}
               >
                 <PaperClipOutlined style={{ color: attachContext ? 'var(--color-primary)' : undefined }} />
                 <span style={{ color: attachContext ? 'var(--color-primary)' : 'var(--color-text-tertiary)' }}>终端上下文</span>
-                <Switch size="small" checked={attachContext} onChange={setAttachContext} />
+                <span data-switch-control onClick={e => e.stopPropagation()}>
+                  <Switch
+                    size="small"
+                    checked={attachContext}
+                    onChange={setAttachContext}
+                    aria-label="附带终端上下文"
+                  />
+                </span>
               </div>
             </Tooltip>
           </div>
@@ -623,24 +906,41 @@ export default function AiChatPanel({
       {/* Agent 危险命令确认弹窗 */}
       <Modal
         open={!!confirmState}
-        title="⚠️ AI 请求执行命令"
+        title={(
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <ExclamationCircleOutlined style={{ color: 'var(--color-error)' }} />
+            AI 请求执行命令
+          </span>
+        )}
         okText="允许执行"
         cancelText="拒绝"
         okButtonProps={{ danger: true }}
+        mask={{ closable: false }}
         onOk={() => handleConfirm(true)}
         onCancel={() => handleConfirm(false)}
       >
-        <p style={{ marginBottom: 8 }}>AI 想在服务器上执行以下命令：</p>
+        <p style={{ marginBottom: 8 }}>
+          AI 想在{targetConnection
+            ? `「${targetConnection.name}」（${targetConnection.username}@${targetConnection.host}）`
+            : '当前服务器'}上执行以下命令：
+        </p>
         <pre style={{
           padding: '8px 12px',
-          background: 'rgba(255,77,79,0.06)',
-          border: '1px solid rgba(255,77,79,0.3)',
+          background: 'color-mix(in srgb, var(--color-error) 8%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--color-error) 30%, transparent)',
+          borderLeft: '3px solid var(--color-error)',
           borderRadius: 4,
           fontFamily: 'Menlo, Monaco, monospace',
           fontSize: 12,
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-all',
         }}>{confirmState?.command}</pre>
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 12 }}
+          message="该命令会直接在远程主机上执行，可能修改、删除文件或影响服务，请确认这是你期望的操作。"
+        />
       </Modal>
     </div>
   )
@@ -665,7 +965,9 @@ function AgentSteps({ steps }: { steps: ToolEvent[] }) {
           fontSize: 11,
           padding: '4px 8px',
           margin: '3px 0',
-          background: s.success === false ? 'rgba(255,77,79,0.08)' : 'var(--color-fill, rgba(128,128,128,0.08))',
+          background: s.success === false
+            ? 'color-mix(in srgb, var(--color-error) 8%, transparent)'
+            : 'var(--color-fill, rgba(128,128,128,0.08))',
           borderRadius: 4,
           border: '1px solid var(--color-border)',
         }}>
@@ -695,11 +997,11 @@ function AgentSteps({ steps }: { steps: ToolEvent[] }) {
               maxHeight: 80,
               overflow: 'auto',
               color: 'var(--color-text-tertiary)',
-              fontSize: 10,
+              fontSize: 12,
               fontFamily: 'Menlo, Monaco, monospace',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-all',
-              background: 'rgba(0,0,0,0.05)',
+              background: 'var(--color-fill, rgba(128,128,128,0.08))',
               borderRadius: 3,
             }}>{s.result.length > 200 ? s.result.slice(0, 200) + '…' : s.result}</pre>
           )}
@@ -715,6 +1017,8 @@ const MessageBubble = memo(function MessageBubble({
   message: msg,
   streaming,
   agentSteps,
+  error,
+  onRetry,
   onCopy,
   onInsert,
   onRun,
@@ -722,6 +1026,9 @@ const MessageBubble = memo(function MessageBubble({
   message: AiMessage
   streaming: boolean
   agentSteps?: ToolEvent[]
+  /** 发送失败的错误信息（有值时不渲染正文，改为错误卡片 + 重试） */
+  error?: string
+  onRetry?: () => void
   onCopy: (cmd: string) => void
   onInsert?: (cmd: string) => void
   onRun?: (cmd: string) => void
@@ -746,7 +1053,7 @@ const MessageBubble = memo(function MessageBubble({
         </Tag>
       )}
       {ctx.cwd && (
-        <Tag style={{ margin: 0, fontSize: 11 }}>📁 {ctx.cwd}</Tag>
+        <Tag style={{ margin: 0, fontSize: 11 }}><FolderOutlined /> {ctx.cwd}</Tag>
       )}
     </div>
   ) : null
@@ -793,8 +1100,33 @@ const MessageBubble = memo(function MessageBubble({
       {/* Agent 工具执行步骤 */}
       <AgentSteps steps={agentSteps || []} />
 
-      {/* 内容 */}
-      {isEmpty ? (
+      {/* 内容（失败时显示错误卡片 + 重试，不显示错误文本当正文） */}
+      {error ? (
+        <div style={{
+          padding: '8px 10px',
+          borderRadius: 6,
+          border: '1px solid color-mix(in srgb, var(--color-error) 35%, transparent)',
+          borderLeft: '3px solid var(--color-error)',
+          background: 'color-mix(in srgb, var(--color-error) 8%, transparent)',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-error)', fontSize: 12, fontWeight: 500 }}>
+            <ExclamationCircleOutlined />
+            发送失败
+          </div>
+          <div style={{
+            margin: '4px 0 8px',
+            fontSize: 12,
+            color: 'var(--color-text-secondary)',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}>
+            {error}
+          </div>
+          {onRetry && (
+            <Button size="small" icon={<ReloadOutlined />} onClick={onRetry}>重试</Button>
+          )}
+        </div>
+      ) : isEmpty ? (
         <div style={{ padding: 4 }}><Spin size="small" /></div>
       ) : (
         <div className="ai-chat-content" style={{ position: 'relative', fontSize: 13, lineHeight: 1.6 }}>
@@ -819,7 +1151,8 @@ const MessageBubble = memo(function MessageBubble({
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.streaming === next.streaming &&
-    prev.agentSteps === next.agentSteps
+    prev.agentSteps === next.agentSteps &&
+    prev.error === next.error
   )
 })
 
@@ -937,7 +1270,7 @@ function CodeBlock({
       }}>
         {lang && (
           <div style={{
-            fontSize: 10,
+            fontSize: 12,
             color: 'var(--color-text-tertiary)',
             padding: '2px 8px',
             borderBottom: '1px solid var(--color-border)',

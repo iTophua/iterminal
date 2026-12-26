@@ -749,9 +749,22 @@ where
     Ok(full)
 }
 
+/// 失败重试时判断能否复用历史末尾已持久化的 user 消息：
+/// 仅当末尾消息 role 为 user 且内容与本次提问（去首尾空白后）一致时复用，
+/// 避免同一提问在持久化历史里出现两条。
+fn should_reuse_last_user_message(history: &[super::db::AiMessage], user_text: &str) -> bool {
+    let user_text = user_text.trim();
+    matches!(
+        history.last(),
+        Some(last) if last.role == "user" && last.content.trim() == user_text
+    )
+}
+
 /// 流式多轮对话。立即返回 request_id，结果通过事件 ai-chat-chunk-{requestId} 推送。
 ///
 /// 事件 payload 为 ChatChunk：`{delta}` 增量 / `{done:true}` 结束 / `{error}` 出错。
+/// retry 为 true（前端失败重试）且历史末尾已是同内容 user 消息时，复用已持久化的那条，
+/// 不再重复写入。
 #[tauri::command]
 pub async fn ai_chat_stream(
     conversation_id: String,
@@ -761,6 +774,7 @@ pub async fn ai_chat_stream(
     app: AppHandle,
     agent_mode: Option<bool>,
     connection_id_for_agent: Option<String>,
+    retry: Option<bool>,
 ) -> Result<(), String> {
     let (base_url_raw, api_key, model) = match load_config()? {
         Some(c) => c,
@@ -787,22 +801,35 @@ pub async fn ai_chat_stream(
     let history = super::db::get_ai_messages(conversation_id.clone())
         .map_err(|e| format!("读取对话历史失败: {}", e))?;
     let is_first = history.is_empty();
+    // 重试去重：只有明确带 retry 且末尾 user 消息与本次提问一致时才复用，否则照常保存
+    let reuse_user_msg = retry == Some(true)
+        && should_reuse_last_user_message(&history, &user_text);
 
     let context_json = match &context {
         Some(ctx) => serde_json::to_string(ctx).ok(),
         None => None,
     };
-    super::db::save_ai_message(
-        conversation_id.clone(),
-        "user".into(),
-        user_text.clone(),
-        context_json,
-    )
-    .map_err(|e| format!("保存消息失败: {}", e))?;
+    if !reuse_user_msg {
+        super::db::save_ai_message(
+            conversation_id.clone(),
+            "user".into(),
+            user_text.clone(),
+            context_json,
+        )
+        .map_err(|e| format!("保存消息失败: {}", e))?;
+    }
 
+    // 复用时 history 末尾那条就是本轮提问；构造 messages 时先剥掉它，由
+    // build_messages_with_context_limit 统一追加当前 user（context_text），
+    // 保证模型只看到一份本轮提问，与首次发送时的 messages 语义一致。
+    let history_for_messages = if reuse_user_msg {
+        &history[..history.len() - 1]
+    } else {
+        &history[..]
+    };
     let messages = build_messages_with_context_limit(
         chat_system_prompt(),
-        &history,
+        history_for_messages,
         &context_text,
     );
 
@@ -1266,7 +1293,10 @@ async fn execute_tool(
         }
         "read_file" => {
             let path = parsed["path"].as_str().ok_or("缺少 path 参数")?;
-            (format!("head -n 100 '{}'", path), format!("读取 {}", path))
+            (
+                format!("head -n 100 {}", super::sftp::shell_quote(path)),
+                format!("读取 {}", path),
+            )
         }
         _ => return Err(format!("未知工具: {}", name)),
     };
@@ -1943,5 +1973,76 @@ mod tests {
         assert!(!is_dangerous_command("docker ps -a"));
         assert!(!is_dangerous_command("free -m"));
         assert!(!is_dangerous_command("cat /etc/nginx/nginx.conf"));
+    }
+
+    // ---- 重试去重 ----
+
+    #[test]
+    fn test_should_reuse_last_user_message_same_text() {
+        let history = vec![make_msg("user", "帮我看一下磁盘")];
+        assert!(should_reuse_last_user_message(&history, "帮我看一下磁盘"));
+    }
+
+    #[test]
+    fn test_should_reuse_last_user_message_after_rounds() {
+        let history = vec![
+            make_msg("user", "q0"),
+            make_msg("assistant", "a0"),
+            make_msg("user", "q1"),
+        ];
+        assert!(should_reuse_last_user_message(&history, "q1"));
+    }
+
+    #[test]
+    fn test_should_reuse_last_user_message_different_text() {
+        let history = vec![make_msg("user", "旧问题")];
+        assert!(!should_reuse_last_user_message(&history, "新问题"));
+    }
+
+    #[test]
+    fn test_should_reuse_last_user_message_last_is_assistant() {
+        let history = vec![
+            make_msg("user", "问题"),
+            make_msg("assistant", "回答"),
+        ];
+        assert!(!should_reuse_last_user_message(&history, "问题"));
+    }
+
+    #[test]
+    fn test_should_reuse_last_user_message_empty_history() {
+        assert!(!should_reuse_last_user_message(&[], "问题"));
+    }
+
+    #[test]
+    fn test_should_reuse_last_user_message_trims_whitespace() {
+        // 持久化的是 trim 后的原文；本次提问首尾带空白也应视为同一条
+        let history = vec![make_msg("user", "  hello  ")];
+        assert!(should_reuse_last_user_message(&history, "  hello  "));
+        assert!(should_reuse_last_user_message(&history, "hello"));
+        assert!(!should_reuse_last_user_message(&history, "hello world"));
+    }
+
+    #[test]
+    fn test_retry_reused_history_does_not_duplicate_current_question() {
+        // 复用时历史末尾那条就是本轮提问：剥掉后再交给
+        // build_messages_with_context_limit，模型只应看到一份 q1
+        let history = vec![
+            make_msg("user", "q0"),
+            make_msg("assistant", "a0"),
+            make_msg("user", "q1"),
+        ];
+        assert!(should_reuse_last_user_message(&history, "q1"));
+        let history_without_tail = &history[..history.len() - 1];
+        let messages = build_messages_with_context_limit("S", history_without_tail, "q1");
+        // system + q0 + a0 + 本轮 q1
+        assert_eq!(messages.len(), 4);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.role == "user" && m.content == "q1")
+                .count(),
+            1
+        );
+        assert_eq!(messages.last().unwrap().content, "q1");
     }
 }
