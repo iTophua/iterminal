@@ -40,7 +40,7 @@ export function ConnectionTabs({
       items={items}
       style={{ height: 40 }}
       tabBarStyle={{ margin: 0, padding: '0 4px', background: 'transparent' }}
-      destroyInactiveTabPane={false}
+      destroyOnHidden={false}
     />
   )
 }

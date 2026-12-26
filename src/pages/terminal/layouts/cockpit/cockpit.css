@@ -56,6 +56,7 @@
 .ck-crumb .cwd { color: var(--ck-t3); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
 .ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ck-accent); flex: none; }
 .ck-dot.off { background: #F4576C; }
+.ck-dot.disconnected { background: #F4576C; box-shadow: 0 0 0 2px color-mix(in srgb, #F4576C 24%, transparent); }
 .ck-dot.warn { background: #F5B950; animation: ck-pulse 1.4s ease-in-out infinite; }
 @keyframes ck-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .ck-top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
@@ -63,9 +64,18 @@
   position: relative;
   width: 28px; height: 28px; border-radius: 8px;
   display: flex; align-items: center; justify-content: center;
-  color: var(--ck-t3); font-size: 14px;
+  color: var(--ck-t2); font-size: 14px;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
-.ck-icon-btn:hover, .ck-icon-btn.on { color: var(--ck-accent); background: var(--ck-accent-tint); }
+.ck-icon-btn:hover { color: var(--ck-t1); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
+.ck-icon-btn.on {
+  color: var(--ck-accent); background: var(--ck-accent-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ck-accent) 45%, transparent);
+}
+.ck-icon-btn.on:hover { color: var(--ck-accent); background: var(--ck-accent-tint); }
+.ck-root .ck-icon-btn:focus-visible,
+.ck-root .ck-cmdbtn:focus-visible,
+.ck-root .ck-kbd:focus-visible { outline: 2px solid var(--ck-accent); outline-offset: 1px; }
 
 /* 布局分段 */
 
@@ -102,7 +112,7 @@
 .ck-win.focus .ck-win-h .t { color: var(--ck-t1); }
 .ck-win-h .meta { font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: color-mix(in srgb, var(--ck-t2) 82%, var(--ck-t3)); white-space: nowrap; }
 .ck-win-h .ops { margin-left: auto; display: flex; gap: 2px; flex: none; }
-.ck-win-h .ops button { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t3); display: flex; align-items: center; justify-content: center; font-size: 11px; }
+.ck-win-h .ops button { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; font-size: 11px; }
 .ck-win-h .ops button:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
 .ck-fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--ck-accent); opacity: 0; flex: none; transition: opacity 0.15s ease; }
 .ck-win.focus .ck-fdot { opacity: 1; box-shadow: 0 0 8px color-mix(in srgb, var(--ck-accent) 70%, transparent); }
@@ -155,8 +165,8 @@
   background: color-mix(in srgb, var(--ck-accent) 8%, var(--ck-term-bg));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--ck-accent) 22%, transparent);
 }
-.ck-dk .t { font-family: ui-monospace, Menlo, monospace; font-size: 9.5px; color: var(--ck-t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ck-dk .p { font-family: ui-monospace, Menlo, monospace; font-size: 8.5px; color: color-mix(in srgb, var(--ck-t2) 78%, var(--ck-t3)); margin-top: 3px; line-height: 1.45; white-space: nowrap; overflow: hidden; }
+.ck-dk .t { font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.3; color: var(--ck-t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ck-dk .p { font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: var(--ck-t2); margin-top: 2px; line-height: 1.3; white-space: nowrap; overflow: hidden; }
 .ck-dk .fd { position: absolute; right: 8px; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--ck-accent); opacity: 0; }
 .ck-dk.on .fd { opacity: 1; }
 /* 最小化窗口的未读输出角标（右上角） */
@@ -170,7 +180,7 @@
 .ck-dk .close:hover { color: #F4576C; background: rgba(255,255,255,.07); }
 .ck-dk-new {
   width: 96px; height: 44px; flex: none; border: 1px dashed var(--ck-line); border-radius: 10px;
-  display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ck-t3); font-size: 10px;
+  display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ck-t2); font-size: 10px;
 }
 .ck-dk-new:hover { color: var(--ck-t2); border-color: rgba(255,255,255,.22); }
 
@@ -249,12 +259,18 @@
 .ck-cmdbtn {
   flex: 1; max-width: 400px; margin: 0 auto; height: 28px; border-radius: 14px;
   background: var(--ck-card2); display: flex; align-items: center; gap: 9px;
-  padding: 0 13px; color: var(--ck-t3); font-size: 11px;
+  padding: 0 13px; color: var(--ck-t2); font-size: 11px;
+  box-shadow: inset 0 0 0 1px var(--ck-line-soft);
 }
-.ck-cmdbtn:hover { border: 1px solid color-mix(in srgb, var(--ck-accent) 35%, transparent); }
+.ck-cmdbtn:hover {
+  color: var(--ck-t1);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ck-accent) 55%, var(--ck-line));
+}
 .ck-kbd {
-  margin-left: auto; font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: var(--ck-accent);
-  border: 1px solid var(--ck-line); border-radius: 4px; padding: 0 5px;
+  margin-left: auto; font-family: ui-monospace, Menlo, monospace; font-size: 10px; font-weight: 600;
+  color: var(--ck-accent); background: var(--ck-accent-tint);
+  border: 1px solid color-mix(in srgb, var(--ck-accent) 45%, var(--ck-line));
+  border-radius: 4px; padding: 1px 5px; white-space: nowrap;
 }
 
 /* 主机墙悬停预览卡 */
@@ -282,11 +298,11 @@
   background: var(--ck-panel); border: 1px solid var(--ck-line-soft); border-radius: 10px;
   box-shadow: 0 14px 40px rgba(0,0,0,.55);
 }
-.ck-smode { font-size: 10px; color: var(--ck-t3); padding: 2px 7px; border-radius: 8px; }
+.ck-smode { font-size: 10px; color: var(--ck-t2); padding: 2px 7px; border-radius: 8px; }
 .ck-smode.on { background: var(--ck-accent-tint2); color: var(--ck-accent); }
 /* 搜索结果计数：当前第几个 / 共多少个 */
 .ck-scount { font-size: 10px; color: var(--ck-t2); padding: 0 4px 0 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ck-snav { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t3); display: flex; align-items: center; justify-content: center; }
+.ck-snav { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; }
 .ck-snav:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
 
 /* ⌘K 命令面板 */
@@ -330,7 +346,7 @@
 }
 .ck-manage-h b { font-size: 14px; color: var(--ck-t1); flex: none; }
 .ck-manage-sub { font-size: 11px; color: var(--ck-t3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ck-manage-x { width: 28px; height: 28px; border-radius: 8px; color: var(--ck-t3); display: flex; align-items: center; justify-content: center; flex: none; }
+.ck-manage-x { width: 28px; height: 28px; border-radius: 8px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; flex: none; }
 .ck-manage-x:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
 .ck-manage-body { flex: 1; min-height: 0; overflow: auto; }
 

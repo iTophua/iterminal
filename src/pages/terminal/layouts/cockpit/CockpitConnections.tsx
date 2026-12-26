@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { App, AutoComplete, Button, Form, Input, Modal, Popconfirm, Select } from 'antd'
+import { App, AutoComplete, Button, Checkbox, Form, Input, Modal, Popconfirm, Select } from 'antd'
 import { ApiOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, LoadingOutlined, PlusOutlined, SearchOutlined, TagsOutlined } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { testConnection, HostKeyDeclinedError } from '../../../../services/ssh'
@@ -27,7 +27,7 @@ const GROUP_COLORS: Record<string, string> = {
  * 完全使用驾驶舱视觉体系（不嵌入经典布局页面）。
  */
 export function CockpitConnections({ connectedConnections, onConnect }: CockpitConnectionsProps) {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const allConnections = useTerminalStore(s => s.allConnections)
   const setAllConnections = useTerminalStore(s => s.setAllConnections)
   const [query, setQuery] = useState('')
@@ -274,14 +274,41 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
           <button
             className="ck-conn-tool"
             title="导出全部连接"
-            onClick={async () => {
-              try {
-                const data = await exportConnections()
-                downloadExportFile(data, 'iterminal-connections.json')
-                message.success('已导出连接配置')
-              } catch (err) {
-                message.error(`导出失败: ${err}`)
-              }
+            aria-label="导出全部连接"
+            onClick={() => {
+              // 与经典布局保持一致：默认不导出密码，显式勾选才带明文凭据
+              let includePassword = false
+              modal.confirm({
+                title: '导出全部连接',
+                content: (
+                  <div style={{ fontSize: 13 }}>
+                    <p style={{ marginTop: 8 }}>
+                      导出的 JSON 默认不含密码与私钥口令，导入后需要重新填写。
+                    </p>
+                    <Checkbox onChange={e => { includePassword = e.target.checked }}>
+                      包含密码与私钥口令（明文）
+                    </Checkbox>
+                    <p style={{ marginTop: 8, fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+                      勾选后导出的文件包含可明文读取的凭据，请妥善保管。
+                    </p>
+                  </div>
+                ),
+                okText: '导出',
+                cancelText: '取消',
+                onOk: async () => {
+                  try {
+                    const data = await exportConnections(undefined, includePassword)
+                    downloadExportFile(data, 'iterminal-connections.json')
+                    message.success(
+                      includePassword
+                        ? '已导出连接配置（含明文密码，请妥善保管文件）'
+                        : '已导出连接配置（不含密码）'
+                    )
+                  } catch (err) {
+                    message.error(`导出失败: ${err}`)
+                  }
+                },
+              })
             }}
           >
             <ExportOutlined style={{ fontSize: 12 }} /> 导出
@@ -365,10 +392,10 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
               </div>
               {!batchMode && (
               <div className="ck-conn-acts" onClick={e => e.stopPropagation()}>
-                <button title="复制配置为新建" onClick={() => openDuplicate(conn)}><CopyOutlined style={{ fontSize: 12 }} /></button>
-                <button title="编辑" onClick={() => openEdit(conn)}><EditOutlined style={{ fontSize: 12 }} /></button>
+                <button title="复制配置为新建" aria-label="复制配置为新建" onClick={() => openDuplicate(conn)}><CopyOutlined style={{ fontSize: 12 }} /></button>
+                <button title="编辑" aria-label="编辑连接" onClick={() => openEdit(conn)}><EditOutlined style={{ fontSize: 12 }} /></button>
                 <Popconfirm title={`删除 ${conn.name}？`} description="该操作不可撤销" okText="删除" cancelText="取消" onConfirm={() => handleDelete(conn)}>
-                  <button title="删除" className="danger"><DeleteOutlined style={{ fontSize: 12 }} /></button>
+                  <button title="删除" aria-label="删除连接" className="danger"><DeleteOutlined style={{ fontSize: 12 }} /></button>
                 </Popconfirm>
               </div>
               )}

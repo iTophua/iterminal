@@ -1,0 +1,30 @@
+/* 经典布局右侧工具栏：图标按钮在深色主题里也要有足够的静止对比度。
+   静止用正文色（不再交给 antd text 按钮的弱化色），hover 用主色，激活用实心主色。 */
+.right-sidebar .right-sidebar-btn.ant-btn {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text);
+  background: transparent;
+}
+
+.right-sidebar .right-sidebar-btn.ant-btn:hover,
+.right-sidebar .right-sidebar-btn.ant-btn:focus-visible {
+  color: var(--color-primary);
+  background: var(--color-bg-spotlight);
+}
+
+.right-sidebar .right-sidebar-btn.ant-btn.is-active,
+.right-sidebar .right-sidebar-btn.ant-btn.is-active:hover {
+  color: var(--color-text-inverse);
+  background: var(--color-primary);
+}
+
+.right-sidebar .right-sidebar-btn.ant-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}

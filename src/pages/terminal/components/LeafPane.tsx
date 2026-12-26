@@ -347,7 +347,7 @@ export const LeafPane = React.memo(function LeafPane({
         style={{ flex: '0 0 auto' }}
         tabBarStyle={{ margin: 0, padding: '0 4px', background: 'var(--color-bg-container)', minHeight: 24, height: 24 }}
         onTabClick={(key) => { if (key === '__add__') handleAddSessionToPane() }}
-        destroyInactiveTabPane={false}
+        destroyOnHidden={false}
         size="small"
       />
     </div>

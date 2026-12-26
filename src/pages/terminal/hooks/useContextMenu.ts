@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 
 interface ContextMenuState {
   x: number
@@ -14,6 +14,8 @@ export function useContextMenu() {
     visible: false,
     sessionKey: '',
   })
+  // 菜单打开前键盘焦点在哪（通常是终端 textarea）：Esc 关闭菜单后还给它
+  const previousFocusRef = useRef<HTMLElement | null>(null)
 
   const handleContextMenu = useCallback((e: React.MouseEvent, sessionKey: string) => {
     e.preventDefault()
@@ -34,7 +36,9 @@ export function useContextMenu() {
     
     x = Math.max(padding, x)
     y = Math.max(padding, y)
-    
+
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
     setContextMenu({
       x,
       y,
@@ -58,6 +62,47 @@ export function useContextMenu() {
     }
     document.addEventListener('mousedown', handleMouseDown, true)
     return () => document.removeEventListener('mousedown', handleMouseDown, true)
+  }, [contextMenu.visible, hideContextMenu])
+
+  // 右键菜单键盘操作：↑↓ / Home / End 移动焦点，Enter / Space 触发，Esc 关闭并还焦点给终端
+  useEffect(() => {
+    if (!contextMenu.visible) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const menuEl = document.getElementById('terminal-context-menu')
+      if (!menuEl) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        hideContextMenu()
+        const prev = previousFocusRef.current
+        previousFocusRef.current = null
+        if (prev?.isConnected) prev.focus()
+        return
+      }
+      const items = Array.from(menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])'))
+      if (items.length === 0) return
+      const active = document.activeElement
+      const currentIndex = active instanceof HTMLElement ? items.indexOf(active) : -1
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault()
+        e.stopPropagation()
+        let nextIndex = 0
+        if (e.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length
+        else if (e.key === 'ArrowUp') nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length
+        else if (e.key === 'End') nextIndex = items.length - 1
+        items[nextIndex]?.focus()
+        return
+      }
+
+      if ((e.key === 'Enter' || e.key === ' ') && currentIndex >= 0 && active instanceof HTMLElement && menuEl.contains(active)) {
+        e.preventDefault()
+        e.stopPropagation()
+        active.click()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [contextMenu.visible, hideContextMenu])
 
   return {

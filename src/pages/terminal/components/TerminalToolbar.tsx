@@ -14,7 +14,7 @@ import {
   BorderVerticleOutlined,
 } from '@ant-design/icons'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
-import type { ShortcutSettings } from '../../../stores/terminalStore'
+import { formatShortcutForDisplay, type ShortcutSettings } from '../../../stores/terminalStore'
 
 interface TerminalToolbarProps {
   sessionKey: string
@@ -158,6 +158,10 @@ export function TerminalToolbar({
         >
           <Tooltip title="复制选中内容">
             <span
+              role="button"
+              tabIndex={0}
+              aria-label="复制选中内容"
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={handleCopy}
             >
@@ -166,22 +170,34 @@ export function TerminalToolbar({
           </Tooltip>
           <Tooltip title="导出终端输出">
             <span
+              role="button"
+              tabIndex={0}
+              aria-label="导出终端输出"
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={handleExport}
             >
               <ExportOutlined />
             </span>
           </Tooltip>
-          <Tooltip title={`清屏 (${shortcutSettings.clearScreen})`}>
+          <Tooltip title={`清屏 (${formatShortcutForDisplay(shortcutSettings.clearScreen)})`}>
             <span
+              role="button"
+              tabIndex={0}
+              aria-label={`清屏 (${formatShortcutForDisplay(shortcutSettings.clearScreen)})`}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={handleClear}
             >
               <ClearOutlined />
             </span>
           </Tooltip>
-          <Tooltip title="搜索">
+          <Tooltip title={`搜索 (${formatShortcutForDisplay(shortcutSettings.search)})`}>
             <span
+              role="button"
+              tabIndex={0}
+              aria-label={`搜索 (${formatShortcutForDisplay(shortcutSettings.search)})`}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={onShowSearch}
             >
@@ -190,6 +206,10 @@ export function TerminalToolbar({
           </Tooltip>
           <Tooltip title={isFullscreen ? '退出全屏' : '全屏'}>
             <span
+              role="button"
+              tabIndex={0}
+              aria-label={isFullscreen ? '退出全屏' : '全屏'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={() => onToggleFullscreen(sessionKey)}
             >
@@ -198,6 +218,10 @@ export function TerminalToolbar({
           </Tooltip>
           <Tooltip title="水平分屏">
             <span
+              role="button"
+              tabIndex={0}
+              aria-label="水平分屏"
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={onSplitHorizontal}
             >
@@ -206,6 +230,10 @@ export function TerminalToolbar({
           </Tooltip>
           <Tooltip title="垂直分屏">
             <span
+              role="button"
+              tabIndex={0}
+              aria-label="垂直分屏"
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
               onClick={onSplitVertical}
             >
@@ -215,6 +243,10 @@ export function TerminalToolbar({
           {hasSplitPanel && onCloseSplit && (
             <Tooltip title="关闭分屏">
               <span
+                role="button"
+                tabIndex={0}
+                aria-label="关闭分屏"
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
                 style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '4px 6px', fontSize: 14 }}
                 onClick={onCloseSplit}
               >
@@ -225,6 +257,10 @@ export function TerminalToolbar({
           <div style={{ width: 1, height: 14, background: 'var(--color-border)', margin: '0 4px' }} />
           <Tooltip title={autoHideToolbar ? '固定工具栏' : '自动隐藏'}>
             <span
+              role="button"
+              tabIndex={0}
+              aria-label={autoHideToolbar ? '固定工具栏' : '自动隐藏'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }}
               style={{ color: autoHideToolbar ? 'var(--color-text-quaternary)' : 'var(--color-primary)', cursor: 'pointer', padding: '4px 6px', fontSize: 12 }}
               onClick={onToggleAutoHide}
             >
@@ -250,6 +286,7 @@ export function TerminalToolbar({
             <Input
               size="small"
               placeholder="搜索..."
+              aria-label="搜索终端内容"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               onPressEnter={() => handleSearch('next')}
@@ -258,13 +295,13 @@ export function TerminalToolbar({
               allowClear
             />
             <Tooltip title="上一个">
-              <Button size="small" icon={<LeftOutlined />} onClick={() => handleSearch('prev')} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
+              <Button size="small" aria-label="上一个匹配" title="上一个匹配" icon={<LeftOutlined />} onClick={() => handleSearch('prev')} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
             </Tooltip>
             <Tooltip title="下一个">
-              <Button size="small" icon={<RightOutlined />} onClick={() => handleSearch('next')} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
+              <Button size="small" aria-label="下一个匹配" title="下一个匹配" icon={<RightOutlined />} onClick={() => handleSearch('next')} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
             </Tooltip>
             <Tooltip title="关闭">
-              <Button size="small" icon={<CloseOutlined />} onClick={closeSearch} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
+              <Button size="small" aria-label="关闭搜索" title="关闭搜索" icon={<CloseOutlined />} onClick={closeSearch} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-tertiary)' }} />
             </Tooltip>
           </div>
         )}
@@ -275,7 +312,16 @@ export function TerminalToolbar({
   return (
     <Tooltip title={autoHideToolbar ? '悬停展开工具栏' : '展开工具栏'}>
       <div
+        role="button"
+        tabIndex={0}
+        aria-label={autoHideToolbar ? '悬停展开工具栏' : '展开工具栏'}
         onMouseEnter={onMouseEnterBall}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onMouseEnterBall()
+          }
+        }}
         onClick={() => {
           if (!autoHideToolbar) {
             onMouseEnterBall()

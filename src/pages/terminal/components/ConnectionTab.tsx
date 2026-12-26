@@ -9,6 +9,8 @@ interface SortableTabProps {
   id: string
   label: React.ReactNode
   connectionName?: string
+  /** 悬停提示（完整连接信息）；不传时退回 connectionName */
+  tooltip?: string
   onContextMenu?: (e: React.MouseEvent, connectionId: string) => void
 }
 
@@ -16,7 +18,7 @@ interface SortableTabProps {
  * 可拖拽排序的标签组件
  * 用于连接标签的拖拽排序
  */
-export function SortableTab({ id, label, connectionName, onContextMenu }: SortableTabProps) {
+export function SortableTab({ id, label, connectionName, tooltip, onContextMenu }: SortableTabProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
 
   const style: React.CSSProperties = {
@@ -44,7 +46,7 @@ export function SortableTab({ id, label, connectionName, onContextMenu }: Sortab
       style={style}
       {...attributes}
       {...listeners}
-      title={connectionName || undefined}
+      title={tooltip ?? connectionName ?? undefined}
       data-connection-tab-id={id}
       data-connection-name={connectionName}
       className="sortable-tab-wrapper"
@@ -76,6 +78,10 @@ export function ConnectionTab({
   onDragStart,
   onDragEnd,
 }: ConnectionTabProps) {
+  const connectionName = connection.name?.trim()
+  const label = connectionName || `${connection.username}@${connection.host}`
+  const fullTitle = `${connectionName ? `${connectionName} · ` : ''}${connection.username}@${connection.host}:${connection.port}`
+
   const handlePointerDown: React.PointerEventHandler = (e) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('.connection-tab-close')) return
@@ -101,10 +107,10 @@ export function ConnectionTab({
     >
       {/* 用户名或主机名很长时省略，别把标签栏挤爆；截断了才给完整地址的悬停提示 */}
       <EllipsisText
-        title={`${connection.username}@${connection.host}`}
+        title={fullTitle}
         style={{ maxWidth: 220 }}
       >
-        {connection.username}@{connection.host}
+        {label}
       </EllipsisText>
       <CloseOutlined
         className="connection-tab-close"

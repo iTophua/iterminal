@@ -17,7 +17,8 @@ function isSeparator(entry: TabMenuEntry): entry is { separator: true } {
 
 /**
  * 连接 tab / 会话 tab 的右键菜单
- * 通用菜单容器：定位、越界回弹、点击外部/滚轮/Escape 关闭
+ * 通用菜单容器：定位、越界回弹、点击外部/滚轮/Escape 关闭；
+ * 打开后聚焦第一项，↑↓ / Home / End 移动，Enter / Space 触发。
  */
 export function TabContextMenu({
   x,
@@ -34,6 +35,9 @@ export function TabContextMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
+  // 用 ref 拿最新的 onClose，避免调用方传内联箭头函数时每次重渲染都重跑菜单聚焦 effect
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useLayoutEffect(() => {
     if (!visible) return
@@ -55,25 +59,69 @@ export function TabContextMenu({
 
   useEffect(() => {
     if (!visible) return
+    // 记住菜单打开前的焦点，关闭时（仍在 DOM 里的话）还回去
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
     const handleMouseDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose()
+        onCloseRef.current()
       }
     }
-    const handleWheel = () => onClose()
+    const handleWheel = () => onCloseRef.current()
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      const menu = menuRef.current
+      if (!menu) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onCloseRef.current()
+        if (previousFocus?.isConnected) previousFocus.focus()
+        return
+      }
+      if (e.key === 'Tab') {
+        onCloseRef.current()
+        return
+      }
+      const enabledItems = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])'))
+      if (enabledItems.length === 0) return
+      const activeIndex = enabledItems.indexOf(document.activeElement as HTMLElement)
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault()
+        e.stopPropagation()
+        let nextIndex = 0
+        if (e.key === 'ArrowDown') nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % enabledItems.length
+        else if (e.key === 'ArrowUp') nextIndex = activeIndex < 0 ? enabledItems.length - 1 : (activeIndex - 1 + enabledItems.length) % enabledItems.length
+        else if (e.key === 'End') nextIndex = enabledItems.length - 1
+        enabledItems[nextIndex]?.focus()
+        return
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && activeIndex >= 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        enabledItems[activeIndex].click()
+      }
     }
     // 捕获阶段监听，先于其它元素的 mousedown 处理（如终端选中）
     document.addEventListener('mousedown', handleMouseDown, true)
     document.addEventListener('wheel', handleWheel, { passive: true })
     document.addEventListener('keydown', handleKeyDown, true)
+
+    // 打开后把焦点交给第一项，键盘可直接操作
+    const raf = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => {
+        const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+        first?.focus()
+      })
+      : 0
+
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       document.removeEventListener('mousedown', handleMouseDown, true)
       document.removeEventListener('wheel', handleWheel, true)
       document.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [visible, onClose])
+  }, [visible])
 
   if (!visible) return null
 
@@ -81,6 +129,8 @@ export function TabContextMenu({
     <div
       ref={menuRef}
       id="tab-context-menu"
+      role="menu"
+      aria-label="标签页菜单"
       style={{
         position: 'fixed',
         left: pos.x,
@@ -102,11 +152,14 @@ export function TabContextMenu({
     >
       {items.map((entry, index) => {
         if (isSeparator(entry)) {
-          return <div key={`sep-${index}`} style={{ height: 1, background: 'var(--color-border)', margin: '3px 0' }} />
+          return <div key={`sep-${index}`} role="separator" style={{ height: 1, background: 'var(--color-border)', margin: '3px 0' }} />
         }
         return (
           <div
             key={entry.key}
+            role="menuitem"
+            tabIndex={-1}
+            aria-disabled={entry.disabled || undefined}
             style={{
               padding: '5px 12px',
               cursor: entry.disabled ? 'default' : 'pointer',
@@ -119,6 +172,7 @@ export function TabContextMenu({
               alignItems: 'center',
               gap: 8,
               opacity: entry.disabled ? 0.5 : 1,
+              outline: 'none',
             }}
             onClick={() => {
               if (entry.disabled) return
@@ -130,6 +184,16 @@ export function TabContextMenu({
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.background = 'transparent'
+            }}
+            onFocus={(e) => {
+              if (!entry.disabled) {
+                e.currentTarget.style.background = 'var(--color-bg-spotlight)'
+                e.currentTarget.style.boxShadow = 'inset 2px 0 0 var(--color-primary)'
+              }
+            }}
+            onBlur={(e) => {
+              e.currentTarget.style.background = 'transparent'
+              e.currentTarget.style.boxShadow = ''
             }}
           >
             {entry.icon ? <span style={{ fontSize: 12, display: 'inline-flex', width: 14 }}>{entry.icon}</span> : null}

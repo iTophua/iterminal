@@ -40,7 +40,9 @@ import { prefetchContainers } from '../../../../services/docker'
 import { getAllSessions } from '../../../../utils/paneUtils'
 import { COCKPIT_THEMES, COCKPIT_THEME_LIST } from '../../../../styles/themes/cockpit-themes'
 import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../../utils/terminalSearch'
+import { matchShortcut } from '../../../../utils/shortcutUtils'
 import type { TerminalThemeColors } from '../../../../types/theme'
+import { paletteShortcutLabel } from '../../shortcutDisplay'
 import { FloatingWindow } from './FloatingWindow'
 import { SessionDock, readTerminalPreview, type DockItem } from './SessionDock'
 import { ToolDrawer, type CockpitDrawerTab } from './ToolDrawer'
@@ -147,6 +149,7 @@ export function CockpitLayout({
   const setCockpitFocusKey = useTerminalStore(s => s.setCockpitFocusKey)
   const setActiveSession = useTerminalStore(s => s.setActiveSession)
   const setSettingsVisible = useTerminalStore(s => s.setSettingsVisible)
+  const shortcutSettings = useTerminalStore(s => s.shortcutSettings)
   const transferTasks = useTerminalStore(s => s.transferTasks)
   const updateInfo = useUpdateStore(s => s.updateInfo)
   const updateStatus = useUpdateStore(s => s.status)
@@ -273,6 +276,15 @@ export function CockpitLayout({
 
   const focusedConn = connectedConnections.find(c => c.connectionId === focusConnId)
   const focusedCwd = focusConnId ? currentPaths[focusConnId] : undefined
+  // 断开(红) > 重连中(黄闪烁) > 正常(主题色)；无连接时也显示为红
+  const focusedDotClass = !focusedConn
+    ? ' off'
+    : focusedConn.reconnecting
+      ? ' warn'
+      : focusedConn.disconnected
+        ? ' disconnected'
+        : ''
+  const paletteLabel = paletteShortcutLabel()
 
   const themeVars = COCKPIT_THEMES[cockpitTheme].vars as React.CSSProperties
 
@@ -297,7 +309,7 @@ export function CockpitLayout({
     onDrawerChange(drawer.open && drawer.tab === tab ? { ...drawer, open: false } : { open: true, tab })
   }, [drawer, onDrawerChange])
 
-  // 命令面板打开时加载片段（Pro 功能）
+  // 命令面板打开时加载片段
   useEffect(() => {
     if (!paletteOpen) return
     if (!useLicenseStore.getState().isFeatureAvailable('snippets')) {
@@ -327,26 +339,55 @@ export function CockpitLayout({
 
   const openManage = useCallback(() => setManageOpen(true), [])
 
-  // ⌘K 命令面板 / ⌘F 搜索（布局切换统一在设置中进行）
+  // 关闭命令面板后把键盘焦点交还焦点终端；若这次关闭同时打开了连接管理 / 页面浮层，
+  // 焦点交给浮层（浮层自己负责聚焦），不能抢回终端把浮层输入打断。
+  const paletteWasOpenRef = useRef(false)
+  useEffect(() => {
+    const wasOpen = paletteWasOpenRef.current
+    paletteWasOpenRef.current = paletteOpen
+    if (!wasOpen || paletteOpen) return
+    if (manageOpen || pageOverlay) return
+    if (focusKey) terminalInstances.current[focusKey]?.focus()
+  }, [paletteOpen, manageOpen, pageOverlay, focusKey, terminalInstances])
+
+  // ⌘K 命令面板 / 搜索快捷键（搜索走用户配置，与经典布局一致；布局切换统一在设置中进行）
+  // 必须用 capture 阶段并 stopPropagation：xterm 对它能处理的按键（Windows/Linux 上的 Ctrl+K → \x0b、
+  // Ctrl+F → \x06）会在 textarea 上 preventDefault + stopPropagation，冒泡阶段的 window 监听永远收不到，
+  // 结果快捷键失效、控制字符还漏给 shell。macOS 用 Cmd 键不产生 key 所以开发机上测不出来。
+  // 经典布局的全局监听（Terminal.tsx）在驾驶舱模式下对搜索键直接 return，这里不会和它双触发。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
-      if (mod && e.key.toLowerCase() === 'k' && !e.shiftKey) {
+      const isSearchKey = matchShortcut(e, shortcutSettings.search)
+      // 用户把搜索键配成了 ⌘/Ctrl+K 时与面板键撞车：以用户配置的搜索优先，面板仍可点顶栏按钮打开
+      const isPaletteKey = mod && e.key.toLowerCase() === 'k' && !e.shiftKey && !isSearchKey
+      if (isPaletteKey) {
         e.preventDefault()
+        e.stopPropagation()
         setPaletteOpen(v => !v)
-      } else if (mod && e.key.toLowerCase() === 'f') {
+        return
+      }
+      if (isSearchKey) {
         e.preventDefault()
+        e.stopPropagation()
         if (focusKey) {
-          // 终端里选着文字就用它当搜索词（和经典布局一致）
-          const term = terminalInstances.current[focusKey]
-          if (term?.hasSelection()) setSearchText((term.getSelection() || '').trim())
-          setActiveSearchSessionKey(focusKey)
+          if (activeSearchSessionKey === focusKey) {
+            // 再按一次关闭搜索并把焦点还给终端（与经典布局的 toggle 行为一致）
+            setActiveSearchSessionKey(null)
+            setSearchText('')
+            terminalInstances.current[focusKey]?.focus()
+          } else {
+            // 终端里选着文字就用它当搜索词（和经典布局一致）
+            const term = terminalInstances.current[focusKey]
+            if (term?.hasSelection()) setSearchText((term.getSelection() || '').trim())
+            setActiveSearchSessionKey(focusKey)
+          }
         }
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [focusKey, setActiveSearchSessionKey, setSearchText, terminalInstances])
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [focusKey, activeSearchSessionKey, setActiveSearchSessionKey, setSearchText, shortcutSettings.search, terminalInstances])
 
   // 终端搜索浮条（作用于搜索状态指向的窗口）
   const searchTargetKey = activeSearchSessionKey && sessions.some(s => s.key === activeSearchSessionKey)
@@ -385,27 +426,33 @@ export function CockpitLayout({
       <div className="ck-top" data-tauri-drag-region style={isMac ? { paddingLeft: 78 } : undefined}>
         <div className="ck-logo">&gt;_</div>
         <div className="ck-crumb">
-          <span className={`ck-dot${focusedConn ? (focusedConn.reconnecting ? ' warn' : '') : ' off'}`} />
+          <span className={`ck-dot${focusedDotClass}`} />
           <b style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <ConnectionDot color={focusedConn?.connection.color} size={8} />
             {focusedConn?.connection.name ?? '未连接'}
           </b>
           {focusedCwd && <span className="cwd">{focusedCwd}</span>}
         </div>
-        <button className="ck-cmdbtn" onClick={() => setPaletteOpen(true)}>
+        <button
+          className="ck-cmdbtn"
+          onClick={() => setPaletteOpen(true)}
+          aria-label={`打开命令面板（${paletteLabel}）：搜索主机、跳转会话、运行命令`}
+        >
           <SearchOutlined style={{ fontSize: 12 }} />
           <span>搜索主机、跳转会话、运行命令…</span>
-          <span className="ck-kbd">⌘K</span>
+          <span className="ck-kbd">{paletteLabel}</span>
         </button>
         <div className="ck-top-right">
           <button
             className={`ck-icon-btn${focusMode ? ' on' : ''}`}
             title={focusMode ? '退出专注模式' : '专注模式（隐藏停靠栏与工具栏）'}
+            aria-label={focusMode ? '退出专注模式' : '专注模式'}
+            aria-pressed={focusMode}
             onClick={() => setFocusMode(v => !v)}
           >
             {focusMode ? <ShrinkOutlined style={{ fontSize: 14 }} /> : <ExpandOutlined style={{ fontSize: 14 }} />}
           </button>
-          <button className="ck-icon-btn" title="连接管理" onClick={openManage}>
+          <button className="ck-icon-btn" title="连接管理" aria-label="连接管理" onClick={openManage}>
             <AppstoreOutlined style={{ fontSize: 14 }} />
           </button>
           {hasUpdate && updateInfo && (
@@ -435,13 +482,15 @@ export function CockpitLayout({
               </span>
             </button>
           )}
-          <button className="ck-icon-btn" title="设置" onClick={() => setSettingsVisible(true)}>
+          <button className="ck-icon-btn" title="设置" aria-label="设置" onClick={() => setSettingsVisible(true)}>
             <SettingOutlined style={{ fontSize: 14 }} />
           </button>
           <div style={{ position: 'relative' }}>
             <button
               className={`ck-icon-btn${themePopOpen ? ' on' : ''}`}
               title="驾驶舱主题"
+              aria-label="驾驶舱主题"
+              aria-expanded={themePopOpen}
               onClick={e => { e.stopPropagation(); setThemePopOpen(v => !v) }}
             >
               <BgColorsOutlined style={{ fontSize: 14 }} />
@@ -473,7 +522,7 @@ export function CockpitLayout({
         {sessions.length === 0 && (
           <div className="ck-empty">
             <b>驾驶舱</b>
-            <span>按 <span className="ck-kbd">⌘K</span> 搜索主机连接，或点击右上 <b>连接管理</b> 选择主机。</span>
+            <span>按 <span className="ck-kbd">{paletteLabel}</span> 搜索主机连接，或点击右上 <b>连接管理</b> 选择主机。</span>
             <span>每个会话都会变成一个可自由拖动的浮动窗口。</span>
           </div>
         )}
@@ -532,7 +581,7 @@ export function CockpitLayout({
         {/* 状态 pill */}
         {!focusMode && focusedConn && (
           <div className="ck-pill">
-            <span className={`ck-dot${focusedConn.reconnecting ? ' warn' : ''}`} />
+            <span className={`ck-dot${focusedDotClass}`} />
             <span>{focusedConn.connection.username}@{focusedConn.connection.host}</span>
             {focusedCwd && <span style={{ color: 'var(--ck-t3)' }}>{focusedCwd}</span>}
             <span style={{ color: 'var(--ck-t3)' }}>{sessions.filter(s => s.conn.connectionId === focusConnId).length} 会话</span>
@@ -557,13 +606,15 @@ export function CockpitLayout({
               ['monitor', '系统监控', <DashboardOutlined key="i" />],
               ['files', '文件管理', <FolderOutlined key="i" />],
               ['docker', 'Docker 管理', <DockerOutlined key="i" />],
-              ['ports', '端口转发（Pro）', <LinkOutlined key="i" />],
-              ['ai', 'AI 对话（Pro）', <RobotOutlined key="i" />],
+              ['ports', '端口转发', <LinkOutlined key="i" />],
+              ['ai', 'AI 对话', <RobotOutlined key="i" />],
             ] as const).map(([tab, label, icon]) => (
               <button
                 key={tab}
                 className={`ck-icon-btn${drawer.open && drawer.tab === tab ? ' on' : ''}`}
                 title={label}
+                aria-label={label}
+                aria-pressed={drawer.open && drawer.tab === tab}
                 onClick={() => openDrawerTab(tab)}
                 onMouseEnter={tab === 'docker' && focusConnId ? () => { void prefetchContainers(focusConnId).catch(() => {}) } : undefined}
               >
@@ -574,6 +625,8 @@ export function CockpitLayout({
             <button
               className={`ck-icon-btn${pageOverlay === 'transfers' ? ' on' : ''}`}
               title="传输管理"
+              aria-label="传输管理"
+              aria-pressed={pageOverlay === 'transfers'}
               onClick={() => setPageOverlay(v => (v === 'transfers' ? null : 'transfers'))}
             >
               <SwapOutlined style={{ fontSize: 14 }} />
@@ -584,6 +637,8 @@ export function CockpitLayout({
             <button
               className={`ck-icon-btn${pageOverlay === 'logs' ? ' on' : ''}`}
               title="MCP 日志"
+              aria-label="MCP 日志"
+              aria-pressed={pageOverlay === 'logs'}
               onClick={() => setPageOverlay(v => (v === 'logs' ? null : 'logs'))}
             >
               <FileTextOutlined style={{ fontSize: 14 }} />
@@ -652,9 +707,9 @@ export function CockpitLayout({
             >
               {formatSearchResult(searchResult, searchTargetKey ?? undefined)}
             </span>
-            <button className="ck-snav" title="上一个（Shift+Enter）" onClick={() => doSearch('prev')}><UpOutlined style={{ fontSize: 10 }} /></button>
-            <button className="ck-snav" title="下一个（Enter）" onClick={() => doSearch('next')}><DownOutlined style={{ fontSize: 10 }} /></button>
-            <button className="ck-snav" title="关闭（Esc）" onClick={closeSearch}><CloseOutlined style={{ fontSize: 10 }} /></button>
+            <button className="ck-snav" title="上一个（Shift+Enter）" aria-label="上一个匹配" onClick={() => doSearch('prev')}><UpOutlined style={{ fontSize: 10 }} /></button>
+            <button className="ck-snav" title="下一个（Enter）" aria-label="下一个匹配" onClick={() => doSearch('next')}><DownOutlined style={{ fontSize: 10 }} /></button>
+            <button className="ck-snav" title="关闭（Esc）" aria-label="关闭搜索" onClick={closeSearch}><CloseOutlined style={{ fontSize: 10 }} /></button>
           </div>
         )}
       </div>

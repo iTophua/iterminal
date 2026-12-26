@@ -22,24 +22,59 @@ export interface QuickCommandItem {
   autoEnter: boolean
 }
 
-const DEFAULT_COMMANDS: QuickCommandItem[] = [
+// 默认快捷命令按「目标会话」的平台给，而不是本机：
+// 快捷命令条把命令发到当前活动的终端会话，绝大多数是远端 SSH（Linux/macOS），与客户端跑在
+// 哪个系统无关。只有本机的 Windows 本地终端才是 PowerShell。
+// POSIX 一套里 Linux / macOS 的差异命令带回退。
+const POSIX_DEFAULT_COMMANDS: QuickCommandItem[] = [
   { id: 'qc-ll', label: 'll', command: 'ls -lah', autoEnter: true },
   { id: 'qc-df', label: '磁盘', command: 'df -h', autoEnter: true },
-  { id: 'qc-mem', label: '内存', command: 'free -h', autoEnter: true },
+  { id: 'qc-mem', label: '内存', command: 'free -h 2>/dev/null || vm_stat', autoEnter: true },
   { id: 'qc-docker', label: '容器', command: 'docker ps', autoEnter: true },
-  { id: 'qc-ports', label: '端口', command: 'ss -tulpn', autoEnter: true },
+  { id: 'qc-ports', label: '端口', command: 'ss -tulpn 2>/dev/null || lsof -iTCP -sTCP:LISTEN -nP', autoEnter: true },
 ]
 
+const WINDOWS_DEFAULT_COMMANDS: QuickCommandItem[] = [
+  { id: 'qc-ll', label: '目录', command: 'Get-ChildItem', autoEnter: true },
+  { id: 'qc-df', label: '磁盘', command: 'Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free -AutoSize', autoEnter: true },
+  { id: 'qc-mem', label: '内存', command: "Get-CimInstance Win32_OperatingSystem | Select-Object @{n='Total(MB)';e={[math]::Round($_.TotalVisibleMemorySize/1KB)}},@{n='Free(MB)';e={[math]::Round($_.FreePhysicalMemory/1KB)}}", autoEnter: true },
+  { id: 'qc-docker', label: '容器', command: 'docker ps', autoEnter: true },
+  { id: 'qc-ports', label: '端口', command: 'Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Format-Table LocalAddress,LocalPort,OwningProcess -AutoSize', autoEnter: true },
+]
+
+/** 仅当目标是「本机 Windows 本地终端」时为 true；远端 SSH 一律按 POSIX 处理 */
+export function isWindowsLocalTerminalTarget(
+  connectionId: string | null | undefined,
+  platform?: string,
+): boolean {
+  // 本地终端的连接 id 以 local- 开头（见 open_local_shell）
+  if (!connectionId || !connectionId.startsWith('local-')) return false
+  const value = platform ?? (typeof navigator !== 'undefined' ? navigator.platform : '')
+  return /win/i.test(value)
+}
+
+/**
+ * 取默认快捷命令；返回新数组，调用方可安全修改。
+ *
+ * @param targetPlatform 目标会话的平台。不传 = 远端 SSH / 未知 → POSIX（主场景）。
+ *   只有明确是本机 Windows 本地终端时才传 Windows 平台串（见 isWindowsLocalTerminalTarget）。
+ */
+export function getDefaultCommands(targetPlatform?: string): QuickCommandItem[] {
+  const list = targetPlatform && /win/i.test(targetPlatform) ? WINDOWS_DEFAULT_COMMANDS : POSIX_DEFAULT_COMMANDS
+  return list.map(item => ({ ...item }))
+}
+
+/** 首次使用（无已保存条目）时的默认集：命令发给远端服务器，一律 POSIX，与本机平台无关 */
 function loadCommands(): QuickCommandItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return DEFAULT_COMMANDS
+    if (!raw) return getDefaultCommands()
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed)) return parsed
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_COMMANDS
+  return getDefaultCommands()
 }
 
 function loadCollapsed(): boolean {
@@ -52,9 +87,11 @@ function loadCollapsed(): boolean {
 
 interface QuickCommandBarProps {
   onSend: (command: string, autoEnter: boolean) => void
+  /** 当前活动连接 id：用来判断「恢复默认」该给远端 POSIX 集还是本机 Windows PowerShell 集 */
+  activeConnectionId?: string | null
 }
 
-export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
+export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarProps) {
   const [commands, setCommands] = useState<QuickCommandItem[]>(loadCommands)
   const [collapsed, setCollapsed] = useState<boolean>(loadCollapsed)
   const [modalOpen, setModalOpen] = useState(false)
@@ -122,7 +159,8 @@ export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
   }
 
   const handleResetDefaults = () => {
-    setCommands(DEFAULT_COMMANDS)
+    // 按命令实际发往的会话选默认集：只有本机 Windows 本地终端用 PowerShell，其余（远端 SSH）用 POSIX
+    setCommands(getDefaultCommands(isWindowsLocalTerminalTarget(activeConnectionId) ? 'Win32' : undefined))
   }
 
   return (
@@ -145,6 +183,8 @@ export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
           <button
             type="button"
             className="quick-cmd-toggle"
+            aria-label={collapsed ? '展开快捷命令条' : '收起快捷命令条'}
+            aria-expanded={!collapsed}
             onClick={() => setCollapsed(v => !v)}
           >
             <ThunderboltOutlined style={{ fontSize: 11, color: 'var(--color-primary)' }} />
@@ -188,16 +228,36 @@ export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
                       <span className="quick-cmd-chip-actions">
                         <EditOutlined
                           className="quick-cmd-chip-icon"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`编辑快捷命令 ${item.label}`}
                           onClick={(e) => {
                             e.stopPropagation()
                             openEditModal(item)
                           }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              openEditModal(item)
+                            }
+                          }}
                         />
                         <CloseOutlined
                           className="quick-cmd-chip-icon quick-cmd-chip-icon--danger"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`删除快捷命令 ${item.label}`}
                           onClick={(e) => {
                             e.stopPropagation()
                             handleRemove(item.id)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              handleRemove(item.id)
+                            }
                           }}
                         />
                       </span>
@@ -213,6 +273,7 @@ export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
                   <Button
                     type="text"
                     size="small"
+                    aria-label="恢复默认快捷命令"
                     icon={<UndoOutlined style={{ fontSize: 11 }} />}
                     onClick={handleResetDefaults}
                     style={{ width: 22, height: 22, padding: 0, color: 'var(--color-text-tertiary)' }}
@@ -223,6 +284,7 @@ export function QuickCommandBar({ onSend }: QuickCommandBarProps) {
                 <Button
                   type="text"
                   size="small"
+                  aria-label="添加快捷命令"
                   icon={<PlusOutlined style={{ fontSize: 11 }} />}
                   onClick={openAddModal}
                   style={{ width: 22, height: 22, padding: 0 }}

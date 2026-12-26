@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Button, Tooltip } from 'antd'
 import {
   DashboardOutlined,
@@ -9,6 +10,7 @@ import {
   RobotOutlined,
   DockerOutlined,
 } from '@ant-design/icons'
+import '../pages/terminal/components/right-sidebar.css'
 
 interface RightSidebarProps {
   connectionId: string | null
@@ -32,6 +34,36 @@ interface RightSidebarProps {
   /** 悬停 Docker 图标时预取容器列表，首次打开更快 */
   onDockerPrefetch?: () => void
   onFullscreenToggle?: () => void
+}
+
+/** 右侧工具栏的图标按钮：统一 aria-label / aria-pressed，深色下静止也清晰可辨 */
+function SidebarButton({
+  label,
+  active,
+  icon,
+  onClick,
+  onMouseEnter,
+}: {
+  label: string
+  active: boolean
+  icon: ReactNode
+  onClick: () => void
+  onMouseEnter?: () => void
+}) {
+  return (
+    <Tooltip title={label} placement="left">
+      <Button
+        type="text"
+        size="small"
+        className={`right-sidebar-btn${active ? ' is-active' : ''}`}
+        icon={icon}
+        aria-label={label}
+        aria-pressed={active}
+        onClick={onClick}
+        onMouseEnter={onMouseEnter}
+      />
+    </Tooltip>
+  )
 }
 
 export function RightSidebar({
@@ -78,14 +110,12 @@ export function RightSidebar({
             padding: '8px 0',
           }}
         >
-          <Tooltip title={isFullscreen ? '退出全屏' : '全屏'} placement="left">
-            <Button
-              type="text"
-              size="small"
-              icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-              onClick={onFullscreenToggle}
-            />
-          </Tooltip>
+          <SidebarButton
+            label={isFullscreen ? '退出全屏' : '全屏'}
+            active={Boolean(isFullscreen)}
+            icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            onClick={onFullscreenToggle}
+          />
         </div>
       )}
       {showFullscreen && (
@@ -110,60 +140,48 @@ export function RightSidebar({
       >
         {connectionId && (
           <>
-            <Tooltip title="系统监控" placement="left">
-              <Button
-                type={monitorVisible ? 'primary' : 'text'}
-                size="small"
-                icon={<DashboardOutlined />}
-                onClick={onMonitorToggle}
-              />
-            </Tooltip>
-            <Tooltip title="文件管理" placement="left">
-              <Button
-                type={fileManagerVisible ? 'primary' : 'text'}
-                size="small"
-                icon={<FolderOutlined />}
-                onClick={onFileManagerToggle}
-              />
-            </Tooltip>
-            <Tooltip title="Docker 管理" placement="left">
-              <Button
-                type={dockerVisible ? 'primary' : 'text'}
-                size="small"
-                icon={<DockerOutlined />}
-                onClick={onDockerToggle}
-                onMouseEnter={onDockerPrefetch}
-              />
-            </Tooltip>
+            <SidebarButton
+              label="系统监控"
+              active={monitorVisible}
+              icon={<DashboardOutlined />}
+              onClick={onMonitorToggle}
+            />
+            <SidebarButton
+              label="文件管理"
+              active={fileManagerVisible}
+              icon={<FolderOutlined />}
+              onClick={onFileManagerToggle}
+            />
+            <SidebarButton
+              label="Docker 管理"
+              active={dockerVisible}
+              icon={<DockerOutlined />}
+              onClick={onDockerToggle}
+              onMouseEnter={onDockerPrefetch}
+            />
             {snippetsEnabled && (
-              <Tooltip title="命令片段库（Pro）" placement="left">
-                <Button
-                  type={snippetsVisible ? 'primary' : 'text'}
-                  size="small"
-                  icon={<ThunderboltOutlined />}
-                  onClick={onSnippetsToggle}
-                />
-              </Tooltip>
+              <SidebarButton
+                label="命令片段库"
+                active={snippetsVisible}
+                icon={<ThunderboltOutlined />}
+                onClick={onSnippetsToggle}
+              />
             )}
             {portForwardEnabled && (
-              <Tooltip title="端口转发（Pro）" placement="left">
-                <Button
-                  type={portForwardVisible ? 'primary' : 'text'}
-                  size="small"
-                  icon={<LinkOutlined />}
-                  onClick={onPortForwardToggle}
-                />
-              </Tooltip>
+              <SidebarButton
+                label="端口转发"
+                active={portForwardVisible}
+                icon={<LinkOutlined />}
+                onClick={onPortForwardToggle}
+              />
             )}
             {aiChatEnabled && (
-              <Tooltip title="AI 对话（Pro）" placement="left">
-                <Button
-                  type={aiChatVisible ? 'primary' : 'text'}
-                  size="small"
-                  icon={<RobotOutlined />}
-                  onClick={onAiChatToggle}
-                />
-              </Tooltip>
+              <SidebarButton
+                label="AI 对话"
+                active={aiChatVisible}
+                icon={<RobotOutlined />}
+                onClick={onAiChatToggle}
+              />
             )}
           </>
         )}

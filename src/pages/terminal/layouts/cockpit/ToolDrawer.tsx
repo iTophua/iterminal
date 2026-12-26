@@ -184,7 +184,7 @@ export const ToolDrawer = React.memo(function ToolDrawer({
       )}
       <div className="ck-dr-h">
         工具
-        <button onClick={onClose} title="收起抽屉" style={{ color: 'var(--ck-t3)', display: 'flex', padding: 2 }}>
+        <button onClick={onClose} title="收起抽屉" aria-label="收起抽屉" style={{ color: 'var(--ck-t2)', display: 'flex', padding: 2 }}>
           <XOutlined style={{ fontSize: 13 }} />
         </button>
       </div>
@@ -193,6 +193,7 @@ export const ToolDrawer = React.memo(function ToolDrawer({
           <button
             key={t.key}
             className={t.key === activeTab ? 'on' : ''}
+            aria-pressed={t.key === activeTab}
             onClick={() => onTabChange(t.key)}
           >
             {t.label}

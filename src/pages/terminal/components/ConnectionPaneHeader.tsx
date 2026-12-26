@@ -67,6 +67,7 @@ export function ConnectionPaneHeader({
         <Button
           type="text"
           size="small"
+          aria-label="从分屏移除"
           icon={<MinusCircleOutlined style={{ fontSize: 11 }} />}
           onClick={(e) => { e.stopPropagation(); onRemoveFromSplit() }}
           style={{ color: 'var(--color-text-tertiary)' }}
@@ -76,6 +77,7 @@ export function ConnectionPaneHeader({
         <Button
           type="text"
           size="small"
+          aria-label="关闭连接"
           icon={<CloseOutlined style={{ fontSize: 11 }} />}
           onClick={(e) => { e.stopPropagation(); onCloseConnection() }}
           style={{ color: 'var(--color-text-tertiary)' }}

@@ -77,8 +77,11 @@ export function DraggableSessionTab({
         {title}
       </span>
       {unread > 0 && <i className="term-unread-badge" title={`${unread} 行新输出`}>{formatUnread(unread)}</i>}
-      <CloseOutlined
+      <button
+        type="button"
         className="session-tab-close"
+        aria-label={`关闭会话 ${title}`}
+        title="关闭会话"
         style={{
           marginLeft: 10,
           fontSize: 10,
@@ -86,12 +89,21 @@ export function DraggableSessionTab({
           opacity: 0.4,
           transition: 'opacity 0.2s ease',
           color: isDisconnected ? 'var(--color-warning)' : undefined,
+          background: 'transparent',
+          border: 'none',
+          padding: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          lineHeight: 1,
         }}
+        onPointerDown={e => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation()
           onClose()
         }}
-      />
+      >
+        <CloseOutlined />
+      </button>
     </span>
   )
 }

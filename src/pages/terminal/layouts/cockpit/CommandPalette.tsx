@@ -45,7 +45,7 @@ interface CommandPaletteProps {
   onToggleBroadcast: () => void
   /** 把连接移到独立窗口 */
   onDetachToNewWindow: (connectionId: string) => void
-  /** 命令片段（Pro），空数组不显示该分区 */
+  /** 命令片段，空数组不显示该分区 */
   snippets: { title: string; command: string }[]
 }
 
@@ -64,7 +64,7 @@ function fuzzyMatch(query: string, text: string): boolean {
 }
 
 /**
- * ⌘K 命令面板：主机连接 / 会话跳转 / 命令历史 / 布局与面板开关的统一入口。
+ * 命令面板（⌘K / Ctrl+K）：主机连接 / 会话跳转 / 命令历史 / 布局与面板开关的统一入口。
  */
 export function CommandPalette({
   visible,
@@ -224,13 +224,16 @@ export function CommandPalette({
     setSelectedIndex(0)
   }, [query])
 
+  // 运行指定的那一项：行点击与键盘回车都走这里，不依赖 hover 导致的 selectedIndex
+  const runAction = useCallback((item: PaletteAction) => {
+    item.run()
+    onClose()
+  }, [onClose])
+
   const runSelected = useCallback(() => {
     const item = filtered[selectedIndex]
-    if (item) {
-      item.run()
-      onClose()
-    }
-  }, [filtered, selectedIndex, onClose])
+    if (item) runAction(item)
+  }, [filtered, selectedIndex, runAction])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
@@ -268,14 +271,16 @@ export function CommandPalette({
           />
           <span className="ck-palette-esc">esc</span>
         </div>
-        <div className="ck-palette-list">
+        <div className="ck-palette-list" role="listbox" aria-label="命令面板结果">
           {filtered.map((a, i) => (
             <div
               key={a.key}
+              role="option"
+              aria-selected={i === selectedIndex}
               ref={el => { if (el && i === selectedIndex) el.scrollIntoView?.({ block: 'nearest' }) }}
               className={`ck-palette-item${i === selectedIndex ? ' sel' : ''}`}
               onMouseEnter={() => setSelectedIndex(i)}
-              onClick={runSelected}
+              onClick={() => runAction(a)}
             >
               <span className="sec">{a.section}</span>
               {a.icon ? <span className="ic">{a.icon}</span> : <span className="ic" />}

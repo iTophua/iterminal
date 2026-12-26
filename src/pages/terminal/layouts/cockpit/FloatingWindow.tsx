@@ -176,11 +176,11 @@ export const FloatingWindow = React.memo(function FloatingWindow({
           <span className="ck-bcast" title="输入广播已开启：此窗口输入会同步到其它终端">⚡</span>
         )}
         <span className="ops">
-          <button title="最小化到停靠栏" onClick={onMinimize}><MinusOutlined style={{ fontSize: 11 }} /></button>
-          <button title={geometry.zoomed ? '还原（双击标题栏）' : '最大化（双击标题栏）'} onClick={handleToggleZoom}>
+          <button type="button" title="最小化到停靠栏" aria-label="最小化到停靠栏" onClick={onMinimize}><MinusOutlined style={{ fontSize: 11 }} /></button>
+          <button type="button" title={geometry.zoomed ? '还原（双击标题栏）' : '最大化（双击标题栏）'} aria-label={geometry.zoomed ? '还原窗口' : '最大化窗口'} onClick={handleToggleZoom}>
             {geometry.zoomed ? <ShrinkOutlined style={{ fontSize: 11 }} /> : <ExpandOutlined style={{ fontSize: 11 }} />}
           </button>
-          <button title="关闭会话" onClick={onClose}><CloseOutlined style={{ fontSize: 11 }} /></button>
+          <button type="button" title="关闭会话" aria-label="关闭会话" onClick={onClose}><CloseOutlined style={{ fontSize: 11 }} /></button>
         </span>
       </div>
       <div className="ck-win-body">
@@ -209,7 +209,7 @@ export const FloatingWindow = React.memo(function FloatingWindow({
             <span>
               ⚠️ 连接已断开 {reconnecting ? `(重连中... 尝试 ${reconnectAttempt || 1})` : '— 按回车重连'}
             </span>
-            {!reconnecting && <button onClick={onReconnect}>立即重连</button>}
+            {!reconnecting && <button type="button" onClick={onReconnect}>立即重连</button>}
           </div>
         )}
         {initializing && (
@@ -219,7 +219,7 @@ export const FloatingWindow = React.memo(function FloatingWindow({
           </div>
         )}
       </div>
-      <div className="ck-rsz" onPointerDown={beginDrag('resize')} />
+      <div className="ck-rsz" role="separator" aria-label="调整窗口大小" onPointerDown={beginDrag('resize')} />
     </div>
   )
 })

@@ -82,6 +82,7 @@ import { xtermDisplayOptions } from '../utils/terminalOptions'
 import { decodeOsc52Payload, shouldAcceptOsc52 } from '../utils/terminalOsc52'
 import { useTerminalActivityStore, noteSessionOutput, bottomGapOf } from '../stores/terminalActivityStore'
 import { matchShortcut } from '../utils/shortcutUtils'
+import { paletteShortcutLabel } from './terminal/shortcutDisplay'
 import { applyXtermImePatch } from '../utils/xtermImePatch'
 import { getXtermCellMetrics, isAlternateBuffer } from '../utils/xtermMetrics'
 import { GhostTextEngine, layoutGhostLines } from '../utils/ghostTextEngine'
@@ -170,6 +171,30 @@ function getGroupClass(group: string): string {
     '测试环境': 'group-accent-test',
   }
   return map[group] || 'group-accent-default'
+}
+
+/** 终端右键菜单项：主题化的悬停 / 键盘聚焦样式，并补齐 menu 语义（键盘导航见 useContextMenu） */
+function TerminalContextMenuItem({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
+  return (
+    <div
+      role="menuitem"
+      tabIndex={-1}
+      style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8, outline: 'none' }}
+      onClick={onClick}
+      onMouseEnter={e => { e.currentTarget.style.background = 'var(--color-bg-spotlight)' }}
+      onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
+      onFocus={e => {
+        e.currentTarget.style.background = 'var(--color-bg-spotlight)'
+        e.currentTarget.style.boxShadow = 'inset 2px 0 0 var(--color-primary)'
+      }}
+      onBlur={e => {
+        e.currentTarget.style.background = 'transparent'
+        e.currentTarget.style.boxShadow = ''
+      }}
+    >
+      {children}
+    </div>
+  )
 }
 
 function Terminal({ singleConnectionMode = false }: TerminalProps) {
@@ -1787,7 +1812,12 @@ const handlePointerUp = () => {
 
       clearConnectionDisconnected(connectionId)
       disconnectHandledRef.current.delete(connectionId)
-      
+
+      // 重连走了 disconnect_ssh，后端已顺带清掉这条连接的全部端口转发（cleanup_forwards）。
+      // 终端实例是复用的、不会重跑 initTerminal，所以要在这里把勾了「连接时自动开启」的规则重新拉起；
+      // in-flight 守卫 + 与运行中列表的去重可防止并发重连时重复启动。
+      void autoStartPortForwards(connectionId)
+
       setTimeout(() => {
         sessionsWithShell.forEach(session => {
           const key = `${connectionId}_${session.id}`
@@ -2398,6 +2428,12 @@ const handlePointerUp = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (matchShortcut(e, shortcutSettings.search)) {
         e.preventDefault()
+        // 这里是 window 的 capture 监听，先于 xterm 的 textarea 执行：
+        // 截住事件，xterm 就不会把搜索键（Windows/Linux 上的 Ctrl+F → \x06）当成控制字符发给 shell。
+        // 驾驶舱的搜索由 CockpitLayout 按焦点窗口处理（避免两边对同一状态各 toggle 一次），
+        // 它自己的 capture 监听会截住事件，这里在驾驶舱模式下直接返回。
+        e.stopPropagation()
+        if (cockpitMode) return
         const activeConn = connectedConnections.find(c => c.connectionId === activeConnectionId)
         const activeSess = activeConn ? getActiveSessionInPane(activeConn.rootPane) : null
         if (activeSess) {
@@ -2524,7 +2560,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     }
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [activeConnectionId, connectedConnections, shortcutSettings, splitPane, addSessionToPane, setActiveSessionInPane, handleCloseSession, handleToggleFullscreen, message])
+  }, [activeConnectionId, connectedConnections, shortcutSettings, splitPane, addSessionToPane, setActiveSessionInPane, handleCloseSession, handleToggleFullscreen, message, cockpitMode])
 
   const handleQuickConnect = useCallback(async (conn: Connection) => {
     const isConnected = connectedConnections.some(c => c.connectionId === conn.id)
@@ -2713,33 +2749,46 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     ]
   }, [tabMenu, connectedConnections, connectionSplitActive, removeConnectionFromSplitView, clearConnectionSplitView, addConnectionToSplitView, handleCloseConnection, handleCloseConnections, handleCloseSession, handleCloseSessions])
 
-  const connectionItems = useMemo(() => connectedConnections.map(conn => ({
-    key: conn.connectionId,
-    label: (
-      <SortableTab
-        id={conn.connectionId}
-        connectionName={conn.connection.name}
-        onContextMenu={handleConnectionTabContextMenu}
-        label={
-          <span className={getGroupClass(conn.connection.group)} style={{ color: conn.disconnected ? 'var(--color-error)' : 'var(--group-accent-color, var(--color-text))', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 2px' }}>
-            {conn.disconnected && <DisconnectOutlined style={{ fontSize: 10, flexShrink: 0 }} />}
-            {conn.initializing && <Spin size="small" style={{ fontSize: 10, flexShrink: 0 }} />}
-            <ConnectionDot color={conn.connection.color} size={8} />
-            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>{conn.connection.username}@{conn.connection.host}</span>
-            {conn.reconnecting && <span style={{ fontSize: 10, opacity: 0.7, flexShrink: 0 }}>重连中...</span>}
-            <ConnectionUnreadBadge connectionId={conn.connectionId} />
-            <CloseOutlined
-              className="connection-tab-close"
-              style={{ marginLeft: 4, fontSize: 10, opacity: 0.5, transition: 'opacity 0.2s', flexShrink: 0, cursor: 'pointer' }}
-              onPointerDown={e => e.stopPropagation()}
-              onClick={e => { e.stopPropagation(); handleCloseConnection(conn.connectionId) }}
-            />
-          </span>
-        }
-      />
-    ),
-    children: <div />,
-  })), [connectedConnections, handleCloseConnection])
+  const connectionItems = useMemo(() => connectedConnections.map(conn => {
+    const customName = conn.connection.name?.trim()
+    const hostLabel = `${conn.connection.username}@${conn.connection.host}`
+    // 显示自定义连接名（区分同一用户下的多台主机），没有名字时退回 user@host
+    const tabLabel = customName || hostLabel
+    const fullTitle = `${customName ? `${customName} · ` : ''}${hostLabel}:${conn.connection.port}`
+    return {
+      key: conn.connectionId,
+      label: (
+        <SortableTab
+          id={conn.connectionId}
+          connectionName={conn.connection.name}
+          tooltip={fullTitle}
+          onContextMenu={handleConnectionTabContextMenu}
+          label={
+            <span className={getGroupClass(conn.connection.group)} style={{ color: conn.disconnected ? 'var(--color-error)' : 'var(--group-accent-color, var(--color-text))', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 2px' }}>
+              {conn.disconnected && <DisconnectOutlined style={{ fontSize: 10, flexShrink: 0 }} />}
+              {conn.initializing && <Spin size="small" style={{ fontSize: 10, flexShrink: 0 }} />}
+              <ConnectionDot color={conn.connection.color} size={8} />
+              <span title={fullTitle} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>{tabLabel}</span>
+              {conn.reconnecting && <span style={{ fontSize: 10, opacity: 0.7, flexShrink: 0 }}>重连中...</span>}
+              <ConnectionUnreadBadge connectionId={conn.connectionId} />
+              <button
+                type="button"
+                className="connection-tab-close"
+                aria-label={`关闭连接 ${customName || hostLabel}`}
+                title="关闭连接"
+                style={{ marginLeft: 4, fontSize: 10, opacity: 0.5, transition: 'opacity 0.2s', flexShrink: 0, cursor: 'pointer', background: 'transparent', border: 'none', padding: 0, color: 'inherit', display: 'inline-flex', alignItems: 'center', lineHeight: 1 }}
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); handleCloseConnection(conn.connectionId) }}
+              >
+                <CloseOutlined />
+              </button>
+            </span>
+          }
+        />
+      ),
+      children: <div />,
+    }
+  }), [connectedConnections, handleCloseConnection])
 
   /**
    * 把连接迁出为独立窗口（经典拖拽 / 驾驶舱按钮、命令面板共用）：
@@ -2940,7 +2989,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         <Suspense fallback={null}>
           <FileManagerPanel connectionId={activeConnectionId} visible hideCloseButton onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
         </Suspense>
-      ) : hint('没有活动连接，先用 ⌘K 或连接管理连接主机'),
+      ) : hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`),
       docker: activeConnectionId ? (
         <Suspense fallback={null}>
           <DockerPanel
@@ -2953,14 +3002,14 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
             } : undefined}
           />
         </Suspense>
-      ) : hint('没有活动连接，先用 ⌘K 或连接管理连接主机'),
+      ) : hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`),
       ports: !activeConnectionId
-        ? hint('没有活动连接，先用 ⌘K 或连接管理连接主机')
+        ? hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`)
         : portForwardEnabled ? (
           <Suspense fallback={null}>
             <PortForwardPanel connectionId={activeConnectionId} onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
           </Suspense>
-        ) : hint('端口转发需要 Pro 授权'),
+        ) : hint('端口转发当前不可用'),
       ai: aiEnabled ? (
         <Suspense fallback={null}>
           <AiChatPanel
@@ -2996,7 +3045,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
             }}
           />
         </Suspense>
-      ) : hint('AI 助手需要 Pro 授权'),
+      ) : hint('AI 助手当前不可用'),
     }
   }, [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, enqueueWrite, noteExternalWrite])
 
@@ -3006,6 +3055,8 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       {contextMenu.visible && createPortal(
         <div
           id="terminal-context-menu"
+          role="menu"
+          aria-label="终端右键菜单"
           style={{
             position: 'fixed',
             left: contextMenu.x,
@@ -3020,122 +3071,49 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           }}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
         >
-          <div
-            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-            onClick={handleCopy}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <CopyOutlined /> 复制
-          </div>
-          <div
-            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-            onClick={handlePaste}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <SnippetsOutlined /> 粘贴
-          </div>
-          <div
-            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-            onClick={handleSelectAll}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <CheckCircleOutlined /> 全选
-          </div>
-          <div
-            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-            onClick={handleFindFromContextMenu}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <SearchOutlined /> 查找
-          </div>
-          <div
-            style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-            onClick={handleFormatSelection}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <CodeOutlined /> 格式化查看
-          </div>
+          <TerminalContextMenuItem onClick={handleCopy}><CopyOutlined /> 复制</TerminalContextMenuItem>
+          <TerminalContextMenuItem onClick={handlePaste}><SnippetsOutlined /> 粘贴</TerminalContextMenuItem>
+          <TerminalContextMenuItem onClick={handleSelectAll}><CheckCircleOutlined /> 全选</TerminalContextMenuItem>
+          <TerminalContextMenuItem onClick={handleFindFromContextMenu}><SearchOutlined /> 查找</TerminalContextMenuItem>
+          <TerminalContextMenuItem onClick={handleFormatSelection}><CodeOutlined /> 格式化查看</TerminalContextMenuItem>
           {aiEnabled && (
-            <div
-              style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-              onClick={handleAiAnalyze}
-              onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-              onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
+            <TerminalContextMenuItem onClick={handleAiAnalyze}>
               <BulbOutlined /> AI 分析{contextMenu.sessionKey && terminalInstances.current[contextMenu.sessionKey]?.hasSelection() ? '选中内容' : ''}
-            </div>
+            </TerminalContextMenuItem>
           )}
           {aiEnabled && (
-            <div
-              style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-              onClick={handleSendToChat}
-              onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-              onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
-              <MessageOutlined /> 发送到 AI 对话
-            </div>
+            <TerminalContextMenuItem onClick={handleSendToChat}><MessageOutlined /> 发送到 AI 对话</TerminalContextMenuItem>
           )}
-          <div style={{ height: 1, background: 'var(--color-border)', margin: '3px 0' }} />
+          <div role="separator" style={{ height: 1, background: 'var(--color-border)', margin: '3px 0' }} />
           {cockpitMode ? (
             <>
-              <div
-                style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
+              <TerminalContextMenuItem
                 onClick={() => {
                   const [connId] = contextMenu.sessionKey.split('_')
                   handleCockpitNewSession(connId)
                   hideContextMenu()
                 }}
-                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
               >
                 <PlusOutlined /> 新建会话窗口
-              </div>
-              <div
-                style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
+              </TerminalContextMenuItem>
+              <TerminalContextMenuItem
                 onClick={() => {
                   const [connId] = contextMenu.sessionKey.split('_')
                   handleDetachConnectionToNewWindow(connId)
                   hideContextMenu()
                 }}
-                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
               >
                 <ExportOutlined /> 在新窗口打开（迁移全部会话）
-              </div>
+              </TerminalContextMenuItem>
             </>
           ) : isContextMenuOnSplitPanel() ? (
-            <div
-              style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-              onClick={handleCloseSplitFromContextMenu}
-            onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-bg-spotlight)'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
-              <CloseOutlined /> 关闭分屏
-            </div>
+            <TerminalContextMenuItem onClick={handleCloseSplitFromContextMenu}><CloseOutlined /> 关闭分屏</TerminalContextMenuItem>
           ) : (
             <>
-              <div
-                style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-                onClick={handleSplitHorizontalFromContextMenu}
-                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-              >
-                <BorderHorizontalOutlined /> 水平分屏
-              </div>
-              <div
-                style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8 }}
-                onClick={handleSplitVerticalFromContextMenu}
-                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-              >
-                <BorderVerticleOutlined /> 垂直分屏
-              </div>
+              <TerminalContextMenuItem onClick={handleSplitHorizontalFromContextMenu}><BorderHorizontalOutlined /> 水平分屏</TerminalContextMenuItem>
+              <TerminalContextMenuItem onClick={handleSplitVerticalFromContextMenu}><BorderVerticleOutlined /> 垂直分屏</TerminalContextMenuItem>
             </>
           )}
         </div>,
@@ -3227,7 +3205,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    color: index === historySelectedIndex ? '#fff' : 'var(--color-text)',
+                    color: index === historySelectedIndex ? 'var(--color-text-inverse)' : 'var(--color-text)',
                     flex: 1,
                   }}>
                     {item.text}
@@ -3390,7 +3368,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                     style={{ height: 32 }}
                     tabBarStyle={{ margin: 0, padding: '0 4px', background: 'transparent', minHeight: 32 }}
                     size="small"
-                    destroyInactiveTabPane={false}
+                    destroyOnHidden={false}
                   />
                 </SortableContext>
               </DndContext>
@@ -3399,6 +3377,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
               <Button
                 type="text"
                 size="small"
+                aria-label={isFullscreen ? '退出全屏' : '全屏'}
                 icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
                 onClick={() => handleToggleFullscreen('')}
                 style={{ color: 'var(--color-text-tertiary)' }}
@@ -3477,6 +3456,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           )}
         </div>
         <QuickCommandBar
+          activeConnectionId={activeConnectionId}
           onSend={(cmd, autoEnter) => {
             const conn = connectedConnections.find(c => c.connectionId === activeConnectionId)
             if (!conn || !activeConnectionId) return

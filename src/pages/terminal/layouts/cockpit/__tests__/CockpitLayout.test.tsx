@@ -14,7 +14,7 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 }
 
 import { CockpitLayout } from '../CockpitLayout'
-import { useTerminalStore, type Connection, type SplitPane } from '../../../../../stores/terminalStore'
+import { DEFAULT_SHORTCUT_SETTINGS, useTerminalStore, type Connection, type SplitPane } from '../../../../../stores/terminalStore'
 import { useTransferStore } from '../../../../../stores/transferStore'
 
 // 传输管理 / MCP 日志是整页组件（Tauri invoke、antd App 上下文），
@@ -62,7 +62,7 @@ describe('CockpitLayout', () => {
           broadcastEnabled={false}
           terminalRefs={{ current: {} }}
           ghostTextElementsRef={{ current: {} }}
-          terminalInstances={{ current: {} }}
+          terminalInstances={(props.terminalInstances as any) ?? { current: {} }}
           searchAddons={{ current: {} }}
           enqueueWrite={noop}
           drawer={drawer}
@@ -73,10 +73,10 @@ describe('CockpitLayout', () => {
           onHostClick={noop}
           onNewSession={noop}
           onDetachToNewWindow={noop}
-          activeSearchSessionKey={null}
-          setActiveSearchSessionKey={noop}
-          searchText=""
-          setSearchText={noop}
+          activeSearchSessionKey={(props.activeSearchSessionKey as any) ?? null}
+          setActiveSearchSessionKey={(props.setActiveSearchSessionKey as any) ?? noop}
+          searchText={(props.searchText as string) ?? ''}
+          setSearchText={(props.setSearchText as any) ?? noop}
           searchMode="normal"
           setSearchMode={noop}
           searchResult={null}
@@ -86,15 +86,19 @@ describe('CockpitLayout', () => {
     )
   }
 
-  function setup(connected: ReturnType<typeof makeConn>[] = [], all: Connection[] = []) {
+  function setup(
+    connected: ReturnType<typeof makeConn>[] = [],
+    all: Connection[] = [],
+    overrides: Record<string, unknown> = {},
+  ) {
     return render(
-      <Harness connectedConnections={connected} allConnections={all} />
+      <Harness connectedConnections={connected} allConnections={all} {...overrides} />
     )
   }
 
 
   beforeEach(() => {
-    useTerminalStore.setState({ cockpitFocusKey: null, cockpitWindowGeometry: {}, cockpitTheme: 'force' })
+    useTerminalStore.setState({ cockpitFocusKey: null, cockpitWindowGeometry: {}, cockpitTheme: 'force', shortcutSettings: DEFAULT_SHORTCUT_SETTINGS })
     useTransferStore.setState({ transferringCount: 0 })
     window.localStorage.clear()
   })
@@ -181,10 +185,89 @@ describe('CockpitLayout', () => {
   it('命令面板可打开 MCP 日志浮层', () => {
     setup([])
     fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
-    // 面板条目靠 mouseenter 选中、click 执行选中项——需先悬停再点击
+    // 悬停选中后再点击（旧路径），仍然可执行
     const item = screen.getByText('打开 MCP 日志').closest('.ck-palette-item') as HTMLElement
     fireEvent.mouseEnter(item)
     fireEvent.click(item)
     expect(screen.getByText('MCP 日志', { selector: '.ck-manage-h b' })).toBeInTheDocument()
+  })
+
+  it('点击命令面板条目直接执行被点击的那一项，不依赖先悬停选中', () => {
+    setup([])
+    fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
+    // 不 mouseEnter：旧实现在这里会执行 filtered[0]（输入广播），而不是被点的这一项
+    fireEvent.click(screen.getByText('打开 MCP 日志').closest('.ck-palette-item') as HTMLElement)
+    expect(screen.getByText('MCP 日志', { selector: '.ck-manage-h b' })).toBeInTheDocument()
+  })
+
+  it('Esc 关闭命令面板后把键盘焦点还回焦点终端', () => {
+    const conn = makeConn('web', 'Web 服务器')
+    const focus = vi.fn()
+    setup([conn] as any, [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
+    fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
+    fireEvent.keyDown(screen.getByPlaceholderText(/连接主机/), { key: 'Escape' })
+    expect(document.querySelector('.ck-palette')).toBeNull()
+    expect(focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('命令面板打开页面浮层时不把焦点抢回终端', () => {
+    const conn = makeConn('web', 'Web 服务器')
+    const focus = vi.fn()
+    setup([conn] as any, [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
+    fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
+    fireEvent.click(screen.getByText('打开 MCP 日志').closest('.ck-palette-item') as HTMLElement)
+    expect(screen.getByText('MCP 日志', { selector: '.ck-manage-h b' })).toBeInTheDocument()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('驾驶舱搜索快捷键遵循设置，而不是写死 Cmd/Ctrl+F', () => {
+    useTerminalStore.setState({
+      shortcutSettings: { ...DEFAULT_SHORTCUT_SETTINGS, search: 'Alt+S' },
+    })
+    const setSearchKey = vi.fn()
+    setup([makeConn('web', 'Web 服务器')] as any, [], { setActiveSearchSessionKey: setSearchKey })
+    // 旧的 Cmd/Ctrl+F 不再触发
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true })
+    expect(setSearchKey).not.toHaveBeenCalled()
+    // 配置的快捷键生效
+    fireEvent.keyDown(window, { key: 's', altKey: true })
+    expect(setSearchKey).toHaveBeenCalledWith('web_web-s1')
+  })
+
+  it('快捷键提示跟随平台：非 macOS 不显示 ⌘', () => {
+    setup([])
+    const label = navigator.platform.toUpperCase().includes('MAC') ? '⌘K' : 'Ctrl+K'
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+    if (label === 'Ctrl+K') expect(screen.queryByText('⌘K')).toBeNull()
+  })
+
+  it('命令面板 / 搜索快捷键在 capture 阶段监听：xterm 截断冒泡后仍能生效', () => {
+    // xterm 对它能处理的按键（Windows/Linux 的 Ctrl+K → \x0b）会在 textarea 上 stopPropagation，
+    // 冒泡阶段的 window 监听收不到。这里核对监听确实注册在 capture 阶段。
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const view = setup([makeConn('web', 'Web 服务器')] as any)
+    const isCapture = (opts: unknown) =>
+      opts === true || (typeof opts === 'object' && opts !== null && (opts as { capture?: boolean }).capture === true)
+    try {
+      const registered = addSpy.mock.calls.filter(([type]) => type === 'keydown')
+      expect(registered.length).toBeGreaterThan(0)
+      for (const call of registered) expect(isCapture(call[2])).toBe(true)
+      view.unmount()
+      const removed = removeSpy.mock.calls.filter(([type]) => type === 'keydown')
+      expect(removed.length).toBe(registered.length)
+      // 卸载时用同样的 capture 标记移除，否则监听会泄漏
+      for (const call of removed) expect(isCapture(call[2])).toBe(true)
+    } finally {
+      addSpy.mockRestore()
+      removeSpy.mockRestore()
+    }
+  })
+
+  it('断开的焦点连接圆点显示 disconnected 状态', () => {
+    const conn = makeConn('web', 'Web 服务器') as any
+    conn.disconnected = true
+    setup([conn])
+    expect(document.querySelector('.ck-dot.disconnected')).toBeInTheDocument()
   })
 })

@@ -11,9 +11,9 @@ import {
   ToolOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
-import type { ShortcutSettings } from '../../../stores/terminalStore'
+import { formatShortcutForDisplay, type ShortcutSettings } from '../../../stores/terminalStore'
 import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../utils/terminalSearch'
 
 interface PaneToolbarProps {
@@ -40,6 +40,45 @@ interface PaneToolbarProps {
   onToggleBroadcast: () => void
 }
 
+/** 工具栏图标按钮：Tooltip + 原生可聚焦 button，带 aria-label / aria-pressed */
+function ToolbarButton({
+  label,
+  onClick,
+  active,
+  children,
+}: {
+  label: string
+  onClick: () => void
+  active?: boolean
+  children: ReactNode
+}) {
+  return (
+    <Tooltip title={label}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        onClick={onClick}
+        style={{
+          color: active ? 'var(--color-primary)' : 'var(--color-text-secondary)',
+          cursor: 'pointer',
+          padding: '2px 4px',
+          fontSize: 12,
+          background: 'transparent',
+          border: 'none',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          lineHeight: 1,
+          borderRadius: 2,
+        }}
+      >
+        {children}
+      </button>
+    </Tooltip>
+  )
+}
+
 export function PaneToolbar({
   sessionKey,
   shortcutSettings,
@@ -62,6 +101,7 @@ export function PaneToolbar({
   onToggleBroadcast,
 }: PaneToolbarProps) {
   const [isHovered, setIsHovered] = useState(false)
+  const toolbarRef = useRef<HTMLDivElement>(null)
 
   // 高亮全部匹配并跳到下一个 / 上一个。textOverride 给「输入时即搜」用：那时 state 还没更新
   const handleSearch = useCallback((direction: 'next' | 'prev', textOverride?: string, modeOverride?: 'normal' | 'regex' | 'wholeWord') => {
@@ -71,7 +111,8 @@ export function PaneToolbar({
   const showToolbar = isHovered || searchVisible
 
   return (
-    <div 
+    <div
+      ref={toolbarRef}
       style={{ 
         position: 'absolute', 
         top: 4, 
@@ -85,12 +126,21 @@ export function PaneToolbar({
       onMouseLeave={() => !searchVisible && setIsHovered(false)}
     >
       {!showToolbar && (
-        <div
+        <button
+          type="button"
+          aria-label="显示终端工具栏"
+          title="显示终端工具栏"
+          onClick={() => {
+            setIsHovered(true)
+            // 键盘激活后把焦点交给工具栏第一个按钮，避免按钮卸载后焦点掉回 body
+            requestAnimationFrame(() => toolbarRef.current?.querySelector<HTMLButtonElement>('button')?.focus())
+          }}
           style={{
             width: 20,
             height: 20,
             borderRadius: '50%',
             background: 'var(--color-bg-elevated)',
+            border: 'none',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -102,7 +152,7 @@ export function PaneToolbar({
           onMouseEnter={() => setIsHovered(true)}
         >
           <ToolOutlined style={{ fontSize: 10, color: 'var(--color-text-tertiary)' }} />
-        </div>
+        </button>
       )}
 
       {showToolbar && (
@@ -118,64 +168,46 @@ export function PaneToolbar({
               boxShadow: 'var(--shadow-sm)',
             }}
           >
-            <Tooltip title={`清屏 (${shortcutSettings.clearScreen})`}>
-              <span
-                style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onClear}
-              >
-                <ClearOutlined />
-              </span>
-            </Tooltip>
-            <Tooltip title="导出终端输出">
-              <span
-                style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onExport}
-              >
-                <ExportOutlined />
-              </span>
-            </Tooltip>
-            <Tooltip title="搜索">
-              <span
-                style={{ color: searchVisible ? 'var(--color-primary)' : 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onToggleSearch}
-              >
-                <SearchOutlined />
-              </span>
-            </Tooltip>
-            <Tooltip title={broadcastEnabled ? '输入广播：已开启（击键同步到所有终端）' : '输入广播：关闭'}>
-              <span
-                style={{ color: broadcastEnabled ? 'var(--color-primary)' : 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onToggleBroadcast}
-              >
-                <ThunderboltOutlined />
-              </span>
-            </Tooltip>
+            <ToolbarButton
+              label={`清屏 (${formatShortcutForDisplay(shortcutSettings.clearScreen)})`}
+              onClick={onClear}
+            >
+              <ClearOutlined />
+            </ToolbarButton>
+            <ToolbarButton label="导出终端输出" onClick={onExport}>
+              <ExportOutlined />
+            </ToolbarButton>
+            <ToolbarButton
+              label={`搜索 (${formatShortcutForDisplay(shortcutSettings.search)})`}
+              active={searchVisible}
+              onClick={onToggleSearch}
+            >
+              <SearchOutlined />
+            </ToolbarButton>
+            <ToolbarButton
+              label={broadcastEnabled ? '输入广播：已开启（击键同步到所有终端）' : '输入广播：关闭'}
+              active={broadcastEnabled}
+              onClick={onToggleBroadcast}
+            >
+              <ThunderboltOutlined />
+            </ToolbarButton>
             <div style={{ width: 1, height: 12, background: 'var(--color-border)', margin: '0 2px' }} />
-            <Tooltip title={`水平分屏 (${shortcutSettings.splitHorizontal})`}>
-              <span
-                style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onSplitHorizontal}
-              >
-                <BorderHorizontalOutlined />
-              </span>
-            </Tooltip>
-            <Tooltip title={`垂直分屏 (${shortcutSettings.splitVertical})`}>
-              <span
-                style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                onClick={onSplitVertical}
-              >
-                <BorderVerticleOutlined />
-              </span>
-            </Tooltip>
+            <ToolbarButton
+              label={`水平分屏 (${formatShortcutForDisplay(shortcutSettings.splitHorizontal)})`}
+              onClick={onSplitHorizontal}
+            >
+              <BorderHorizontalOutlined />
+            </ToolbarButton>
+            <ToolbarButton
+              label={`垂直分屏 (${formatShortcutForDisplay(shortcutSettings.splitVertical)})`}
+              onClick={onSplitVertical}
+            >
+              <BorderVerticleOutlined />
+            </ToolbarButton>
             {hasSplitPanel && onCloseSplit && (
-              <Tooltip title="关闭当前分屏">
-                <span
-                  style={{ color: 'var(--color-text-tertiary)', cursor: 'pointer', padding: '2px 4px', fontSize: 12 }}
-                  onClick={onCloseSplit}
-                >
-                  <CloseOutlined />
-                </span>
-              </Tooltip>
+              <ToolbarButton label="关闭当前分屏" onClick={onCloseSplit}>
+                <CloseOutlined />
+              </ToolbarButton>
             )}
           </div>
 
@@ -194,6 +226,7 @@ export function PaneToolbar({
               <Input
                 size="small"
                 placeholder="搜索..."
+                aria-label="搜索终端内容"
                 value={searchText}
                 onChange={(e) => {
                   onSearchTextChange(e.target.value)
@@ -202,6 +235,7 @@ export function PaneToolbar({
                   requestAnimationFrame(() => handleSearch('next', text))
                 }}
                 onPressEnter={() => handleSearch('next')}
+                onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); onToggleSearch() } }}
                 allowClear
                 style={{
                   width: 204,
@@ -216,7 +250,10 @@ export function PaneToolbar({
               <div style={{ display: 'flex', alignItems: 'center', gap: 2, justifyContent: 'space-between', height: 18 }}>
                 <div style={{ display: 'flex', gap: 2 }}>
                   <Tooltip title="普通匹配">
-                    <span
+                    <button
+                      type="button"
+                      aria-label="普通匹配"
+                      aria-pressed={searchMode === 'normal'}
                       style={{ 
                         color: searchMode === 'normal' ? 'var(--color-primary)' : 'var(--color-text-tertiary)', 
                         cursor: 'pointer', 
@@ -224,15 +261,19 @@ export function PaneToolbar({
                         fontSize: 10,
                         lineHeight: '18px',
                         background: searchMode === 'normal' ? 'var(--color-primary-bg)' : 'transparent',
+                        border: 'none',
                         borderRadius: 2,
                       }}
                       onClick={() => { onSearchModeChange('normal'); requestAnimationFrame(() => handleSearch('next', searchText, 'normal')) }}
                     >
                       Aa
-                    </span>
+                    </button>
                   </Tooltip>
                   <Tooltip title="正则匹配">
-                    <span
+                    <button
+                      type="button"
+                      aria-label="正则匹配"
+                      aria-pressed={searchMode === 'regex'}
                       style={{ 
                         color: searchMode === 'regex' ? 'var(--color-primary)' : 'var(--color-text-tertiary)', 
                         cursor: 'pointer', 
@@ -241,15 +282,19 @@ export function PaneToolbar({
                         lineHeight: '18px',
                         fontFamily: 'monospace',
                         background: searchMode === 'regex' ? 'var(--color-primary-bg)' : 'transparent',
+                        border: 'none',
                         borderRadius: 2,
                       }}
                       onClick={() => { onSearchModeChange('regex'); requestAnimationFrame(() => handleSearch('next', searchText, 'regex')) }}
                     >
                       .*
-                    </span>
+                    </button>
                   </Tooltip>
                   <Tooltip title="全词匹配">
-                    <span
+                    <button
+                      type="button"
+                      aria-label="全词匹配"
+                      aria-pressed={searchMode === 'wholeWord'}
                       style={{ 
                         color: searchMode === 'wholeWord' ? 'var(--color-primary)' : 'var(--color-text-tertiary)', 
                         cursor: 'pointer', 
@@ -258,15 +303,18 @@ export function PaneToolbar({
                         lineHeight: '18px',
                         fontFamily: 'monospace',
                         background: searchMode === 'wholeWord' ? 'var(--color-primary-bg)' : 'transparent',
+                        border: 'none',
                         borderRadius: 2,
                       }}
                       onClick={() => { onSearchModeChange('wholeWord'); requestAnimationFrame(() => handleSearch('next', searchText, 'wholeWord')) }}
                     >
                       "a"
-                    </span>
+                    </button>
                   </Tooltip>
                   <Tooltip title="一键定位报错（ERROR / FAILED / PANIC / CRASH）">
-                    <span
+                    <button
+                      type="button"
+                      aria-label="一键定位报错"
                       style={{
                         color: '#ef4444',
                         cursor: 'pointer',
@@ -275,6 +323,8 @@ export function PaneToolbar({
                         lineHeight: '18px',
                         fontWeight: 600,
                         borderRadius: 2,
+                        background: 'transparent',
+                        border: 'none',
                       }}
                       onClick={() => {
                         onSearchModeChange('regex')
@@ -283,7 +333,7 @@ export function PaneToolbar({
                       }}
                     >
                       ERR
-                    </span>
+                    </button>
                   </Tooltip>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 0 }}>
@@ -299,15 +349,33 @@ export function PaneToolbar({
                   >
                     {formatSearchResult(searchResult, sessionKey)}
                   </span>
-                  <span onClick={() => handleSearch('prev')} style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    aria-label="上一个匹配"
+                    title="上一个匹配（Shift+Enter）"
+                    onClick={() => handleSearch('prev')}
+                    style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center', background: 'transparent', border: 'none' }}
+                  >
                     <LeftOutlined style={{ fontSize: 10, color: 'var(--color-text-tertiary)' }} />
-                  </span>
-                  <span onClick={() => handleSearch('next')} style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center' }}>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="下一个匹配"
+                    title="下一个匹配（Enter）"
+                    onClick={() => handleSearch('next')}
+                    style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center', background: 'transparent', border: 'none' }}
+                  >
                     <RightOutlined style={{ fontSize: 10, color: 'var(--color-text-tertiary)' }} />
-                  </span>
-                  <span onClick={onToggleSearch} style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center' }}>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭搜索"
+                    title="关闭搜索（Esc）"
+                    onClick={onToggleSearch}
+                    style={{ cursor: 'pointer', padding: '0 4px', display: 'flex', alignItems: 'center', background: 'transparent', border: 'none' }}
+                  >
                     <CloseOutlined style={{ fontSize: 10, color: 'var(--color-text-tertiary)' }} />
-                  </span>
+                  </button>
                 </div>
               </div>
             </div>
