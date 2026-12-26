@@ -65,6 +65,12 @@ function renderPanel() {
  * 面板打开时 useFileManager 会加载两次目录：跟随终端路径的 effect（立即）和 200ms 定时器。
  * 第二次根目录加载会按「导航」逻辑清空选中项；等两次都结束再交互，避免与测试里的点击/F2 抢时序。
  */
+/**
+ * 等面板的初始目录加载落定。
+ * 初始只应请求一次：跟随 effect 在面板打开时立即加载当前路径，200ms 定时器只补它没覆盖的情况
+ * （以前两个 effect 各加载一次，第二次 isRoot 加载会清空用户刚选中的节点）。
+ * 这里同时守住「不再重复请求」：若回到双加载，toBe(1) 会失败。
+ */
 async function settleInitialLoads() {
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -72,8 +78,11 @@ async function settleInitialLoads() {
   await waitFor(() => {
     expect(
       mockInvoke.mock.calls.filter(call => call[0] === 'list_directory').length,
-    ).toBeGreaterThanOrEqual(2)
+    ).toBeGreaterThanOrEqual(1)
   }, { timeout: 5000 })
+  expect(
+    mockInvoke.mock.calls.filter(call => call[0] === 'list_directory').length,
+  ).toBe(1)
 }
 
 describe('FileManagerPanel 键盘快捷键集成', () => {

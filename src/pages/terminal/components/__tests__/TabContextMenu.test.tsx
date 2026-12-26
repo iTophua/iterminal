@@ -51,6 +51,36 @@ describe('TabContextMenu 键盘操作', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  it('Enter 触发后把焦点还给菜单打开前的元素', async () => {
+    // 打开前焦点在一个按钮上；菜单项被触发并卸载后，焦点不能丢在已移除的菜单项上
+    const onPick = vi.fn()
+    const HarnessWithTrigger = () => {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>触发右键菜单的标签</button>
+          <TabContextMenu
+            x={10}
+            y={10}
+            visible={open}
+            items={[{ key: 'one', label: '第一项', onClick: onPick }]}
+            onClose={() => setOpen(false)}
+          />
+        </>
+      )
+    }
+    render(<HarnessWithTrigger />)
+    const trigger = screen.getByRole('button', { name: '触发右键菜单的标签' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('menuitem'))
+
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Enter' })
+    expect(onPick).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
   it('Escape 关闭菜单', async () => {
     const onClose = vi.fn()
     render(<Harness onPick={vi.fn()} onClose={onClose} />)

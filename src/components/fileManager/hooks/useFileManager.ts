@@ -155,10 +155,24 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
     currentPathRef.current = currentPath
   }, [loadDirectory, currentPath])
 
+  // 记录"上次跟随终端 cd 跳转到的路径"，仅在跟随 effect 实际加载后更新。
+  // 不能用 currentPathRef 做比较基准——它会在每次渲染同步成最新 currentPath，
+  // 导致跟随 effect 执行时 newPath === currentPathRef.current 永远成立而被短路，
+  // 终端 cd 后面板不跳转。
+  const lastFollowedPathRef = useRef<string | null>(null)
+
   useEffect(() => {
     if (visible && connectionId) {
       const timer = setTimeout(() => {
         const path = currentPathRef.current
+        // 下面的跟随 effect 在面板打开时已经立即加载过当前路径；
+        // 这里只补它没覆盖的情况（例如跟随 effect 因路径未变而短路），避免同一目录请求两次。
+        // 第二次 isRoot 加载会清空用户刚选中的节点，也是之前测试要「等两次初始加载」的根因。
+        if (lastFollowedPathRef.current === path) {
+          setPathInput(path)
+          setSelectedKeys([path])
+          return
+        }
         loadDirectoryRef.current(path, true)
         setPathInput(path)
         setSelectedKeys([path])
@@ -166,12 +180,6 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
       return () => clearTimeout(timer)
     }
   }, [visible, connectionId])
-
-  // 记录"上次跟随终端 cd 跳转到的路径"，仅在跟随 effect 实际加载后更新。
-  // 不能用 currentPathRef 做比较基准——它会在每次渲染同步成最新 currentPath，
-  // 导致跟随 effect 执行时 newPath === currentPathRef.current 永远成立而被短路，
-  // 终端 cd 后面板不跳转。
-  const lastFollowedPathRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!visible || !connectionId) return

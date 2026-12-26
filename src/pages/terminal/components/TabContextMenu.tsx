@@ -71,15 +71,21 @@ export function TabContextMenu({
     const handleKeyDown = (e: KeyboardEvent) => {
       const menu = menuRef.current
       if (!menu) return
+      // 关闭并把焦点还给菜单打开前的元素（仍在 DOM 里的话）。
+      // Esc / Enter / Tab 三条关闭路径都要还焦点：Enter 触发菜单项后若不还，
+      // 焦点会落在已被移除的菜单项上，键盘用户下一次按键没有落点。
+      const closeAndRestoreFocus = () => {
+        onCloseRef.current()
+        if (previousFocus?.isConnected) previousFocus.focus()
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
-        onCloseRef.current()
-        if (previousFocus?.isConnected) previousFocus.focus()
+        closeAndRestoreFocus()
         return
       }
       if (e.key === 'Tab') {
-        onCloseRef.current()
+        closeAndRestoreFocus()
         return
       }
       const enabledItems = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])'))
@@ -99,7 +105,10 @@ export function TabContextMenu({
       if ((e.key === 'Enter' || e.key === ' ') && activeIndex >= 0) {
         e.preventDefault()
         e.stopPropagation()
-        enabledItems[activeIndex].click()
+        const item = enabledItems[activeIndex]
+        // 先还焦点再触发动作：菜单项的 click 可能让菜单卸载，之后再 focus 就找不到落点
+        closeAndRestoreFocus()
+        item.click()
       }
     }
     // 捕获阶段监听，先于其它元素的 mousedown 处理（如终端选中）
