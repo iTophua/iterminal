@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState, useMemo } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from 'react'
 import { Tabs, App, Button, Tooltip, Input, Modal, List, Popconfirm, Spin } from 'antd'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
@@ -197,6 +197,19 @@ function TerminalContextMenuItem({ children, onClick }: { children: React.ReactN
   )
 }
 
+/** shell-output 事件载荷：正常是输出文本；输出流结束时后端发 { eof: true } */
+type ShellOutputPayload = string | { eof: true }
+
+/** FitAddon.fit() 在终端未挂载到 DOM 或尺寸为 0 时会抛错；批量适配时单个失败不应影响其余终端 */
+function fitQuietly(addon: FitAddon | undefined): void {
+  if (!addon) return
+  try {
+    addon.fit()
+  } catch {
+    // 终端尚未挂载或容器尺寸为 0：没有可适配的尺寸，跳过
+  }
+}
+
 function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const { message } = App.useApp()
   const navigate = useNavigate()
@@ -217,6 +230,9 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const [aiInitialText, setAiInitialText] = useState('')
   // AI 对话面板预填文本（终端右键「发送到 AI 对话」）
   const [aiChatInitialText, setAiChatInitialText] = useState('')
+  // 驾驶舱工具抽屉状态。声明在会话初始化 effect 之前：终端里的文件路径链接会直接打开它，
+  // 抽屉内各面板的关闭按钮也经它关闭
+  const [cockpitDrawer, setCockpitDrawer] = useState<{ open: boolean; tab: CockpitDrawerTab }>({ open: false, tab: 'monitor' })
   // 选中内容格式化查看弹窗
   const [formatViewerText, setFormatViewerText] = useState<string | null>(null)
   // Shell 集成（OSC 133）：最近一条命令的执行耗时与退出码轻提示；
@@ -275,7 +291,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const refreshRecentConnections = useTerminalStore(s => s.refreshRecentConnections)
 
   useEffect(() => {
-    refreshRecentConnections()
+    void refreshRecentConnections()
   }, [refreshRecentConnections])
 
   const terminalRefs = useRef<{ [key: string]: HTMLDivElement | null }>({})
@@ -352,7 +368,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
       settings.sessionLogDir,
       { name: connection?.name ?? connId, host: connection?.host ?? '', port: connection?.port ?? 22, user: connection?.username ?? '' },
       error => {
-        console.debug('[SessionLog] 写入失败，已停止记录', error)
+        console.warn('[SessionLog] 写入失败，已停止记录', error)
         messageRef.current.warning('会话日志写入失败，已停止记录，请检查日志目录')
       },
     )
@@ -552,7 +568,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
 
   const showHistoryModal = useCallback((key: string) => {
     const [connId] = key.split('_')
-    loadHistory(connId)
+    void loadHistory(connId)
     setHistoryModalKey(key)
     setHistoryModalVisible(true)
     setHistorySearchText('')
@@ -575,6 +591,9 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
       })
     }
   }, [historyModalKey])
+
+  // 快捷键帮助浮层
+  const [shortcutHelpVisible, setShortcutHelpVisible] = useState(false)
 
   const toggleShortcutHelp = useCallback(() => {
     setShortcutHelpVisible(prev => !prev)
@@ -635,6 +654,12 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     handleContextMenu,
     hideContextMenu,
   } = useContextMenu()
+  // 「AI 分析选中内容」的文案取决于右键那一刻有没有选区：在事件里读终端实例并记下来，渲染时不读 ref
+  const [contextMenuHasSelection, setContextMenuHasSelection] = useState(false)
+  const openContextMenu = useCallback((e: React.MouseEvent, sessionKey: string) => {
+    setContextMenuHasSelection(terminalInstances.current[sessionKey]?.hasSelection() ?? false)
+    handleContextMenu(e, sessionKey)
+  }, [handleContextMenu])
 
   const [searchText, setSearchText] = useState('')
   const [searchMode, setSearchMode] = useState<'normal' | 'regex' | 'wholeWord'>('normal')
@@ -651,7 +676,6 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     }
     if (!keep) setSearchResult(null)
   }, [activeSearchSessionKey, searchText])
-  const [shortcutHelpVisible, setShortcutHelpVisible] = useState(false)
 
   const {
     monitorVisible,
@@ -693,8 +717,11 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const [fileManagerDualPane, setFileManagerDualPane] = useState(false)
   const [fileManagerExpanded, setFileManagerExpanded] = useState(false)
   const [dualPaneWidth, setDualPaneWidth] = useState(700)
+  // 拖拽中的 mousemove 读 ref；提交后同步，事件处理器读到的总是已提交的值
   const dualPaneWidthRef = useRef(dualPaneWidth)
-  dualPaneWidthRef.current = dualPaneWidth
+  useLayoutEffect(() => {
+    dualPaneWidthRef.current = dualPaneWidth
+  }, [dualPaneWidth])
 
   useEffect(() => {
     const onDualPane = (e: Event) => {
@@ -713,7 +740,9 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const [aiResizing, setAiResizing] = useState(false)
   const aiResizingRef = useRef(false)
   const aiPanelWidthRef = useRef(aiPanelWidth)
-  aiPanelWidthRef.current = aiPanelWidth
+  useLayoutEffect(() => {
+    aiPanelWidthRef.current = aiPanelWidth
+  }, [aiPanelWidth])
 
   const startDualPaneResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
@@ -918,6 +947,7 @@ const handlePointerUp = () => {
     .join('|')
   const visibleSessions = useMemo(
     () => renderedConnections.flatMap(c => getVisibleSessions(c.rootPane)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 故意以会话签名（连接_会话_shellId）为依赖：结果只在可见会话集合变化时才换新引用，下游的初始化 effect 不会被连接状态的其它变化反复触发
     [visibleSessionsKey]
   )
   const activeSessionsSig = useMemo(
@@ -934,7 +964,7 @@ const handlePointerUp = () => {
       return pane.id
     }
     return renderedConnections.map(c => getKey(c.rootPane)).join('||')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- renderedConnections 是每帧新建的派生数组，不能直接做依赖；它引用的连接列表 / 分屏列表 / 活动连接都已在依赖里，可见会话变化由 visibleSessionsKey 覆盖
   }, [visibleSessionsKey, connectionSplitActive, connectionSplitIds, activeConnectionId, connectedConnections])
   
   useEffect(() => {
@@ -976,14 +1006,10 @@ const handlePointerUp = () => {
     const structureKey = getStructureKey(activeConnection.rootPane)
     if (paneStructureRef.current && paneStructureRef.current !== structureKey) {
       const timer1 = setTimeout(() => {
-        Object.values(fitAddons.current).forEach(addon => {
-          try { addon?.fit() } catch {}
-        })
+        Object.values(fitAddons.current).forEach(fitQuietly)
       }, 100)
       const timer2 = setTimeout(() => {
-        Object.values(fitAddons.current).forEach(addon => {
-          try { addon?.fit() } catch {}
-        })
+        Object.values(fitAddons.current).forEach(fitQuietly)
       }, 300)
       return () => {
         clearTimeout(timer1)
@@ -1007,7 +1033,7 @@ const handlePointerUp = () => {
     writeDrainingRef.current[key] = true
 
     // 用微任务延迟一拍启动 drain，使同一同步执行栈内的连续 enqueue 合并成一次 invoke
-    Promise.resolve().then(async () => {
+    void Promise.resolve().then(async () => {
       try {
         // 串行 drain：上一批写完再写下一批，期间到达的输入累积进队列
         while (true) {
@@ -1033,6 +1059,154 @@ const handlePointerUp = () => {
   useEffect(() => {
     enqueueWriteRef.current = enqueueWrite
   }, [enqueueWrite])
+
+  // ===== 断开 / 重连 =====
+  // 放在会话初始化 effect 之前：终端的 onData 回调在初始化时捕获 handleReconnect，断开后按回车即调用
+  const reconnectTimersRef = useRef<{ [key: string]: ReturnType<typeof setTimeout> }>({})
+
+  const getReconnectDelay = useCallback((attempt: number): number => {
+    if (attempt === 1) return 3000
+    if (attempt === 2) return 10000
+    if (attempt === 3) return 20000
+    if (attempt === 4) return 30000
+    if (attempt === 5) return 45000
+    return 60000
+  }, [])
+
+  const disconnectHandledRef = useRef<Set<string>>(new Set())
+  // 主机密钥没获信任的连接不再自动重连：否则每次重试都会再弹一次确认框。
+  // 用户手动点重连时解除，重新给一次确认机会
+  const reconnectBlockedRef = useRef<Set<string>>(new Set())
+
+  const handleReconnect = useCallback(async (connectionId: string, isManual: boolean = true) => {
+    // 从 ref 取最新的连接状态：终端的 onData 回调在会话初始化时就捕获了本函数，
+    // 若闭包住 connectedConnections，断线前新开的会话不在那份快照里，回车重连时就会被漏掉
+    const conn = connectedConnectionsRef.current.find(c => c.connectionId === connectionId)
+    if (!conn || conn.reconnecting) return
+
+    if (isManual) reconnectBlockedRef.current.delete(connectionId)
+    setConnectionReconnecting(connectionId, true)
+
+    const sessions = getAllSessions(conn.rootPane)
+    const sessionsWithShell = sessions.filter(s => s.shellId)
+
+    try {
+      await invoke('disconnect_ssh', { id: connectionId }).catch(() => {})
+
+      // store 里没凭据时（如 MCP 建连早期版本留下的连接对象），从保存的连接里找回，
+      // 否则后端报"未提供认证信息"
+      let params = toSSHConnection(conn.connection)
+      if (!params.password && !params.key_file && !params.auth_method) {
+        try {
+          const { getConnections } = await import('../services/database')
+          const all = await getConnections()
+          const saved =
+            all.find(c => c.id === connectionId) ||
+            all.find(c => c.host === conn.connection.host && c.port === conn.connection.port && c.username === conn.connection.username)
+          if (saved) params = toSSHConnection(saved)
+        } catch {
+          // 查询失败则按原样尝试（保持旧行为）
+        }
+      }
+
+      await connectSsh(connectionId, params)
+
+      for (const session of sessionsWithShell) {
+        const key = `${connectionId}_${session.id}`
+
+        if (unlistenersRef.current[key]) {
+          unlistenersRef.current[key]()
+          delete unlistenersRef.current[key]
+        }
+        if (session.shellId) {
+          await invoke('close_shell', { id: session.shellId }).catch(() => {})
+        }
+
+        const newShellId = await invoke<string>('get_shell', { id: connectionId })
+        updateSessionShellId(connectionId, session.id, newShellId)
+        shellIdsRef.current[key] = newShellId
+
+        const eventName = `shell-output-${newShellId}`
+        const unlisten = await listen<ShellOutputPayload>(eventName, (event) => {
+          const term = terminalInstances.current[key]
+          if (term && event.payload) {
+            // 对象载荷只有流结束的 { eof: true }：表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
+            if (typeof event.payload === 'object') {
+              const held = takeHeldTableText(term)
+              if (held) term.write(held)
+              return
+            }
+
+            const renderPayload =
+              typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
+                ? highlightTerminalChunk(event.payload, undefined, term)
+                : event.payload
+            term.write(renderPayload)
+
+            if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
+            const tracker = commandTrackersRef.current[key]
+            if (tracker && typeof event.payload === 'string') {
+              const result = tracker.processOutput(event.payload, term)
+              if (result.command) {
+                const [connId] = key.split('_')
+                void addCommand(connId, result.command)
+              }
+              if (result.cwd) {
+                const [connId] = key.split('_')
+                setCurrentPath(connId, result.cwd)
+              }
+            }
+          }
+        })
+        unlistenersRef.current[key] = unlisten
+
+        await invoke('start_shell_reader', { id: newShellId })
+      }
+
+      clearConnectionDisconnected(connectionId)
+      disconnectHandledRef.current.delete(connectionId)
+
+      // 重连走了 disconnect_ssh，后端已顺带清掉这条连接的全部端口转发（cleanup_forwards）。
+      // 终端实例是复用的、不会重跑 initTerminal，所以要在这里把勾了「连接时自动开启」的规则重新拉起；
+      // in-flight 守卫 + 与运行中列表的去重可防止并发重连时重复启动。
+      void autoStartPortForwards(connectionId)
+
+      setTimeout(() => {
+        sessionsWithShell.forEach(session => {
+          const key = `${connectionId}_${session.id}`
+          const addon = fitAddons.current[key]
+          if (addon) {
+            fitQuietly(addon)
+          }
+        })
+      }, 100)
+
+      setTimeout(() => {
+        sessionsWithShell.forEach(session => {
+          const key = `${connectionId}_${session.id}`
+          const addon = fitAddons.current[key]
+          if (addon) {
+            fitQuietly(addon)
+          }
+        })
+      }, 300)
+
+      if (isManual) {
+        message.success('重连成功')
+      }
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err)
+      if (isManual) {
+        message.error(`重连失败: ${errorMsg}`)
+      } else if (err instanceof HostKeyDeclinedError) {
+        reconnectBlockedRef.current.add(connectionId)
+        message.warning(`${conn.connection.name} 的主机密钥未获信任，已停止自动重连`)
+      }
+      const nextAttempt = (conn.reconnectAttempt || 1) + 1
+      const nextDelay = getReconnectDelay(nextAttempt)
+      setConnectionReconnecting(connectionId, false, nextAttempt, nextDelay)
+    }
+  }, [setConnectionReconnecting, clearConnectionDisconnected, updateSessionShellId, addCommand, setCurrentPath, message, getReconnectDelay])
 
   useEffect(() => {
     // 在 singleConnectionMode 下等待 store 数据准备好
@@ -1097,7 +1271,7 @@ const handlePointerUp = () => {
             // 恢复 ResizeObserver
             const existingObserver = resizeObserversRef.current[key]
             if (existingObserver) {
-              try { existingObserver.disconnect() } catch {}
+              try { existingObserver.disconnect() } catch { /* 观察器可能已随旧容器销毁，重复断开直接忽略 */ }
               delete resizeObserversRef.current[key]
             }
             let resizeTimer: ReturnType<typeof setTimeout> | null = null
@@ -1109,7 +1283,7 @@ const handlePointerUp = () => {
                 if (!el || !el.isConnected || el.clientWidth === 0 || el.clientHeight === 0) return
                 const addon = fitAddons.current[key]
                 if (addon) {
-                  try { addon.fit() } catch {}
+                  fitQuietly(addon)
                 }
                 // 清掉缓存的单元格尺寸；命令提示引擎按新布局重新定位，定位不了就不显示
                 delete cellMetricsCacheRef.current[key]
@@ -1126,7 +1300,7 @@ const handlePointerUp = () => {
                 fitAddons.current[key]?.fit()
                 term.refresh(0, term.rows - 1)
                 term.focus()
-              } catch {}
+              } catch { /* 终端刚搬回新容器，尺寸未定时 fit / 聚焦会抛错；稍后的 ResizeObserver 会再适配 */ }
             })
           }
           checkConnectionInitialized(connId)
@@ -1474,7 +1648,7 @@ const handlePointerUp = () => {
 
             if (conn?.disconnected && !conn.reconnecting) {
               if (data === '\r' || data === '\n') {
-                handleReconnect(connId)
+                void handleReconnect(connId)
               }
               return
             }
@@ -1575,11 +1749,11 @@ const handlePointerUp = () => {
           searchAddons.current[key] = searchAddon
 
           const eventName = `shell-output-${shellId}`
-          const unlisten = await listen<string>(eventName, (event) => {
+          const unlisten = await listen<ShellOutputPayload>(eventName, (event) => {
             const term = terminalInstances.current[key]
             if (term && event.payload) {
-              if (typeof event.payload === 'object' && (event.payload as any).eof) {
-                // 表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
+              // 对象载荷只有流结束的 { eof: true }：表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
+              if (typeof event.payload === 'object') {
                 const held = takeHeldTableText(term)
                 if (held) term.write(held)
                 return
@@ -1605,7 +1779,7 @@ const handlePointerUp = () => {
                 const result = tracker.processOutput(event.payload, term)
                 if (result.command) {
                   const [connId] = key.split('_')
-                  addCommand(connId, result.command)
+                  void addCommand(connId, result.command)
                 }
                 // OSC 7 上报了终端当前目录 → 更新 store，文件管理面板会跟随
                 if (result.cwd) {
@@ -1629,7 +1803,7 @@ const handlePointerUp = () => {
               if (!el || !el.isConnected || el.clientWidth === 0 || el.clientHeight === 0) return
               const addon = fitAddons.current[key]
               if (addon) {
-                try { addon.fit() } catch {}
+                fitQuietly(addon)
               }
               // 同上：命令提示按新布局重新定位，定位不了就不显示
               delete cellMetricsCacheRef.current[key]
@@ -1642,13 +1816,13 @@ const handlePointerUp = () => {
           resizeObserversRef.current[key] = resizeObserver
 
           requestAnimationFrame(() => {
-            try { fitAddon.fit() } catch {}
-            try { terminal.focus() } catch {}
+            fitQuietly(fitAddon)
+            try { terminal.focus() } catch { /* 终端刚打开、尚未可聚焦时忽略 */ }
           })
 
           initializedRef.current.add(key)
 
-          loadHistory(connId)
+          void loadHistory(connId)
           // 导入服务器上的 shell 历史（~/.bash_history 等）作为命令提示候选，只在设置开启时
           if (useTerminalStore.getState().terminalSettings.importServerHistory) {
             void importShellHistory(connId)
@@ -1680,6 +1854,7 @@ const handlePointerUp = () => {
     }, 0)
 
     return () => clearTimeout(timerId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 刻意按会话签名触发（每个会话只初始化一次）：补上里面的回调会让 effect 在每次 store 变化时重跑。回调用到的最新状态都经 ref / getState 读取
   }, [connectedConnections.length, activeConnectionId, visibleSessionsKey, paneStructureKey, storeReady, singleConnectionMode, loadHistory, cockpitMode, cockpitFontSize, cockpitMinimizedKey, activeSessionsSig])
 
   // initializing 超时保护：10秒后强制清除
@@ -1706,154 +1881,11 @@ const handlePointerUp = () => {
     }
     return () => {
       for (const id of Object.keys(initializingTimeoutRef.current)) {
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- cleanup 清理的是 effect 运行期间登记的定时器 id，ref 存的不是 DOM 节点，取最新值正是本意
         clearTimeout(initializingTimeoutRef.current[id])
       }
     }
   }, [connectedConnections, setConnectionInitializing])
-
-  const reconnectTimersRef = useRef<{ [key: string]: ReturnType<typeof setTimeout> }>({})
-
-  const getReconnectDelay = useCallback((attempt: number): number => {
-    if (attempt === 1) return 3000
-    if (attempt === 2) return 10000
-    if (attempt === 3) return 20000
-    if (attempt === 4) return 30000
-    if (attempt === 5) return 45000
-    return 60000
-  }, [])
-
-  const disconnectHandledRef = useRef<Set<string>>(new Set())
-  // 主机密钥没获信任的连接不再自动重连：否则每次重试都会再弹一次确认框。
-  // 用户手动点重连时解除，重新给一次确认机会
-  const reconnectBlockedRef = useRef<Set<string>>(new Set())
-
-  const handleReconnect = useCallback(async (connectionId: string, isManual: boolean = true) => {
-    const conn = connectedConnections.find(c => c.connectionId === connectionId)
-    if (!conn || conn.reconnecting) return
-
-    if (isManual) reconnectBlockedRef.current.delete(connectionId)
-    setConnectionReconnecting(connectionId, true)
-
-    const sessions = getAllSessions(conn.rootPane)
-    const sessionsWithShell = sessions.filter(s => s.shellId)
-
-    try {
-      await invoke('disconnect_ssh', { id: connectionId }).catch(() => {})
-
-      // store 里没凭据时（如 MCP 建连早期版本留下的连接对象），从保存的连接里找回，
-      // 否则后端报"未提供认证信息"
-      let params = toSSHConnection(conn.connection)
-      if (!params.password && !params.key_file && !params.auth_method) {
-        try {
-          const { getConnections } = await import('../services/database')
-          const all = await getConnections()
-          const saved =
-            all.find(c => c.id === connectionId) ||
-            all.find(c => c.host === conn.connection.host && c.port === conn.connection.port && c.username === conn.connection.username)
-          if (saved) params = toSSHConnection(saved)
-        } catch {
-          // 查询失败则按原样尝试（保持旧行为）
-        }
-      }
-
-      await connectSsh(connectionId, params)
-
-      for (const session of sessionsWithShell) {
-        const key = `${connectionId}_${session.id}`
-        
-        if (unlistenersRef.current[key]) {
-          unlistenersRef.current[key]()
-          delete unlistenersRef.current[key]
-        }
-        if (session.shellId) {
-          await invoke('close_shell', { id: session.shellId }).catch(() => {})
-        }
-
-        const newShellId = await invoke<string>('get_shell', { id: connectionId })
-        updateSessionShellId(connectionId, session.id, newShellId)
-        shellIdsRef.current[key] = newShellId
-
-        const eventName = `shell-output-${newShellId}`
-        const unlisten = await listen<string>(eventName, (event) => {
-          const term = terminalInstances.current[key]
-          if (term && event.payload) {
-            if (typeof event.payload === 'object' && (event.payload as any).eof) {
-              // 表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
-              const held = takeHeldTableText(term)
-              if (held) term.write(held)
-              return
-            }
-
-            const renderPayload =
-              typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
-                ? highlightTerminalChunk(event.payload, undefined, term)
-                : event.payload
-            term.write(renderPayload)
-
-            if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
-            const tracker = commandTrackersRef.current[key]
-            if (tracker && typeof event.payload === 'string') {
-              const result = tracker.processOutput(event.payload, term)
-              if (result.command) {
-                const [connId] = key.split('_')
-                addCommand(connId, result.command)
-              }
-              if (result.cwd) {
-                const [connId] = key.split('_')
-                setCurrentPath(connId, result.cwd)
-              }
-            }
-          }
-        })
-        unlistenersRef.current[key] = unlisten
-
-        await invoke('start_shell_reader', { id: newShellId })
-      }
-
-      clearConnectionDisconnected(connectionId)
-      disconnectHandledRef.current.delete(connectionId)
-
-      // 重连走了 disconnect_ssh，后端已顺带清掉这条连接的全部端口转发（cleanup_forwards）。
-      // 终端实例是复用的、不会重跑 initTerminal，所以要在这里把勾了「连接时自动开启」的规则重新拉起；
-      // in-flight 守卫 + 与运行中列表的去重可防止并发重连时重复启动。
-      void autoStartPortForwards(connectionId)
-
-      setTimeout(() => {
-        sessionsWithShell.forEach(session => {
-          const key = `${connectionId}_${session.id}`
-          const addon = fitAddons.current[key]
-          if (addon) {
-            try { addon.fit() } catch {}
-          }
-        })
-      }, 100)
-      
-      setTimeout(() => {
-        sessionsWithShell.forEach(session => {
-          const key = `${connectionId}_${session.id}`
-          const addon = fitAddons.current[key]
-          if (addon) {
-            try { addon.fit() } catch {}
-          }
-        })
-      }, 300)
-      
-      if (isManual) {
-        message.success('重连成功')
-      }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : String(err)
-      if (isManual) {
-        message.error(`重连失败: ${errorMsg}`)
-      } else if (err instanceof HostKeyDeclinedError) {
-        reconnectBlockedRef.current.add(connectionId)
-        message.warning(`${conn.connection.name} 的主机密钥未获信任，已停止自动重连`)
-      }
-      const nextAttempt = (conn.reconnectAttempt || 1) + 1
-      const nextDelay = getReconnectDelay(nextAttempt)
-      setConnectionReconnecting(connectionId, false, nextAttempt, nextDelay)
-    }
-  }, [connectedConnections, setConnectionReconnecting, clearConnectionDisconnected, updateSessionShellId, addCommand, message, getReconnectDelay])
 
   useEffect(() => {
     const disconnectedConns = connectedConnections.filter(c => c.disconnected && !c.reconnecting)
@@ -1866,7 +1898,7 @@ const handlePointerUp = () => {
       const delay = conn.reconnectNextDelay || getReconnectDelay(attempt)
       
       reconnectTimersRef.current[conn.connectionId] = setTimeout(() => {
-        handleReconnect(conn.connectionId, false)
+        void handleReconnect(conn.connectionId, false)
         delete reconnectTimersRef.current[conn.connectionId]
       }, delay)
     })
@@ -1901,7 +1933,7 @@ const handlePointerUp = () => {
       const connectionId = conn.connectionId
       const eventName = `connection-disconnected-${connectionId}`
       if (!disconnectListenersRef.current[connectionId]) {
-        listen<{ reason: string; shell_id: string }>(eventName, (event) => {
+        void listen<{ reason: string; shell_id: string }>(eventName, (event) => {
           const currentConn = connectedConnectionsRef.current.find(c => c.connectionId === connectionId)
           if (!currentConn || currentConn.disconnected || disconnectHandledRef.current.has(connectionId)) return
           disconnectHandledRef.current.add(connectionId)
@@ -1955,7 +1987,7 @@ const handlePointerUp = () => {
         term.write(text)
       }
     })
-    return () => { unlisten.then(fn => fn()) }
+    return () => { void unlisten.then(fn => fn()) }
   }, [])
 
   // 统一清理单个会话 key 持有的 ref（纯 delete + 可选 cancelAnimationFrame）。
@@ -2025,7 +2057,7 @@ const handlePointerUp = () => {
     } else {
       closeSession(connId, sessId)
     }
-  }, [closeSession, closeConnection, closeSessionInPane, closePane])
+  }, [closeSession, closeConnection, closeSessionInPane, closePane, cleanupSessionRef])
 
   const handleCloseConnection = useCallback(async (connId: string) => {
     const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connId)
@@ -2059,11 +2091,9 @@ const handlePointerUp = () => {
     await invoke('disconnect_ssh', { id: connId }).catch(() => {})
     closeConnection(connId)
     disconnectHandledRef.current.delete(connId)
-  }, [closeConnection])
+  }, [closeConnection, cleanupSessionRef])
 
   // ===== 连接 tab / 会话 tab 右键菜单 =====
-  // 驾驶舱工具抽屉状态（提升到此处，抽屉内各面板的关闭按钮可直接关闭抽屉）
-  const [cockpitDrawer, setCockpitDrawer] = useState<{ open: boolean; tab: CockpitDrawerTab }>({ open: false, tab: 'monitor' })
 
   /** 把一段文字预填进 AI 对话面板并打开面板（两种布局各走各的入口） */
   const openAiChatWith = useCallback((text: string) => {
@@ -2073,7 +2103,7 @@ const handlePointerUp = () => {
     } else {
       setAiChatVisible(true)
     }
-  }, [])
+  }, [setAiChatVisible])
 
   /** 角标上的「问 AI」：带上刚失败的那条命令和它的输出 */
   const askAiAboutFailure = useCallback(() => {
@@ -2139,6 +2169,7 @@ const handlePointerUp = () => {
   // 清理所有事件监听
   useEffect(() => {
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸载时清理此刻登记的全部监听，ref 存的不是 DOM 节点
       Object.values(unlistenersRef.current).forEach(unlisten => unlisten())
     }
   }, [])
@@ -2149,9 +2180,7 @@ const handlePointerUp = () => {
     Object.values(terminalInstances.current).forEach(term => {
       if (term) term.options.fontSize = cockpitFontSize
     })
-    Object.values(fitAddons.current).forEach(addon => {
-      try { addon?.fit() } catch {}
-    })
+    Object.values(fitAddons.current).forEach(fitQuietly)
   }, [cockpitMode, cockpitFontSize])
 
   // 终端设置变更时应用到所有已打开终端
@@ -2164,9 +2193,7 @@ const handlePointerUp = () => {
         term.options.scrollback = terminalSettings.scrollback
       }
     })
-    Object.values(fitAddons.current).forEach(addon => {
-      try { addon?.fit() } catch {}
-    })
+    Object.values(fitAddons.current).forEach(fitQuietly)
     // 布局切换时字号来源变化（驾驶舱独立字号 ↔ 全局字号），需要重新应用
   }, [terminalSettings, cockpitMode, cockpitFontSize])
 
@@ -2268,7 +2295,7 @@ const handlePointerUp = () => {
       console.error('粘贴失败:', err)
     }
     hideContextMenu()
-  }, [contextMenu.sessionKey, connectedConnections, noteExternalWrite])
+  }, [contextMenu.sessionKey, connectedConnections, noteExternalWrite, hideContextMenu])
   
   // 全选
   const handleSelectAll = useCallback(() => {
@@ -2277,7 +2304,7 @@ const handlePointerUp = () => {
       term.selectAll()
     }
     hideContextMenu()
-  }, [contextMenu.sessionKey])
+  }, [contextMenu.sessionKey, hideContextMenu])
 
   const handleFindFromContextMenu = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
@@ -2289,7 +2316,7 @@ const handlePointerUp = () => {
     }
     setActiveSearchSessionKey(contextMenu.sessionKey)
     hideContextMenu()
-  }, [contextMenu.sessionKey])
+  }, [contextMenu.sessionKey, hideContextMenu])
 
   const handleAiAnalyze = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
@@ -2297,7 +2324,7 @@ const handlePointerUp = () => {
     setAiInitialText(selection)
     setAiModalVisible(true)
     hideContextMenu()
-  }, [contextMenu.sessionKey])
+  }, [contextMenu.sessionKey, hideContextMenu])
 
   // 终端右键「格式化查看」：对选中内容（JSON / 密集日志）做缩进格式化
   const handleFormatSelection = useCallback(() => {
@@ -2319,7 +2346,7 @@ const handlePointerUp = () => {
     setAiChatInitialText(selection ? `解释这段终端输出：\n\n${selection}` : '')
     setAiChatVisible(true)
     hideContextMenu()
-  }, [contextMenu.sessionKey, setAiChatVisible])
+  }, [contextMenu.sessionKey, setAiChatVisible, hideContextMenu])
 
   const handleSplitHorizontalFromContextMenu = useCallback(async () => {
     const [connId, sessId] = contextMenu.sessionKey.split('_')
@@ -2341,7 +2368,7 @@ const handlePointerUp = () => {
       message.error(`分屏失败: ${err}`)
     }
     hideContextMenu()
-  }, [contextMenu.sessionKey, connectedConnections, splitPane, message])
+  }, [contextMenu.sessionKey, connectedConnections, splitPane, message, hideContextMenu])
 
   const handleSplitVerticalFromContextMenu = useCallback(async () => {
     const [connId, sessId] = contextMenu.sessionKey.split('_')
@@ -2363,7 +2390,7 @@ const handlePointerUp = () => {
       message.error(`分屏失败: ${err}`)
     }
     hideContextMenu()
-  }, [contextMenu.sessionKey, connectedConnections, splitPane, message])
+  }, [contextMenu.sessionKey, connectedConnections, splitPane, message, hideContextMenu])
 
   const handleCloseSplitFromContextMenu = useCallback(async () => {
     const [connId, sessId] = contextMenu.sessionKey.split('_')
@@ -2400,7 +2427,7 @@ const handlePointerUp = () => {
     }
     closePane(connId, pane.id)
     hideContextMenu()
-  }, [contextMenu.sessionKey, connectedConnections, closePane, message])
+  }, [contextMenu.sessionKey, connectedConnections, closePane, cleanupSessionRef, hideContextMenu])
 
   const isContextMenuOnSplitPanel = useCallback(() => {
     const [connId, sessId] = contextMenu.sessionKey.split('_')
@@ -2507,7 +2534,7 @@ const handlePointerUp = () => {
           const activeSess = getActiveSessionInPane(activeConn.rootPane)
           if (activeSess) {
             const pane = findPaneBySessionId(activeConn.rootPane, activeSess.id)
-            handleCloseSession(activeConn.connectionId, activeSess.id, pane?.id)
+            void handleCloseSession(activeConn.connectionId, activeSess.id, pane?.id)
           }
         }
         return
@@ -2554,13 +2581,13 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       
       if (matchShortcut(e, shortcutSettings.fullscreen)) {
         e.preventDefault()
-        handleToggleFullscreen('')
+        void handleToggleFullscreen()
         return
       }
     }
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [activeConnectionId, connectedConnections, shortcutSettings, splitPane, addSessionToPane, setActiveSessionInPane, handleCloseSession, handleToggleFullscreen, message, cockpitMode])
+  }, [activeConnectionId, connectedConnections, shortcutSettings, splitPane, addSessionToPane, setActiveSessionInPane, handleCloseSession, handleToggleFullscreen, message, cockpitMode, cycleCockpitFocus])
 
   const handleQuickConnect = useCallback(async (conn: Connection) => {
     const isConnected = connectedConnections.some(c => c.connectionId === conn.id)
@@ -2586,7 +2613,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
 
   useEffect(() => {
     if (singleConnectionMode && connectedConnections.length === 0) {
-      getCurrentWindow().close()
+      void getCurrentWindow().close()
     }
   }, [singleConnectionMode, connectedConnections.length])
 
@@ -2623,7 +2650,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       initializedRef.current.delete(key)
     }
     closePane(connectionId, paneId)
-  }, [closePane])
+  }, [closePane, cleanupSessionRef])
 
   const renderSplitPane = (
     pane: SplitPane,
@@ -2655,9 +2682,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
             elements.push(
               <Panel key={child.id} defaultSize={layout[index]} minSize={20} onResize={() => {
                 requestAnimationFrame(() => {
-                  Object.values(fitAddons.current).forEach(addon => {
-                    try { addon?.fit() } catch {}
-                  })
+                  Object.values(fitAddons.current).forEach(fitQuietly)
                 })
               }}>
                 {renderSplitPane(child, connectionId)}
@@ -2689,7 +2714,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         terminalInstances={terminalInstances}
         onCloseSession={handleCloseSession}
         onReconnect={handleReconnect}
-        onContextMenu={handleContextMenu}
+        onContextMenu={openContextMenu}
         onSetActiveSearchSessionKey={setActiveSearchSessionKey}
         onSetSearchText={setSearchText}
         onSetSearchMode={setSearchMode}
@@ -2778,7 +2803,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                 title="关闭连接"
                 style={{ marginLeft: 4, fontSize: 10, opacity: 0.5, transition: 'opacity 0.2s', flexShrink: 0, cursor: 'pointer', background: 'transparent', border: 'none', padding: 0, color: 'inherit', display: 'inline-flex', alignItems: 'center', lineHeight: 1 }}
                 onPointerDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); handleCloseConnection(conn.connectionId) }}
+                onClick={e => { e.stopPropagation(); void handleCloseConnection(conn.connectionId) }}
               >
                 <CloseOutlined />
               </button>
@@ -2788,7 +2813,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       ),
       children: <div />,
     }
-  }), [connectedConnections, handleCloseConnection])
+  }), [connectedConnections, handleCloseConnection, handleConnectionTabContextMenu])
 
   /**
    * 把连接迁出为独立窗口（经典拖拽 / 驾驶舱按钮、命令面板共用）：
@@ -3080,7 +3105,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           <TerminalContextMenuItem onClick={handleFormatSelection}><CodeOutlined /> 格式化查看</TerminalContextMenuItem>
           {aiEnabled && (
             <TerminalContextMenuItem onClick={handleAiAnalyze}>
-              <BulbOutlined /> AI 分析{contextMenu.sessionKey && terminalInstances.current[contextMenu.sessionKey]?.hasSelection() ? '选中内容' : ''}
+              <BulbOutlined /> AI 分析{contextMenuHasSelection ? '选中内容' : ''}
             </TerminalContextMenuItem>
           )}
           {aiEnabled && (
@@ -3092,7 +3117,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
               <TerminalContextMenuItem
                 onClick={() => {
                   const [connId] = contextMenu.sessionKey.split('_')
-                  handleCockpitNewSession(connId)
+                  void handleCockpitNewSession(connId)
                   hideContextMenu()
                 }}
               >
@@ -3101,7 +3126,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
               <TerminalContextMenuItem
                 onClick={() => {
                   const [connId] = contextMenu.sessionKey.split('_')
-                  handleDetachConnectionToNewWindow(connId)
+                  void handleDetachConnectionToNewWindow(connId)
                   hideContextMenu()
                 }}
               >
@@ -3255,12 +3280,12 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           drawer={cockpitDrawer}
           onDrawerChange={setCockpitDrawer}
           enqueueWrite={enqueueWrite}
-          onSessionContextMenu={handleContextMenu}
+          onSessionContextMenu={openContextMenu}
           onCloseSession={(connId, sessId) => {
             // 会话可能位于经典布局分屏产生的嵌套 pane 里，找到所属 pane 再关
             const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connId)
             const pane = conn ? findPaneBySessionId(conn.rootPane, sessId) : null
-            handleCloseSession(connId, sessId, pane?.id)
+            void handleCloseSession(connId, sessId, pane?.id)
           }}
           onReconnect={handleReconnect}
           onHostClick={handleCockpitHostClick}
@@ -3379,7 +3404,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                 size="small"
                 aria-label={isFullscreen ? '退出全屏' : '全屏'}
                 icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-                onClick={() => handleToggleFullscreen('')}
+                onClick={() => handleToggleFullscreen()}
                 style={{ color: 'var(--color-text-tertiary)' }}
               />
             </Tooltip>
@@ -3415,9 +3440,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                     minSize={20}
                     onResize={() => {
                       requestAnimationFrame(() => {
-                        Object.values(fitAddons.current).forEach(addon => {
-                          try { addon?.fit() } catch {}
-                        })
+                        Object.values(fitAddons.current).forEach(fitQuietly)
                       })
                     }}
                   >
@@ -3643,7 +3666,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
         dockerVisible={dockerVisible}
         isFullscreen={isFullscreen}
         showFullscreen={singleConnectionMode}
-        onFullscreenToggle={() => handleToggleFullscreen('')}
+        onFullscreenToggle={() => handleToggleFullscreen()}
         onMonitorToggle={toggleMonitor}
         onFileManagerToggle={openFileManager}
         onSnippetsToggle={toggleSnippets}

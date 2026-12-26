@@ -105,7 +105,7 @@ describe('DualPaneView 分隔线键盘操作', () => {
         return {
           x: 0, y: 0, width: 2000, height: 600, top: 0, left: 0, right: 2000, bottom: 600,
           toJSON: () => ({}),
-        } as DOMRect
+        }
       }
       return originalGetBoundingClientRect.call(this)
     }

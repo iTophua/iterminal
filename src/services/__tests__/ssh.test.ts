@@ -66,7 +66,7 @@ describe('connectSsh', () => {
       dialogs.push(options)
       // 确认框在真实环境里等用户点击；这里在下一个微任务里替用户作答
       queueMicrotask(() => (answer === 'ok' ? options.onOk?.() : options.onCancel?.()))
-      return { destroy: vi.fn(), update: vi.fn() } as ReturnType<typeof Modal.confirm>
+      return { destroy: vi.fn(), update: vi.fn() }
     })
   })
 
@@ -160,7 +160,7 @@ describe('testConnection / connectAndCreateTerminal', () => {
     vi.spyOn(Modal, 'confirm').mockImplementation(options => {
       dialogs.push(options)
       queueMicrotask(() => options.onOk?.())
-      return { destroy: vi.fn(), update: vi.fn() } as ReturnType<typeof Modal.confirm>
+      return { destroy: vi.fn(), update: vi.fn() }
     })
     useTerminalStore.setState({ connectedConnections: [], activeConnectionId: null })
   })
@@ -231,7 +231,7 @@ describe('testConnection / connectAndCreateTerminal', () => {
       id: 'conn-1', name: 'web', host: 'web1.example.com', port: 22, username: 'root', password: 'pw',
       group: '默认', tags: [], status: 'offline' as const,
     }
-    const shellId = await connectAndCreateTerminal(conn as never)
+    const shellId = await connectAndCreateTerminal(conn)
     expect(shellId).toBe('shell-1')
     const state = useTerminalStore.getState()
     expect(state.connectedConnections.map(c => c.connectionId)).toEqual(['conn-1'])

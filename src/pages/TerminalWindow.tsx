@@ -89,7 +89,7 @@ function TerminalWindow() {
       }
     }
 
-    init()
+    void init()
   }, [restoreConnection])
 
   // 关闭窗口前清理所有shell sessions，确保只清理本窗口的资源
@@ -112,7 +112,7 @@ function TerminalWindow() {
     const appWindow = getCurrentWindow()
     let unlisten: (() => void) | null = null
 
-    appWindow.onCloseRequested(async (event) => {
+    void appWindow.onCloseRequested(async (event) => {
       event.preventDefault()
       if (isClosing.current) return
       isClosing.current = true

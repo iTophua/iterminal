@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from 'antd'
 import { useTerminalStore } from '../../../stores/terminalStore'
-import { TreeNode } from '../types'
+import { TreeNode, RemoteFileEntry, TreeExpandInfo } from '../types'
 import { getParentPath } from '../utils'
 
 interface UseFileManagerOptions {
@@ -10,6 +10,31 @@ interface UseFileManagerOptions {
   visible: boolean
   viewMode: 'tree' | 'list'
   showHidden: boolean
+}
+
+/** 把 parentPath 目录的子节点替换成 children，返回新树（不改动入参） */
+const updateTreeData = (list: TreeNode[], parentPath: string, children: TreeNode[]): TreeNode[] => {
+  return list.map((node) => {
+    if (node.path === parentPath) {
+      return { ...node, children }
+    }
+    if (node.children) {
+      return { ...node, children: updateTreeData(node.children, parentPath, children) }
+    }
+    return node
+  })
+}
+
+/** 按路径在树里查找节点 */
+const findNodeByPath = (nodes: TreeNode[], path: string): TreeNode | null => {
+  for (const node of nodes) {
+    if (node.path === path) return node
+    if (node.children) {
+      const found = findNodeByPath(node.children, path)
+      if (found) return found
+    }
+  }
+  return null
 }
 
 export function useFileManager({ connectionId, visible, viewMode, showHidden }: UseFileManagerOptions) {
@@ -41,7 +66,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
   const panelNavigatedPathRef = useRef<string | null>(null)
 
   const mapFilesToNodes = useCallback(
-    (files: any[]): TreeNode[] => {
+    (files: RemoteFileEntry[]): TreeNode[] => {
       const filteredFiles = showHidden ? files : files.filter((f) => !f.name.startsWith('.'))
       return filteredFiles.map((file) => ({
         key: file.path,
@@ -57,34 +82,10 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
     [showHidden]
   )
 
-  const updateTreeData = useCallback(
-    (list: TreeNode[], parentPath: string, children: TreeNode[]): TreeNode[] => {
-      return list.map((node) => {
-        if (node.path === parentPath) {
-          return { ...node, children }
-        }
-        if (node.children) {
-          return { ...node, children: updateTreeData(node.children, parentPath, children) }
-        }
-        return node
-      })
-    },
-    []
-  )
-
-  const findNodeByPath = useCallback((nodes: TreeNode[], path: string): TreeNode | null => {
-    for (const node of nodes) {
-      if (node.path === path) return node
-      if (node.children) {
-        const found = findNodeByPath(node.children, path)
-        if (found) return found
-      }
-    }
-    return null
-  }, [])
-
   const loadDirectory = useCallback(
-    async (path: string, isRoot = false) => {
+    // 内部写成命名函数：目录不存在时要回调自身加载根目录。若写成箭头函数去引用外层同名 const，
+    // 那是「先使用后声明」；函数自己的名字在函数体内始终可用
+    async function load(path: string, isRoot = false) {
       if (!connectionId) return
       if (loadingPathsRef.current.has(path)) return
       loadingPathsRef.current.add(path)
@@ -101,7 +102,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         setLoading(true)
       }
       try {
-        const files: any[] = await invoke('list_directory', { connectionId, path })
+        const files = await invoke<RemoteFileEntry[]>('list_directory', { connectionId, path })
         const nodes = mapFilesToNodes(files)
         if (viewMode === 'list') {
           setTreeData(nodes)
@@ -134,7 +135,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
           message.warning(`目录 "${path}" 不存在，已切换到根目录`)
           panelNavigatedPathRef.current = '/'
           store.setCurrentPath(connectionId, '/')
-          loadDirectory('/', true)
+          void load('/', true)
           return
         }
         message.error(`加载目录失败: ${err}`)
@@ -144,7 +145,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         }
       }
     },
-    [connectionId, mapFilesToNodes, message, selectedNodeRef, setSelectedKeys, setSelectedNode, store, updateTreeData, viewMode]
+    [connectionId, mapFilesToNodes, message, selectedNodeRef, setSelectedKeys, setSelectedNode, store, viewMode]
   )
 
   const loadDirectoryRef = useRef(loadDirectory)
@@ -173,7 +174,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
           setSelectedKeys([path])
           return
         }
-        loadDirectoryRef.current(path, true)
+        void loadDirectoryRef.current(path, true)
         setPathInput(path)
         setSelectedKeys([path])
       }, 200)
@@ -194,7 +195,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
     lastFollowedPathRef.current = newPath
     // 终端 cd 触发的路径变化 → 面板跟随切换目录
     setPathInput(newPath)
-    loadDirectoryRef.current(newPath, true)
+    void loadDirectoryRef.current(newPath, true)
     setSelectedKeys([newPath])
   }, [visible, connectionId, store.currentPaths])
 
@@ -208,7 +209,7 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
             : getParentPath(selectedNode.path)
           : currentPath
     try {
-      const files: any[] = await invoke('list_directory', { connectionId, path: targetPath })
+      const files = await invoke<RemoteFileEntry[]>('list_directory', { connectionId, path: targetPath })
       const nodes = mapFilesToNodes(files)
       if (viewMode === 'list') {
         setTreeData(nodes)
@@ -218,12 +219,12 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
     } catch (err) {
       message.error(`刷新失败: ${err}`)
     }
-  }, [connectionId, currentPath, mapFilesToNodes, message, updateTreeData, viewMode, selectedNode])
+  }, [connectionId, currentPath, mapFilesToNodes, message, viewMode, selectedNode])
 
   const refreshDirectory = useCallback(
     async (dirPath: string) => {
       try {
-        const files: any[] = await invoke('list_directory', { connectionId, path: dirPath })
+        const files = await invoke<RemoteFileEntry[]>('list_directory', { connectionId, path: dirPath })
         const nodes = mapFilesToNodes(files)
         if (viewMode === 'list') {
           if (dirPath === currentPath) {
@@ -236,27 +237,37 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         message.error(`刷新失败: ${err}`)
       }
     },
-    [connectionId, currentPath, mapFilesToNodes, message, updateTreeData, viewMode]
+    [connectionId, currentPath, mapFilesToNodes, message, viewMode]
   )
 
   const goHome = useCallback(() => {
-    const homePath = '/home/' + (connection?.username || '')
-    panelNavigatedPathRef.current = homePath
-    store.setCurrentPath(connectionId, homePath)
-    loadDirectory(homePath, true)
+    // SFTP 会话的起始目录就是 home（root 是 /root、macOS 是 /Users/<用户名>，拼 /home/<用户名> 会猜错）。
+    // 解析不了时退回原来的猜测，目录不存在由 loadDirectory 提示并回退到根目录
+    void (async () => {
+      let homePath = '/home/' + (connection?.username || '')
+      try {
+        const resolved = await invoke<string>('get_remote_home_dir', { connectionId })
+        if (resolved) homePath = resolved
+      } catch {
+        // 取不到真实 home：退回猜测
+      }
+      panelNavigatedPathRef.current = homePath
+      store.setCurrentPath(connectionId, homePath)
+      await loadDirectory(homePath, true)
+    })()
   }, [connection?.username, connectionId, loadDirectory, store])
 
   const onExpand = useCallback(
-    (keys: React.Key[], info: any) => {
+    (keys: React.Key[], info: TreeExpandInfo) => {
       store.setExpandedKeys(connectionId, keys as string[])
       if (info.expanded && info.node && !info.node.isLeaf) {
         const node = findNodeByPath(treeDataRef.current, info.node.key as string)
         if (node && !node.children) {
-          loadDirectory(node.path, false)
+          void loadDirectory(node.path, false)
         }
       }
     },
-    [connectionId, findNodeByPath, loadDirectory, store]
+    [connectionId, loadDirectory, store]
   )
 
   const onSelect = useCallback(
@@ -275,11 +286,12 @@ export function useFileManager({ connectionId, visible, viewMode, showHidden }: 
         selectedNodeRef.current = null
       }
     },
-    [findNodeByPath]
+    []
   )
 
+  // 从 state 派生：treeDataRef 要到提交后的 effect 才同步，渲染期读它会拿到上一棵树
   const selectedNodes = selectedKeys
-    .map(key => findNodeByPath(treeDataRef.current, key as string))
+    .map(key => findNodeByPath(treeData, key))
     .filter((n): n is TreeNode => n !== null)
 
   return {

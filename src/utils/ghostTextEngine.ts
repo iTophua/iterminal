@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 终端协议需要匹配控制字符：光标移动按键是 ESC 序列，或本身就是 Ctrl+A/E（\x01、\x05） */
 import type { IBufferCell, Terminal } from '@xterm/xterm'
 import { matchPromptEnd } from './shellOutputParser'
 

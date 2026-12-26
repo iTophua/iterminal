@@ -183,6 +183,9 @@ function McpLogs() {
   const [filter, setFilter] = useState<string>('all')
   const [timeRange, setTimeRange] = useState<string>('all')
   const [keyword, setKeyword] = useState('')
+  // 时间范围筛选用的「现在」。渲染期不能调用 Date.now()，所以在改动日志列表 / 筛选条件的
+  // 同一批更新里取样（setLogs / setTimeRange / setKeyword 旁边都要 setNow），filteredLogs 只依赖这个 state
+  const [now, setNow] = useState(0)
   const unlistenRef = useRef<UnlistenFn | null>(null)
   const autoLoadRef = useRef(0)
   // 分页/并发控制：offset、是否在途、待重置都用 ref 同步维护，
@@ -192,7 +195,6 @@ function McpLogs() {
   const pendingResetRef = useRef(false)
   const requestSeqRef = useRef(0)
   const filterRef = useRef(filter)
-  filterRef.current = filter
   const loadLogsRef = useRef<(resetOffset?: boolean) => Promise<void>>(async () => {})
   const filterInitedRef = useRef(false)
   // 展开查看 exec 结果的日志 id 集合
@@ -244,6 +246,7 @@ function McpLogs() {
 
         // 结果回来前筛选已变 / 被清空 / 已排队重置 → 丢弃这批结果
         if (seq !== requestSeqRef.current || pendingResetRef.current) return
+        setNow(Date.now())
         if (resetOffset) {
           setLogs(result)
           offsetRef.current = PAGE_SIZE
@@ -270,15 +273,21 @@ function McpLogs() {
     },
     [msg]
   )
-  loadLogsRef.current = loadLogs
+
+  // 渲染期不写 ref：提交后再把最新的筛选条件和 loadLogs 同步进去。
+  // 读这两个 ref 的只有 loadLogs 内部，而 loadLogs 只在 effect / 事件回调里调用，都排在本 effect 之后
+  useEffect(() => {
+    filterRef.current = filter
+    loadLogsRef.current = loadLogs
+  }, [filter, loadLogs])
 
   // 初次加载 + 统计
   useEffect(() => {
-    loadLogs(true)
+    void loadLogs(true)
     invoke<McpLogStats>('count_mcp_logs')
       .then(setStats)
       .catch(() => {})
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadLogs])
 
   // 筛选变化时重新加载
   useEffect(() => {
@@ -288,7 +297,7 @@ function McpLogs() {
       return
     }
     void loadLogs(true)
-  }, [filter]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filter, loadLogs])
 
   // ============ 实时监听新日志 ============
   useEffect(() => {
@@ -306,6 +315,7 @@ function McpLogs() {
           result: e.result,
           createdAt: Date.now(),
         }
+        setNow(Date.now())
         setLogs(prev => [newLog, ...prev].slice(0, PAGE_SIZE * 3)) // 内存上限 600
         setStats(prev => ({
           total: prev.total + 1,
@@ -314,7 +324,7 @@ function McpLogs() {
         }))
       })
     }
-    setup()
+    void setup()
     return () => {
       unlistenRef.current?.()
     }
@@ -326,7 +336,6 @@ function McpLogs() {
 
     // 时间范围
     if (timeRange !== 'all') {
-      const now = Date.now()
       const ranges: Record<string, number> = {
         today: 24 * 60 * 60 * 1000,
         '7d': 7 * 24 * 60 * 60 * 1000,
@@ -348,7 +357,7 @@ function McpLogs() {
     }
 
     return result
-  }, [logs, timeRange, keyword])
+  }, [logs, timeRange, keyword, now])
 
   const filterActive = keyword.trim() !== '' || timeRange !== 'all'
 
@@ -382,6 +391,7 @@ function McpLogs() {
           pendingResetRef.current = false
           loadingLogsRef.current = false
           offsetRef.current = 0
+          setNow(Date.now())
           setLogs([])
           setStats({ total: 0, success: 0, failed: 0 })
           setHasMore(false)
@@ -463,7 +473,7 @@ function McpLogs() {
               icon={<ReloadOutlined />}
               aria-label="刷新 MCP 日志"
               onClick={() => {
-                loadLogs(true)
+                void loadLogs(true)
                 invoke<McpLogStats>('count_mcp_logs').then(setStats).catch(() => {})
               }}
             />
@@ -509,7 +519,10 @@ function McpLogs() {
           allowClear
           placeholder="搜索操作/详情/连接ID..."
           value={keyword}
-          onChange={e => setKeyword(e.target.value)}
+          onChange={e => {
+            setNow(Date.now())
+            setKeyword(e.target.value)
+          }}
           style={{ width: 200 }}
         />
         <Select
@@ -526,7 +539,10 @@ function McpLogs() {
         <Select
           size="small"
           value={timeRange}
-          onChange={setTimeRange}
+          onChange={value => {
+            setNow(Date.now())
+            setTimeRange(value)
+          }}
           options={[
             { value: 'all', label: '全部时间' },
             { value: 'today', label: '最近24小时' },

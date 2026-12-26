@@ -1,3 +1,8 @@
+import type { CSSProperties } from 'react'
+
+/** macOS 窗口拖拽区的 style：React.CSSProperties 没声明 WebkitAppRegion，这里补上 */
+type DragRegionStyle = CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }
+
 const IS_MAC = navigator.platform.toUpperCase().indexOf('MAC') >= 0
 
 export function TitleBar() {
@@ -25,7 +30,7 @@ export function TitleBar() {
           height: '100%',
           flexShrink: 0,
           WebkitAppRegion: 'drag',
-        } as any}
+        } as DragRegionStyle}
       />
 
       {/* 中间标题文字，可拖拽 */}
@@ -38,7 +43,7 @@ export function TitleBar() {
           alignItems: 'center',
           justifyContent: 'center',
           WebkitAppRegion: 'drag',
-        } as any}
+        } as DragRegionStyle}
       >
         <span
           style={{
@@ -60,7 +65,7 @@ export function TitleBar() {
           height: '100%',
           flexShrink: 0,
           WebkitAppRegion: 'drag',
-        } as any}
+        } as DragRegionStyle}
       />
     </div>
   )

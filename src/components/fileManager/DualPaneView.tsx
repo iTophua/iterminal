@@ -118,8 +118,6 @@ export function DualPaneView({
   const [containerWidth, setContainerWidth] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  const splitPercentRef = useRef(splitPercent)
-  splitPercentRef.current = splitPercent
   useEffect(() => () => dragCleanupRef.current?.(), [])
 
   const minPercent = containerWidth > 0 ? Math.min(50, (MIN_PANE_WIDTH / containerWidth) * 100) : 0
@@ -165,6 +163,8 @@ export function DualPaneView({
     if (width <= 0) return
     const startX = e.clientX
     const startPercent = splitPercent
+    // 拖动过程中最新的比例：松手时写进 localStorage。闭包里的 splitPercent 是按下那一刻的值，不能用
+    let latestPercent = startPercent
     const minPercent = Math.min(50, (MIN_PANE_WIDTH / width) * 100)
     const maxPercent = 100 - minPercent
     const prevCursor = document.body.style.cursor
@@ -173,7 +173,8 @@ export function DualPaneView({
 
     const onMove = (ev: MouseEvent) => {
       const next = startPercent + ((ev.clientX - startX) / width) * 100
-      setSplitPercent(Math.max(minPercent, Math.min(maxPercent, next)))
+      latestPercent = Math.max(minPercent, Math.min(maxPercent, next))
+      setSplitPercent(latestPercent)
     }
     const cleanup = () => {
       window.removeEventListener('mousemove', onMove)
@@ -185,7 +186,7 @@ export function DualPaneView({
       cleanup()
       setDragging(false)
       try {
-        localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(splitPercentRef.current * 10) / 10))
+        localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(latestPercent * 10) / 10))
       } catch {
         // 存储不可用时忽略
       }
@@ -242,7 +243,7 @@ export function DualPaneView({
 
   useEffect(() => {
     void loadLocal(localPath || undefined)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在「显示隐藏文件」切换时重新加载本地目录；localPath 刻意不进依赖（loadLocal 自己会写入它，补进去每次导航都会多发一次请求），这里要读的是它的最新值
   }, [showHidden])
 
   const sortedLocal = useMemo(() => {

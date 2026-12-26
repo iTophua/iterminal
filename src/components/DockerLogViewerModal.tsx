@@ -83,7 +83,9 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 export function detectLevel(text: string, jsonObj?: Record<string, unknown>): LogLevel {
-  const jsonLevel = String(jsonObj?.level ?? jsonObj?.lvl ?? jsonObj?.severity ?? '').toLowerCase()
+  // 级别字段只认字符串 / 数字（如 "error"、30）：对象值 String() 只会得到 "[object Object]"，不参与匹配
+  const rawLevel = jsonObj?.level ?? jsonObj?.lvl ?? jsonObj?.severity
+  const jsonLevel = (typeof rawLevel === 'string' || typeof rawLevel === 'number' ? String(rawLevel) : '').toLowerCase()
   if (jsonLevel) {
     if (/err|fatal|crit|panic/.test(jsonLevel)) return 'error'
     if (/warn/.test(jsonLevel)) return 'warn'

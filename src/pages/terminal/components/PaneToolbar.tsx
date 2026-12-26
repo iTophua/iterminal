@@ -104,6 +104,7 @@ export function PaneToolbar({
   const toolbarRef = useRef<HTMLDivElement>(null)
 
   // 高亮全部匹配并跳到下一个 / 上一个。textOverride 给「输入时即搜」用：那时 state 还没更新
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 回调要到事件触发时才读 searchAddons.current（取当时的 SearchAddon），ref 对象本身恒定，依赖数组只能写 searchAddons、写不了编译器推断的 .current
   const handleSearch = useCallback((direction: 'next' | 'prev', textOverride?: string, modeOverride?: 'normal' | 'regex' | 'wholeWord') => {
     runTerminalSearch(searchAddons.current[sessionKey], textOverride ?? searchText, modeOverride ?? searchMode, direction, themeBackground)
   }, [sessionKey, searchText, searchAddons, searchMode, themeBackground])
@@ -308,7 +309,7 @@ export function PaneToolbar({
                       }}
                       onClick={() => { onSearchModeChange('wholeWord'); requestAnimationFrame(() => handleSearch('next', searchText, 'wholeWord')) }}
                     >
-                      "a"
+                      {'"a"'}
                     </button>
                   </Tooltip>
                   <Tooltip title="一键定位报错（ERROR / FAILED / PANIC / CRASH）">

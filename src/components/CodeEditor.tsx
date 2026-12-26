@@ -46,7 +46,7 @@ async function legacyLoad(mode: string): Promise<Extension[]> {
     })(),
   ])
   if (!mod) return []
-  return [StreamLanguage.define(mod as any)]
+  return [StreamLanguage.define(mod)]
 }
 
 // 扩展名 → 动态加载函数 的映射表
@@ -182,11 +182,14 @@ export default function CodeEditor({
 }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
-  // 用 ref 存最新的 onChange/onSave，避免重建 editor
+  // 用 ref 存最新的 onChange/onSave，避免重建 editor。
+  // 提交后同步即可：这两个 ref 只在用户输入 / 按快捷键触发的事件回调里读，那时已是最新值
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
-  onChangeRef.current = onChange
-  onSaveRef.current = onSave
+  useEffect(() => {
+    onChangeRef.current = onChange
+    onSaveRef.current = onSave
+  }, [onChange, onSave])
 
   const appTheme = useThemeStore(s => s.appTheme)
   const isDark = appTheme === 'dark'
@@ -197,28 +200,11 @@ export default function CodeEditor({
   useEffect(() => {
     let cancelled = false
     setLangExtensions([])
-    loadLanguageExtension(language).then(exts => {
+    void loadLanguageExtension(language).then(exts => {
       if (!cancelled) setLangExtensions(exts)
     })
     return () => { cancelled = true }
   }, [language])
-
-  // 自定义快捷键：Cmd/Ctrl+S 保存
-  // 用 ref 读最新 onSave，keymap 只建一次
-  const saveKeymap = useMemo(() => {
-    return [
-      keymap.of([
-        {
-          key: 'Mod-s',
-          preventDefault: true,
-          run: () => {
-            onSaveRef.current?.()
-            return true
-          },
-        },
-      ]),
-    ]
-  }, [])
 
   // 动态扩展各用一个 Compartment：语言包异步到达 / 主题 / 字体 / 只读变化时只 reconfigure，
   // 不销毁重建 EditorView —— 否则异步语言包一到就会把刚输入的内容、光标和撤销历史一起重置
@@ -242,14 +228,18 @@ export default function CodeEditor({
   }, [terminalFontFamily])
 
   // 动态配置的最新值：外部整篇替换 value 时要用当前语言/主题/字体/只读重建 state
+  // （提交后同步：本 effect 声明在下面各 effect 之前，同一轮提交里先执行，
+  //   它们调用 buildExtensions 时读到的就是本轮渲染的值）
   const langExtensionsRef = useRef(langExtensions)
   const themeExtensionRef = useRef(themeExtension)
   const fontExtensionRef = useRef(fontExtension)
   const readOnlyRef = useRef(readOnly)
-  langExtensionsRef.current = langExtensions
-  themeExtensionRef.current = themeExtension
-  fontExtensionRef.current = fontExtension
-  readOnlyRef.current = readOnly
+  useEffect(() => {
+    langExtensionsRef.current = langExtensions
+    themeExtensionRef.current = themeExtension
+    fontExtensionRef.current = fontExtension
+    readOnlyRef.current = readOnly
+  }, [langExtensions, themeExtension, fontExtension, readOnly])
 
   const buildExtensions = useCallback((): Extension[] => [
     lineNumbers(),
@@ -287,12 +277,22 @@ export default function CodeEditor({
       ...historyKeymap,
       ...completionKeymap,
     ]),
-    ...saveKeymap,
+    // 自定义快捷键：Cmd/Ctrl+S 保存（经 ref 读最新 onSave）
+    keymap.of([
+      {
+        key: 'Mod-s',
+        preventDefault: true,
+        run: () => {
+          onSaveRef.current?.()
+          return true
+        },
+      },
+    ]),
     history(),
     lintGutter(),
     compartments.theme.of(themeExtensionRef.current),
     compartments.font.of(fontExtensionRef.current),
-  ], [compartments, saveKeymap])
+  ], [compartments])
 
   // 创建 editor：只在挂载时执行一次；后续变化全部走 Compartment.reconfigure
   useEffect(() => {
@@ -314,7 +314,7 @@ export default function CodeEditor({
       viewRef.current = null
     }
     // 只在挂载时创建：初始值取首次渲染的 value，之后通过下面各 effect 同步
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 原因：编辑器只在挂载时创建一次；初始 doc 取首次渲染的 value，之后 value / 语言 / 主题 / 字体 / 只读的变化全部由下方各 effect 经 Compartment.reconfigure 或 setState 同步，把 value 补进依赖会在每次输入回流时销毁重建编辑器（丢光标与撤销历史）
   }, [buildExtensions])
 
   // 语言包加载完成 / 切换文件语言：只替换语言扩展，保留文档、光标与撤销历史

@@ -20,6 +20,7 @@ import {
 } from '@ant-design/icons'
 import { Input, Spin } from 'antd'
 import type { SearchAddon } from '@xterm/addon-search'
+import type { Terminal } from '@xterm/xterm'
 import {
   useTerminalStore,
   type CockpitWindowGeometry,
@@ -63,7 +64,7 @@ export interface CockpitLayoutProps {
   broadcastEnabled: boolean
   terminalRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   ghostTextElementsRef: React.MutableRefObject<Record<string, HTMLDivElement | null>>
-  terminalInstances: React.MutableRefObject<Record<string, any>>
+  terminalInstances: React.MutableRefObject<Record<string, Terminal>>
   searchAddons: React.MutableRefObject<Record<string, SearchAddon>>
   enqueueWrite: (key: string, data: string) => void
   /** 工具抽屉状态（由 Terminal 持有，抽屉内面板的 onClose 可直接关闭） */
@@ -210,6 +211,7 @@ export function CockpitLayout({
   }, [cockpitFocusKey, sessions])
   const focusConnId = focusKey?.split('_')[0]
 
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 聚焦回调在调用时才读 terminalInstances.current（取当时的终端实例），ref 对象恒定；依赖只能是 store 的两个 setter + ref 本身，与编译器推断的 .current 无法对齐
   const focusSession = useCallback((key: string) => {
     const [connId, sessId] = key.split('_')
     setCockpitFocusKey(key)
@@ -272,6 +274,7 @@ export function CockpitLayout({
       minimized,
       unread: minimized ? minimizedUnread[key] ?? 0 : 0,
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- previewTick 是停靠栏预览的刷新节拍（有会话时每 3s +1）：预览读的是 ref 里的 xterm 缓冲区，不是响应式数据，靠它强制重算
   }), [sessions, focusKey, terminalInstances, transferTasks, previewTick, cockpitWindowGeometry, minimizedUnread])
 
   const focusedConn = connectedConnections.find(c => c.connectionId === focusConnId)
@@ -399,6 +402,7 @@ export function CockpitLayout({
     runTerminalSearch(searchAddons.current[searchTargetKey], text, modeOverride ?? searchMode, dir, currentThemeColors.background)
   }, [searchTargetKey, searchText, searchMode, searchAddons, currentThemeColors.background])
 
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 关闭回调在调用时才读 terminalInstances.current（把焦点还给搜索目标终端），ref 对象恒定，依赖数组写不了编译器推断的 .current
   const closeSearch = useCallback(() => {
     setActiveSearchSessionKey(null)
     setSearchText('')
@@ -411,6 +415,7 @@ export function CockpitLayout({
     const cache = useHistoryStore.getState().caches.get(focusConnId)
     if (!cache) return []
     return [...cache].sort((a, b) => b.count - a.count).slice(0, 10).map(c => ({ text: c.text, count: c.count }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- paletteOpen 是强制重算的开关：历史命令经 useHistoryStore.getState() 非响应式读取，面板每次打开都要重取一次
   }, [focusConnId, paletteOpen])
 
   const runInFocus = useCallback((data: string) => {

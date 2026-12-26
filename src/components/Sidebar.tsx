@@ -51,9 +51,11 @@ function Sidebar() {
           setSidebarCollapsed(parsed)
         }
       }
-    } catch {}
+    } catch {
+      // localStorage 被禁用或存的值损坏：忽略，沿用默认折叠状态
+    }
     // 仅挂载时从 localStorage 恢复一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 原因：只在挂载时从 localStorage 恢复一次折叠状态；collapsed 只用来避免写入同值，若进依赖，每次切换折叠都会在下面的 effect 回写之前把旧值读回来，把刚切换的状态打回去
   }, [])
 
   useEffect(() => {
@@ -134,12 +136,12 @@ function Sidebar() {
       const url = new URLSearchParams(key.split('?')[1] || '')
       const group = url.get('group')
       if (group) {
-        navigate(`/connections?group=${encodeURIComponent(group)}`)
+        void navigate(`/connections?group=${encodeURIComponent(group)}`)
       } else {
-        navigate('/connections')
+        void navigate('/connections')
       }
     } else {
-      navigate(key)
+      void navigate(key)
     }
   }
 

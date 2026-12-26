@@ -14,7 +14,8 @@ interface UseTransferOptions {
   connectionId: string
   currentPath: string
   selectedNode: TreeNode | null
-  refreshDirectory: (path: string) => void
+  // 传输完成后触发刷新、不等结果：允许返回 Promise，返回值忽略
+  refreshDirectory: (path: string) => void | Promise<void>
 }
 
 export function useTransfer({
@@ -30,11 +31,8 @@ export function useTransfer({
 
   const checkFileConflict = useCallback(
     async (remotePath: string): Promise<boolean> => {
-      try {
-        return await invoke('file_exists', { connectionId, path: remotePath })
-      } catch {
-        return false
-      }
+      // 检查失败要让调用方中止并提示：当成「不存在」会不询问就覆盖同名文件
+      return invoke<boolean>('file_exists', { connectionId, path: remotePath })
     },
     [connectionId]
   )
@@ -55,6 +53,14 @@ export function useTransfer({
     [checkFileConflict]
   )
 
+  // 冲突对话框相关状态要先于 showConflictDialog / resolveConflictDialog 声明：两个回调都会用到它们
+  const conflictResolvePromiseRef = useRef<{
+    resolve: (action: 'overwrite' | 'skip' | 'rename') => void
+    fileInfo?: ConflictFile
+  } | null>(null)
+  const [conflictModalVisible, setConflictModalVisible] = useState(false)
+  const [conflictFile, setConflictFile] = useState<ConflictFile | null>(null)
+
   const showConflictDialog = useCallback(
     (fileInfo: ConflictFile): Promise<'overwrite' | 'skip' | 'rename'> => {
       return new Promise((resolve) => {
@@ -65,13 +71,6 @@ export function useTransfer({
     },
     []
   )
-
-  const conflictResolvePromiseRef = useRef<{
-    resolve: (action: 'overwrite' | 'skip' | 'rename') => void
-    fileInfo?: ConflictFile
-  } | null>(null)
-  const [conflictModalVisible, setConflictModalVisible] = useState(false)
-  const [conflictFile, setConflictFile] = useState<ConflictFile | null>(null)
 
   const resolveConflictDialog = useCallback((action: 'overwrite' | 'skip' | 'rename') => {
     setConflictModalVisible(false)
@@ -157,7 +156,7 @@ export function useTransfer({
 
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring', error: 'sudo 提权上传中...' })
 
-      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+      void listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
           const state = useTransferStore.getState()
@@ -172,7 +171,7 @@ export function useTransfer({
           )
         }
       ).then((unlistenProgress) => {
-        listen<{ success: boolean; cancelled: boolean; error?: string }>(
+        void listen<{ success: boolean; cancelled: boolean; error?: string }>(
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
@@ -183,7 +182,7 @@ export function useTransfer({
             } else if (result.success) {
               useTransferStore.getState().updateRecord(taskId, { status: 'completed', endTime: Date.now() })
               message.success(`sudo 上传完成: ${fileName}`)
-              refreshDirectory(targetDir)
+              void refreshDirectory(targetDir)
             } else {
               useTransferStore.getState().updateRecord(taskId, {
                 status: 'failed',
@@ -239,7 +238,7 @@ export function useTransfer({
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
       let resumedNotified = false
-      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number; resumed_from?: number }>(
+      void listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number; resumed_from?: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
           if (!resumedNotified && (event.payload.resumed_from ?? 0) > 0) {
@@ -258,7 +257,7 @@ export function useTransfer({
           )
         }
       ).then((unlistenProgress) => {
-        listen<{ success: boolean; cancelled: boolean; error?: string; permission_denied?: boolean }>(
+        void listen<{ success: boolean; cancelled: boolean; error?: string; permission_denied?: boolean }>(
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
@@ -269,7 +268,7 @@ export function useTransfer({
             } else if (result.success) {
               useTransferStore.getState().updateRecord(taskId, { status: 'completed', endTime: Date.now() })
               message.success(`上传完成: ${fileName}`)
-              refreshDirectory(targetDir)
+              void refreshDirectory(targetDir)
             } else {
               // 权限不足时弹窗询问是否 sudo 提权重试
               if (result.permission_denied) {
@@ -279,7 +278,7 @@ export function useTransfer({
                   okText: 'sudo 上传',
                   cancelText: '取消',
                   onOk: () => {
-                    performSudoUpload(localPath, remotePath, fileName, targetDir)
+                    void performSudoUpload(localPath, remotePath, fileName, targetDir)
                   },
                 })
                 // 标记原任务为 failed（已发起 sudo 重试）
@@ -322,7 +321,13 @@ export function useTransfer({
   const uploadFile = useCallback(
     async (localPath: string, remotePath: string, fileName: string, targetDir?: string) => {
       const dir = targetDir || getParentPath(remotePath)
-      const exists = await checkFileConflict(remotePath)
+      let exists: boolean
+      try {
+        exists = await checkFileConflict(remotePath)
+      } catch (err) {
+        message.error(`无法确认远程是否已有同名文件，已取消上传: ${err}`)
+        return
+      }
 
       if (exists) {
         const action = await showConflictDialog({
@@ -337,16 +342,22 @@ export function useTransfer({
           const lastDotIndex = fileName.lastIndexOf('.')
           const baseName = lastDotIndex > 0 ? fileName.substring(0, lastDotIndex) : fileName
           const extension = lastDotIndex > 0 ? fileName.substring(lastDotIndex) : ''
-          const newFileName = await generateUniqueFileName(baseName, extension, dir)
+          let newFileName: string
+          try {
+            newFileName = await generateUniqueFileName(baseName, extension, dir)
+          } catch (err) {
+            message.error(`无法为「${fileName}」生成不重名的新文件名，已取消上传: ${err}`)
+            return
+          }
           const newRemotePath = dir + '/' + newFileName
-          performUpload(localPath, newRemotePath, newFileName, dir)
+          void performUpload(localPath, newRemotePath, newFileName, dir)
           return
         }
       }
 
-      performUpload(localPath, remotePath, fileName, dir)
+      void performUpload(localPath, remotePath, fileName, dir)
     },
-    [checkFileConflict, showConflictDialog, generateUniqueFileName, performUpload]
+    [checkFileConflict, showConflictDialog, generateUniqueFileName, performUpload, message]
   )
 
   const uploadFolder = useCallback(
@@ -373,7 +384,7 @@ export function useTransfer({
 
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+      void listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
           useTransferStore
@@ -389,7 +400,7 @@ export function useTransfer({
       ).then((unlistenProgress) => {
         // 监听 transfer-complete 事件：后端 upload_folder 在 spawn 后立即返回 Ok，
         // 真正的成功/失败通过 transfer-complete 事件传递（此前未监听，导致失败时误报成功）
-        listen<{ success: boolean; cancelled: boolean; error?: string; permission_denied?: boolean }>(
+        void listen<{ success: boolean; cancelled: boolean; error?: string; permission_denied?: boolean }>(
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
@@ -400,7 +411,7 @@ export function useTransfer({
             } else if (result.success) {
               useTransferStore.getState().updateRecord(taskId, { status: 'completed', endTime: Date.now() })
               message.success(`上传完成: ${folderName}`)
-              refreshDirectory(dir)
+              void refreshDirectory(dir)
             } else {
               useTransferStore.getState().updateRecord(taskId, {
                 status: 'failed',
@@ -440,8 +451,9 @@ export function useTransfer({
       }
     } catch (err) {
       console.error('上传失败:', err)
+      message.error(`上传失败: ${err}`)
     }
-  }, [selectedNode, currentPath, uploadFile])
+  }, [selectedNode, currentPath, uploadFile, message])
 
   const handleUploadFolder = useCallback(async () => {
     try {
@@ -473,6 +485,7 @@ export function useTransfer({
       }
     } catch (err) {
       console.error('上传文件夹失败:', err)
+      message.error(`上传文件夹失败: ${err}`)
     }
   }, [
     selectedNode,
@@ -481,6 +494,7 @@ export function useTransfer({
     showConflictDialog,
     generateUniqueFileName,
     uploadFolder,
+    message,
   ])
 
   const handleDownload = useCallback(
@@ -510,7 +524,7 @@ export function useTransfer({
           useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
           let resumedNotified = false
-          listen<{ transferred: number; total: number; resumed_from?: number }>(
+          void listen<{ transferred: number; total: number; resumed_from?: number }>(
             `transfer-progress-${taskId}`,
             (event) => {
               if (!resumedNotified && (event.payload.resumed_from ?? 0) > 0) {
@@ -522,7 +536,7 @@ export function useTransfer({
               state.updateProgress(taskId, event.payload.transferred, event.payload.total, undefined, undefined, speed)
             }
           ).then((unlistenProgress) => {
-            listen<{ success: boolean; cancelled: boolean; error?: string }>(
+            void listen<{ success: boolean; cancelled: boolean; error?: string }>(
               `transfer-complete-${taskId}`,
               (event) => {
                 unlistenProgress()
@@ -603,7 +617,7 @@ export function useTransfer({
 
         useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-        listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+        void listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
           `transfer-progress-${taskId}`,
           (event) => {
             const state = useTransferStore.getState()
@@ -618,7 +632,7 @@ export function useTransfer({
             )
           }
         ).then((unlistenProgress) => {
-          listen<{ success: boolean; cancelled: boolean; error?: string }>(
+          void listen<{ success: boolean; cancelled: boolean; error?: string }>(
             `transfer-complete-${taskId}`,
             (event) => {
               unlistenProgress()
@@ -674,10 +688,10 @@ export function useTransfer({
       return
     }
     if (selectedNode.isDirectory) {
-      handleDownloadFolder(selectedNode.path, selectedNode.title)
+      void handleDownloadFolder(selectedNode.path, selectedNode.title)
       return
     }
-    handleDownload(selectedNode.path, selectedNode.title)
+    void handleDownload(selectedNode.path, selectedNode.title)
   }, [selectedNode, handleDownload, handleDownloadFolder, message])
 
   const downloadFileTo = useCallback(
@@ -703,7 +717,7 @@ export function useTransfer({
 
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-      listen<{ transferred: number; total: number }>(
+      void listen<{ transferred: number; total: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
           const state = useTransferStore.getState()
@@ -711,7 +725,7 @@ export function useTransfer({
           state.updateProgress(taskId, event.payload.transferred, event.payload.total, undefined, undefined, speed)
         }
       ).then((unlistenProgress) => {
-        listen<{ success: boolean; cancelled: boolean; error?: string }>(
+        void listen<{ success: boolean; cancelled: boolean; error?: string }>(
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()
@@ -782,7 +796,7 @@ export function useTransfer({
 
       useTransferStore.getState().updateRecord(taskId, { status: 'transferring' })
 
-      listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
+      void listen<{ transferred: number; total: number; totalFiles?: number; completedFiles?: number }>(
         `transfer-progress-${taskId}`,
         (event) => {
           const state = useTransferStore.getState()
@@ -797,7 +811,7 @@ export function useTransfer({
           )
         }
       ).then((unlistenProgress) => {
-        listen<{ success: boolean; cancelled: boolean; error?: string }>(
+        void listen<{ success: boolean; cancelled: boolean; error?: string }>(
           `transfer-complete-${taskId}`,
           (event) => {
             unlistenProgress()

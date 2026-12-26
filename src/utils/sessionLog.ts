@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 会话日志要解析并去掉终端输出里的转义序列与控制字符（ESC/BEL/CR 等） */
 /**
  * 会话日志：把终端输出去掉转义序列后按会话写成纯文本，供事后审计、复盘。
  * 这里只管文本处理和攒批，写盘由调用方注入（见 services/sessionLog.ts）。

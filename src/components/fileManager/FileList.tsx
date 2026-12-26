@@ -7,7 +7,7 @@ import {
   ArrowDownOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
-import { TreeNode } from './types'
+import { TreeNode, TreeExpandInfo, RightClickInfo } from './types'
 import { formatSize } from './utils'
 
 const { DirectoryTree } = Tree
@@ -28,8 +28,8 @@ interface FileListProps {
   sortField: 'name' | 'size' | 'modified' | null
   sortOrder: 'asc' | 'desc'
   onSelect: (keys: React.Key[]) => void
-  onExpand: (keys: React.Key[], info: any) => void
-  onRightClick: (info: { event: React.MouseEvent; node: any }) => void
+  onExpand: (keys: React.Key[], info: TreeExpandInfo) => void
+  onRightClick: (info: RightClickInfo) => void
   onSearchSelect: (node: TreeNode) => void
   onSortChange: (field: 'name' | 'size' | 'modified') => void
   onNavigate: (path: string) => void
@@ -361,7 +361,7 @@ export function FileList({
                 }}
                 style={{
                   padding: '8px 12px',
-                  background: selectedKeys.includes(item.key as string)
+                  background: selectedKeys.includes(item.key)
                     ? 'color-mix(in srgb, var(--color-primary) 15%, transparent)'
                     : dragTargetPath === item.path
                       ? 'color-mix(in srgb, var(--color-primary) 25%, transparent)'

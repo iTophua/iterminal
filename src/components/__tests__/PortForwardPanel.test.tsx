@@ -397,10 +397,10 @@ describe('PortForwardPanel 新建转发请求', () => {
     fireEvent.click(screen.getByRole('radio', { name: '远程 -R' }))
     await act(async () => { await Promise.resolve() })
 
-    expect((screen.getByLabelText('远端监听地址') as HTMLInputElement).value).toBe('127.0.0.1')
-    expect((screen.getByLabelText('远端监听端口') as HTMLInputElement).value).toBe('9000')
-    expect((screen.getByLabelText('本机目标地址') as HTMLInputElement).value).toBe('127.0.0.1')
-    expect((screen.getByLabelText('本机目标端口') as HTMLInputElement).value).toBe('8080')
+    expect(screen.getByLabelText<HTMLInputElement>('远端监听地址').value).toBe('127.0.0.1')
+    expect(screen.getByLabelText<HTMLInputElement>('远端监听端口').value).toBe('9000')
+    expect(screen.getByLabelText<HTMLInputElement>('本机目标地址').value).toBe('127.0.0.1')
+    expect(screen.getByLabelText<HTMLInputElement>('本机目标端口').value).toBe('8080')
     // 本地转发字段不展示
     expect(screen.queryByLabelText('远程主机')).not.toBeInTheDocument()
 
@@ -441,7 +441,7 @@ describe('PortForwardPanel 新建转发请求', () => {
     fireEvent.click(screen.getByRole('radio', { name: '动态 -D' }))
     await act(async () => { await Promise.resolve() })
 
-    expect((screen.getByLabelText('本地端口') as HTMLInputElement).value).toBe('1080')
+    expect(screen.getByLabelText<HTMLInputElement>('本地端口').value).toBe('1080')
     fireEvent.change(screen.getByLabelText('本地端口'), { target: { value: '1081' } })
 
     clickStart()

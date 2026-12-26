@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 断言的是终端输出里的 ANSI 转义序列，需要匹配控制字符（ESC/BEL 等） */
 import { describe, expect, it, vi } from 'vitest'
 import {
   colorizeDockerTables,

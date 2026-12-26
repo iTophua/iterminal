@@ -70,6 +70,7 @@ fn main() {
             iterminal::commands::sftp::delete_directory,
             iterminal::commands::sftp::chmod_file,
             iterminal::commands::sftp::file_exists,
+            iterminal::commands::sftp::get_remote_home_dir,
             iterminal::commands::sftp::read_file_content,
             iterminal::commands::sftp::read_shell_history,
             iterminal::commands::sftp::write_file_content,

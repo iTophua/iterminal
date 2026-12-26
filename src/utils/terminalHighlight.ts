@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 终端协议需要匹配控制字符（ESC/BEL/CR 等） */
 import { colorizeDockerTables, createTableHighlightState, isDockerTableHighlightEnabled, takeHeldText, type ChunkPart, type TableHighlightState } from './dockerTableHighlight'
 
 export type HighlightColor = 'red' | 'yellow' | 'green' | 'cyan' | 'blue' | 'magenta' | 'gray'
@@ -232,7 +233,7 @@ export function highlightTerminalChunk(chunk: string, customRules?: HighlightRul
   let state = owner ? tableStates.get(owner) : undefined
   if (!state && active) {
     state = createTableHighlightState()
-    tableStates.set(owner!, state)
+    tableStates.set(owner, state)
   }
   if (state) {
     if (active) {

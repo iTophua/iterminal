@@ -11,8 +11,9 @@ interface UseDragDropOptions {
   currentPath: string
   selectedNode: TreeNode | null
   viewMode: 'tree' | 'list'
-  uploadFile: (localPath: string, remotePath: string, fileName: string) => void
-  uploadFolder: (localPath: string, remotePath: string, fileName: string) => void
+  // 拖放时逐个触发上传、不等结果：允许返回 Promise，返回值忽略
+  uploadFile: (localPath: string, remotePath: string, fileName: string) => void | Promise<void>
+  uploadFolder: (localPath: string, remotePath: string, fileName: string) => void | Promise<void>
   panelRef: React.RefObject<HTMLDivElement | null>
   treeContainerRef: React.RefObject<HTMLDivElement | null>
 }
@@ -76,9 +77,9 @@ export function useDragDrop({
           const remotePath = targetDir + '/' + fileName
 
           if (isDir) {
-            uploadFolderRef.current(localPath, remotePath, fileName)
+            void uploadFolderRef.current(localPath, remotePath, fileName)
           } else {
-            uploadFileRef.current(localPath, remotePath, fileName)
+            void uploadFileRef.current(localPath, remotePath, fileName)
           }
         } catch (err) {
           messageRef.current.error(`上传失败: ${err}`)
@@ -169,12 +170,12 @@ export function useDragDrop({
             return
           }
 
-          handleDrop(paths)
+          void handleDrop(paths)
         }
       })
     }
 
-    setupListeners()
+    void setupListeners()
 
     return () => {
       isCancelled = true

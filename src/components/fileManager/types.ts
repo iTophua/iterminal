@@ -2,7 +2,8 @@
  * FileManager 子组件类型定义
  */
 
-import type { DataNode } from 'antd/es/tree'
+import type { Key, MouseEvent as ReactMouseEvent } from 'react'
+import type { DataNode, TreeProps } from 'antd/es/tree'
 
 export interface TreeNode extends DataNode {
   key: string
@@ -11,8 +12,34 @@ export interface TreeNode extends DataNode {
   path: string
   size?: number
   modified?: string
-  permissions?: string
+  /** 后端取不到权限位时为 null（对应 sftp.rs 里 FileEntry.permissions 的 Option<String>） */
+  permissions?: string | null
   children?: TreeNode[]
+}
+
+/** Tauri `list_directory` 返回的目录项（对应 sftp.rs 的 FileEntry） */
+export interface RemoteFileEntry {
+  name: string
+  path: string
+  is_directory: boolean
+  size: number
+  modified: string
+  permissions: string | null
+}
+
+/** antd Tree `onExpand` 回调的第二个参数：FileList 原样转发，useFileManager 消费 */
+export type TreeExpandInfo = Parameters<NonNullable<TreeProps['onExpand']>>[1]
+
+/**
+ * 文件列表右键事件：树形视图里由 antd 传入 EventDataNode，列表视图直接传入 TreeNode，
+ * 处理方只读 key / isLeaf，所以节点只声明这两个字段
+ */
+export interface RightClickInfo {
+  event: ReactMouseEvent
+  node: {
+    key: Key
+    isLeaf?: boolean
+  }
 }
 
 export interface ConflictFile {

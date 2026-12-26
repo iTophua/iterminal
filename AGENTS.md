@@ -157,10 +157,7 @@
 │   ├── tauri.conf.json         # Tauri 配置
 │   └── icons/                  # 应用图标
 ├── scripts/mcp-contract.mjs    # MCP 契约测试（起假 API，驱动 iterminal --mcp / --mcp-sse）
-├── docs/                       # 项目文档
-│   ├── 优化实施计划.md         # 优化进度跟踪
-│   ├── 新窗口功能实施方案.md   # 新窗口功能文档
-│   └── 组件拆分进度.md         # 组件拆分状态
+├── eslint.config.js            # ESLint 配置（flat config；关闭的规则及原因都写在里面）
 ├── package.json                # npm 依赖
 ├── vite.config.ts              # Vite 配置 (端口 1430)
 └── tsconfig.json               # TypeScript 配置 (strict 模式)
@@ -480,6 +477,8 @@ useAppInitialization 执行初始化步骤
 - 主题颜色有可读性底线，改完跑 `src/styles/themes/__tests__/contrast.test.ts`：文字各层 / 主色 / 状态色在三层背景上 ≥ 4.5:1，边框 ≥ 2:1
 - 主色、状态色的实心底上，文字用 `var(--color-text-inverse)`，不要写死 `#fff`（深色主题的主色偏亮，白字看不清）
 - TypeScript strict 模式
+- ESLint 配置在 `eslint.config.js`，`pnpm lint` 是 CI 门禁（警告也算失败）。`react-hooks/exhaustive-deps` 按错误处理：依赖漏了就补上；刻意不补的写 `// eslint-disable-next-line react-hooks/exhaustive-deps -- 原因`
+- 暂时关闭的规则（`react-hooks/set-state-in-effect`、`no-unsafe-*` 家族等）在配置里写明了原因；补齐 Tauri 命令与事件的类型契约后可逐条打开
 
 **后端 (Rust + russh):**
 - SSH 会话存储在 `once_cell::Lazy` 的 `tokio::RwLock<HashMap>`
@@ -503,6 +502,7 @@ useAppInitialization 执行初始化步骤
 - **不要**直接构建商业版 - 使用 `../iterminal-pro/scripts/build-pro.sh`
 - **不要**为新窗口创建独立的简化版组件 - 复用 `Terminal.tsx`
 - **不要**在新窗口中重新实现终端逻辑 - 使用 `restoreConnection()` 共享 store
+- **不要**新增不带原因的 `eslint-disable` - 用 `-- 原因` 说明为什么这里不能按规则改
 
 ## 命令
 
@@ -525,6 +525,9 @@ npm run dist
 # 前端测试
 npm run test:run
 
+# Lint（CI 门禁，警告也算失败）
+npm run lint
+
 # 后端测试
 cd src-tauri && cargo test --lib
 ```
@@ -538,7 +541,7 @@ cd src-tauri && cargo test --lib
 - 连接数据存储在后端 SQLite，密码使用 AES-256-GCM 加密
 - Shell 输出通过 Events 推送，事件名格式 `shell-output-{shellId}`
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
-- CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
+- CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（Lint + 类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
 - 测试覆盖: 前端 vitest（组件/单测，`pnpm test:run`），后端 `cargo test --lib`；浏览器 E2E 已移除（旧套件 mock 掉 Tauri 且长期失修，不再作为门禁）
 - russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+；`app_instance.rs` 用标准库文件锁 `File::try_lock`，需要 Rust 1.89+（以 1.89 为准）
 - License 系统: 免费版 3 连接限制，付费版无限连接

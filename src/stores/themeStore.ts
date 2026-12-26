@@ -43,6 +43,7 @@ const loadPersistedTheme = (): ThemePersistData | null => {
       }
     }
   } catch {
+    // localStorage 不可用或保存的主题数据损坏时当作没有保存过主题，用默认值
   }
   return null
 }
@@ -51,6 +52,7 @@ const persistTheme = (data: ThemePersistData) => {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
   } catch {
+    // 写入失败（被禁用 / 配额已满）只影响下次启动的主题恢复，忽略
   }
 }
 

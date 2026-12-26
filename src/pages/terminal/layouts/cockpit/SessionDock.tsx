@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { CloseCircleOutlined, CloseOutlined, LeftOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons'
+import type { Terminal } from '@xterm/xterm'
 import { ConnectionDot } from '../../../../components/ConnectionDot'
 import type { ConnectionColor } from '../../../../types/shared'
 import { TabContextMenu, type TabMenuEntry } from '../../components'
@@ -136,7 +137,7 @@ export const SessionDock = React.memo(function SessionDock({ items, onFocus, onC
 })
 
 /** 从 xterm 缓冲区取最后一行非空输出作为缩略预览 */
-export function readTerminalPreview(term: any): string {
+export function readTerminalPreview(term: Terminal | undefined): string {
   try {
     if (!term?.buffer?.active) return ''
     const buf = term.buffer.active
@@ -145,6 +146,7 @@ export function readTerminalPreview(term: any): string {
       if (line) return line.slice(0, 60)
     }
   } catch {
+    // 预览只是点缀：终端已销毁或缓冲区暂不可用时按「无预览」处理
   }
   return ''
 }

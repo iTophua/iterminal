@@ -370,7 +370,7 @@ describe('terminalStore', () => {
       const conn = state.connectedConnections.find(c => c.connectionId === 'conn-1')
       expect(conn?.rootPane.splitDirection).toBe('horizontal')
       expect(conn?.rootPane.children).toHaveLength(2)
-      expect(countSessionsInPane(conn?.rootPane!)).toBe(2)
+      expect(countSessionsInPane(conn!.rootPane)).toBe(2)
     })
 
     it('should split pane vertically', () => {
@@ -400,7 +400,7 @@ describe('terminalStore', () => {
 
       const state = useTerminalStore.getState()
       const conn = state.connectedConnections.find(c => c.connectionId === 'conn-1')
-      expect(countSessionsInPane(conn?.rootPane!)).toBe(3)
+      expect(countSessionsInPane(conn!.rootPane)).toBe(3)
       expect(conn?.rootPane.children).toHaveLength(2)
       expect(conn?.rootPane.children![1].children).toHaveLength(2)
     })

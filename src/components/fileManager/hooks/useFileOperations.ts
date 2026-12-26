@@ -10,8 +10,9 @@ interface UseFileOperationsOptions {
   selectedNode: TreeNode | null
   selectedNodeRef: React.MutableRefObject<TreeNode | null>
   selectedNodes?: TreeNode[]
-  refreshCurrent: () => void
-  loadDirectory: (path: string, isRoot: boolean) => void
+  // 刷新 / 加载是异步的，这里只触发、不等结果：允许返回 Promise，返回值忽略
+  refreshCurrent: () => void | Promise<void>
+  loadDirectory: (path: string, isRoot: boolean) => void | Promise<void>
   viewMode: 'tree' | 'list'
 }
 
@@ -83,7 +84,7 @@ export function useFileOperations({
       message.success('文件创建成功')
       setNewFileVisible(false)
       setNewFileName('')
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`创建失败: ${err}`)
     }
@@ -102,7 +103,7 @@ export function useFileOperations({
       message.success('文件夹创建成功')
       setNewFolderVisible(false)
       setNewFolderName('')
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`创建失败: ${err}`)
     }
@@ -121,7 +122,7 @@ export function useFileOperations({
       message.success('重命名成功')
       setRenameVisible(false)
       setRenameValue('')
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`重命名失败: ${err}`)
     }
@@ -172,7 +173,7 @@ export function useFileOperations({
       }
       setMoveVisible(false)
       setMoveTargetPath('')
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`${moveMode === 'copy' ? '复制' : '移动'}失败: ${err}`)
     }
@@ -212,9 +213,9 @@ export function useFileOperations({
 
       setDeleteVisible(false)
       if (viewMode === 'list') {
-        loadDirectory(currentPath, true)
+        void loadDirectory(currentPath, true)
       } else {
-        refreshCurrent()
+        void refreshCurrent()
       }
     } catch (err) {
       message.error(`删除失败: ${err}`)
@@ -258,7 +259,7 @@ export function useFileOperations({
       })
       message.success('权限修改成功')
       setChmodVisible(false)
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`修改权限失败: ${err}`)
     }
@@ -278,7 +279,7 @@ export function useFileOperations({
       message.success('压缩成功')
       setCompressVisible(false)
       setCompressName('')
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`压缩失败: ${err}`)
     }
@@ -375,7 +376,7 @@ export function useFileOperations({
       setEditOriginalContent(editContent)
       setEditVisible(false)
       // 刷新文件列表（更新大小/修改时间）
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`保存失败: ${err}`)
     } finally {
@@ -445,7 +446,7 @@ export function useFileOperations({
       })
       message.success('解压成功')
       setExtractVisible(false)
-      refreshCurrent()
+      void refreshCurrent()
     } catch (err) {
       message.error(`解压失败: ${err}`)
     } finally {

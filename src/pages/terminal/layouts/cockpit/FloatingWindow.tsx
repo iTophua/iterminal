@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { CloseOutlined, ExpandOutlined, MinusOutlined, ShrinkOutlined } from '@ant-design/icons'
 import { Spin } from 'antd'
+import type { Terminal } from '@xterm/xterm'
 import type { CockpitWindowGeometry, TerminalFontWeight, TerminalSpacing } from '../../../../stores/terminalStore'
 import { useTerminalActivityStore } from '../../../../stores/terminalActivityStore'
 import { GhostTextOverlay } from '../../../../components/GhostTextOverlay'
@@ -33,7 +34,7 @@ export interface FloatingWindowProps {
   terminalRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   ghostTextElementsRef: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   themeColors: TerminalThemeColors
-  terminalInstances: React.MutableRefObject<Record<string, any>>
+  terminalInstances: React.MutableRefObject<Record<string, Terminal>>
   /** 画布可视区域（用于拖拽边界钳制与最大化矩形） */
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
   onFocus: () => void

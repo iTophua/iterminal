@@ -87,7 +87,7 @@ export default function AiAssistantModal({
       message.success('已插入终端')
       onClose()
     } else {
-      handleCopy(cmd)
+      void handleCopy(cmd)
     }
   }, [onInsertCommand, handleCopy, message, onClose])
 

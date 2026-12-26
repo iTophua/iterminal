@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { getCurrentWindow, LogicalSize, LogicalPosition, currentMonitor, availableMonitors } from '@tauri-apps/api/window'
 
 const WINDOW_STATE_KEY = 'iterminal_window_state'
@@ -26,7 +26,9 @@ export function useWindowState() {
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isRestoringRef = useRef(false)
 
-  const isValidState = (state: unknown): state is WindowState => {
+  // 下面几个函数只依赖 ref 和模块级导入，用 useCallback 保持引用稳定：
+  // 末尾的 effect 要把它们列进依赖数组，同时仍只在挂载时跑一次（恢复窗口位置、订阅移动/缩放事件）
+  const isValidState = useCallback((state: unknown): state is WindowState => {
     if (!state || typeof state !== 'object') return false
     const s = state as WindowState
     if (s.maximized === true) return true
@@ -39,9 +41,9 @@ export function useWindowState() {
       s.width >= MIN_WIDTH &&
       s.height >= MIN_HEIGHT
     )
-  }
+  }, [])
 
-  const getMonitorByName = async (name: string): Promise<MonitorBounds | null> => {
+  const getMonitorByName = useCallback(async (name: string): Promise<MonitorBounds | null> => {
     try {
       const monitors = await availableMonitors()
       for (const monitor of monitors) {
@@ -61,9 +63,9 @@ export function useWindowState() {
     } catch {
       return null
     }
-  }
+  }, [])
 
-  const getCurrentMonitorBounds = async (): Promise<{ bounds: MonitorBounds; name?: string } | null> => {
+  const getCurrentMonitorBounds = useCallback(async (): Promise<{ bounds: MonitorBounds; name?: string } | null> => {
     try {
       const monitor = await currentMonitor()
       if (!monitor) return null
@@ -84,12 +86,9 @@ export function useWindowState() {
     } catch {
       return null
     }
-  }
+  }, [])
 
-  const clampWindowToBounds = (
-    state: WindowState,
-    bounds: MonitorBounds
-  ): WindowState => {
+  const clampWindowToBounds = useCallback((state: WindowState, bounds: MonitorBounds): WindowState => {
     let { x, y, width, height } = state
 
     if (width > bounds.width - MARGIN * 2) {
@@ -111,9 +110,9 @@ export function useWindowState() {
     y = Math.max(minY, Math.min(maxY, y))
 
     return { ...state, x, y, width, height }
-  }
+  }, [])
 
-  const restoreState = async () => {
+  const restoreState = useCallback(async () => {
     try {
       const mainWindow = getCurrentWindow()
       const saved = localStorage.getItem(WINDOW_STATE_KEY)
@@ -173,12 +172,19 @@ export function useWindowState() {
       console.error('Failed to restore window state:', error)
       try {
         await getCurrentWindow().show()
-      } catch {}
+      } catch {
+        // 窗口已销毁或此时无法显示：没有别的补救手段，忽略
+      }
       isRestoringRef.current = false
     }
-  }
+  }, [
+    isValidState,
+    getMonitorByName,
+    getCurrentMonitorBounds,
+    clampWindowToBounds,
+  ])
 
-  const saveState = async () => {
+  const saveState = useCallback(async () => {
     if (isRestoringRef.current) return
     
     try {
@@ -210,19 +216,19 @@ export function useWindowState() {
     } catch (error) {
       console.error('Failed to save window state:', error)
     }
-  }
+  }, [getCurrentMonitorBounds])
 
-  const debouncedSave = () => {
+  const debouncedSave = useCallback(() => {
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
     }
     saveTimeoutRef.current = setTimeout(() => {
-      saveState()
+      void saveState()
     }, 300)
-  }
+  }, [saveState])
 
   useEffect(() => {
-    restoreState()
+    void restoreState()
 
     let unlistenMove: (() => void) | null = null
     let unlistenResize: (() => void) | null = null
@@ -234,10 +240,10 @@ export function useWindowState() {
       unlistenResize = await mainWindow.onResized(debouncedSave)
     }
 
-    setupListeners()
+    void setupListeners()
 
     const handleBeforeUnload = () => {
-      saveState()
+      void saveState()
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
 
@@ -248,7 +254,7 @@ export function useWindowState() {
       if (unlistenMove) unlistenMove()
       if (unlistenResize) unlistenResize()
       window.removeEventListener('beforeunload', handleBeforeUnload)
-      saveState()
+      void saveState()
     }
-  }, [])
+  }, [restoreState, debouncedSave, saveState])
 }

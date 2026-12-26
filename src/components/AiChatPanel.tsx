@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useRef, memo } from 'react'
 import { Alert, Button, Tooltip, Empty, Input, Select, App, Tag, Spin, Switch, Dropdown, Modal } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import {
   CloseOutlined,
   PlusOutlined,
@@ -132,6 +133,15 @@ export default function AiChatPanel({
   const streamConnectionIdRef = useRef<string | null>(null)
   // 流式期间切走再切回时，要重新接上的乐观消息（见加载消息的 effect）
   const streamMessagesRef = useRef<AiMessage[]>([])
+  // 当前这次流式的工具步骤，以它为准累积：切换对话会清空上面的展示状态，
+  // 流式期间切走再切回时，要把切走之前到达的步骤一并恢复
+  const streamingStepsRef = useRef<ToolEvent[]>([])
+
+  // 危险命令确认弹窗。targetConnectionId 是发起这次流式时用的连接：
+  // connectionId prop 跟随当前激活的终端 tab，用户在弹窗期间切到别的 tab 时 prop 会变，
+  // 而命令实际是在发起时的那台主机上执行，弹窗显示的目标必须以发起时为准。
+  // （声明在 finishStream 之前：流结束时要把弹窗一并关掉）
+  const [confirmState, setConfirmState] = useState<{ confirmId: string; command: string; targetConnectionId: string | null } | null>(null)
 
   // ---- 流式生命周期：sending 必须覆盖整个流式期间（直到 done/error/停止/兜底超时）----
   // 注意 chatSendStream 只负责注册监听并立刻返回 cancel 句柄，
@@ -146,6 +156,7 @@ export default function AiChatPanel({
     streamingConvRef.current = null
     streamConnectionIdRef.current = null
     streamMessagesRef.current = []
+    streamingStepsRef.current = []
     streamEpochRef.current += 1
     setStreamingId(null)
     setSending(false)
@@ -174,21 +185,8 @@ export default function AiChatPanel({
     }, ms)
   }, [finishStream])
 
-  // Agent 工具步骤（按 messageId 索引）。ref 与 state 同步：切走再切回流式中的对话时，
-  // effect 开头的 setAgentSteps({}) 会清掉 state，需要从 ref 把本对话的步骤接回来
-  const [agentSteps, setAgentStepsState] = useState<Record<string, ToolEvent[]>>({})
-  const agentStepsRef = useRef<Record<string, ToolEvent[]>>({})
-  const setAgentSteps = useCallback((update: React.SetStateAction<Record<string, ToolEvent[]>>) => {
-    setAgentStepsState(prev => {
-      const next = typeof update === 'function' ? update(prev) : update
-      agentStepsRef.current = next
-      return next
-    })
-  }, [])
-  // 危险命令确认弹窗。targetConnectionId 是发起这次流式时用的连接：
-  // connectionId prop 跟随当前激活的终端 tab，用户在弹窗期间切到别的 tab 时 prop 会变，
-  // 而命令实际是在发起时的那台主机上执行，弹窗显示的目标必须以发起时为准。
-  const [confirmState, setConfirmState] = useState<{ confirmId: string; command: string; targetConnectionId: string | null } | null>(null)
+  // Agent 工具步骤（按 messageId 索引，只用于展示）
+  const [agentSteps, setAgentSteps] = useState<Record<string, ToolEvent[]>>({})
   // 确认弹窗显示的目标主机：以发起流式时的连接为准，而不是当前的 connectionId prop
   // （prop 跟随激活的终端 tab，用户在弹窗期间切 tab 后 prop 会变，但命令是在发起时的那台主机上执行）
   const targetConnectionId = confirmState?.targetConnectionId ?? null
@@ -201,7 +199,7 @@ export default function AiChatPanel({
   // 用户是否停留在底部附近（true=自动跟随新消息，false=用户手动上滚了）
   const stickToBottomRef = useRef(true)
   const lastScrollTopRef = useRef(0)
-  const inputRef = useRef<any>(null)
+  const inputRef = useRef<TextAreaRef>(null)
 
   // ---- 加载对话列表 ----
   const refreshConversations = useCallback(async () => {
@@ -218,7 +216,7 @@ export default function AiChatPanel({
   }, [connectionId, message])
 
   useEffect(() => {
-    refreshConversations()
+    void refreshConversations()
   }, [refreshConversations])
 
   // ---- 卸载时取消进行中的流式生成（防止监听器泄漏 + 后端 task 残留）----
@@ -242,10 +240,6 @@ export default function AiChatPanel({
   // 但切换到其他对话时正常加载。
   useEffect(() => {
     // 切换对话后，上一个对话的发送失败卡片不再适用（正在流式的对话自身的错误卡在下面按需恢复）
-    // 先把流式对话的工具步骤留一份：下面的 setAgentSteps({}) 会连 ref 一起清空
-    const streamingSteps = streamingConvRef.current === activeId
-      ? agentStepsRef.current[streamingIdRef.current ?? '']
-      : undefined
     setSendErrors({})
     if (!activeId) {
       setMessages([])
@@ -254,8 +248,8 @@ export default function AiChatPanel({
     }
     // 正在对此对话流式生成 → 跳过加载（保留乐观消息）
     if (streamingConvRef.current === activeId) {
-      // 中间切到过别的对话时 agentSteps 已被清空：恢复本对话流式的工具步骤
-      if (streamingSteps?.length) setAgentSteps({ [streamingIdRef.current!]: streamingSteps })
+      // 中间切到过别的对话时展示状态已被清空：从 streamingStepsRef 恢复本次流式到目前为止的全部步骤
+      if (streamingStepsRef.current.length) setAgentSteps({ [streamingIdRef.current!]: [...streamingStepsRef.current] })
       // 但若中间切到过别的对话，messages 已被那个对话的内容覆盖（标题是 A、正文是 B）。
       // 这里重新拉一次 A 的历史，再把流式中的乐观消息接回去，流结束后也不会串台。
       if (streamingIdRef.current && !messages.some(m => m.id === streamingIdRef.current)) {
@@ -287,6 +281,7 @@ export default function AiChatPanel({
       .catch(err => { if (!cancelled) message.error(`加载消息失败: ${err}`) })
       .finally(() => { if (!cancelled) setLoadingMsgs(false) })
     return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- messages 刻意不进依赖：本 effect 只应在切换对话时跑，messages 只用来判断流式占位消息是否还在当前列表里；放进依赖会让每个流式 chunk 都重跑（清空错误卡片、重复拉历史）
   }, [activeId, message])
 
   // ---- 新消息 / 流式输出 / Agent 步骤更新时自动滚动到底部 ----
@@ -414,20 +409,23 @@ export default function AiChatPanel({
     if (!text || sendingRef.current) return
     sendingRef.current = true
     stickToBottomRef.current = true
-    // 必须有活动对话；没有则自动建一个
-    let convId = activeId
-    if (!convId) {
+    // 必须有活动对话；没有则自动建一个（建不出来就提示并复位发送状态，放弃本次发送）。
+    // convId 单独算出来、不重赋值：直接改写 activeId 的局部拷贝，会让依赖分析误以为在改 state
+    const resolveConvId = async (): Promise<string | null> => {
+      if (activeId) return activeId
       try {
         const conv = await createConversation('新对话', connectionId || undefined)
         setConversations(prev => [conv, ...prev])
-        convId = conv.id
         setActiveId(conv.id)
+        return conv.id
       } catch (err) {
         message.error(`新建对话失败: ${err}`)
         sendingRef.current = false
-        return
+        return null
       }
     }
+    const convId = await resolveConvId()
+    if (!convId) return
 
     // 采集上下文一次，复用给乐观消息和真实发送
     const ctx = attachContext ? (getTerminalContext?.() ?? undefined) : undefined
@@ -464,6 +462,7 @@ export default function AiChatPanel({
     streamUserIdRef.current = optimisticUser.id
     streamConnectionIdRef.current = connectionId ?? null
     streamMessagesRef.current = [optimisticUser, placeholder]
+    streamingStepsRef.current = []
 
     // 本次流式是否已收尾（done / error / 停止 / 兜底超时），避免重复复位
     let settled = false
@@ -494,7 +493,7 @@ export default function AiChatPanel({
         } else if (chunk.done) {
           // 完成：后端已持久化 assistant 消息。保留占位消息（内容已完整），
           // 下次加载对话时会自动替换为真实 id。仅刷新对话列表（标题可能更新）。
-          refreshConversations()
+          void refreshConversations()
           settle()
         } else if (chunk.tool) {
           // Agent 工具事件
@@ -506,24 +505,10 @@ export default function AiChatPanel({
             // 否则前端先取消、弹窗还开着，点「允许执行」却已没有后端任务
             armWatchdog(CONFIRM_WAIT_TIMEOUT_MS)
           } else {
-            // running / done：累积到 agentSteps
-            setAgentSteps(prev => {
-              const existing = prev[placeholderId] || []
-              // running → 新增一条；done → 更新最后一条同 name+args 的状态
-              if (tool.status === 'running') {
-                return { ...prev, [placeholderId]: [...existing, { ...tool }] }
-              } else {
-                // done: 更新最后匹配项
-                const updated = [...existing]
-                for (let i = updated.length - 1; i >= 0; i--) {
-                  if (updated[i].name === tool.name && updated[i].args === tool.args && updated[i].status === 'running') {
-                    updated[i] = { ...tool }
-                    break
-                  }
-                }
-                return { ...prev, [placeholderId]: updated }
-              }
-            })
+            // running / done：并入本次流式的步骤，再投影到展示状态（保留 map 里其它消息的步骤）
+            const nextSteps = mergeToolEvent(streamingStepsRef.current, tool)
+            streamingStepsRef.current = nextSteps
+            setAgentSteps(prev => ({ ...prev, [placeholderId]: nextSteps }))
           }
         } else if (chunk.delta) {
           // 增量拼接（同时同步到 ref，切走再切回时接回的是最新内容）
@@ -536,7 +521,7 @@ export default function AiChatPanel({
         }
       }, {
         agentMode: useAgent,
-        connectionId: useAgent ? connectionId! : undefined,
+        connectionId: useAgent ? connectionId : undefined,
         retry: opts?.retry ?? false,
       })
       // chatSendStream 在注册好监听后就返回 cancel 句柄（不等待生成结束）：
@@ -661,9 +646,9 @@ export default function AiChatPanel({
                 { key: 'delete', label: '删除对话', icon: <DeleteOutlined />, danger: true },
               ],
               onClick: ({ key }) => {
-                if (key === 'rename') handleRenameConversation(activeConv.id)
-                else if (key === 'clear') handleClearMessages(activeConv.id)
-                else if (key === 'delete') handleDeleteConversation(activeConv.id)
+                if (key === 'rename') void handleRenameConversation(activeConv.id)
+                else if (key === 'clear') void handleClearMessages(activeConv.id)
+                else if (key === 'delete') void handleDeleteConversation(activeConv.id)
               },
             }}
           >
@@ -956,6 +941,19 @@ const toolLabel: Record<string, string> = {
   docker_action: 'Docker',
 }
 
+/** 把一个工具事件并入步骤列表：running 追加一条；done 把最后一条同名同参数的 running 步骤更新为它的结果 */
+function mergeToolEvent(steps: ToolEvent[], tool: ToolEvent): ToolEvent[] {
+  if (tool.status === 'running') return [...steps, { ...tool }]
+  const updated = [...steps]
+  for (let i = updated.length - 1; i >= 0; i--) {
+    if (updated[i].name === tool.name && updated[i].args === tool.args && updated[i].status === 'running') {
+      updated[i] = { ...tool }
+      break
+    }
+  }
+  return updated
+}
+
 function AgentSteps({ steps }: { steps: ToolEvent[] }) {
   if (!steps || steps.length === 0) return null
   return (
@@ -1159,6 +1157,12 @@ const MessageBubble = memo(function MessageBubble({
 // ============ 代码块（带复制/插入/运行按钮）============
 
 /**
+ * react-markdown 传入的 children 里，React 元素上提取纯文本会用到的字段
+ * （React 元素的 props 是 unknown，这里只声明需要的结构）
+ */
+type ReactElementWithChildren = { props: { children?: React.ReactNode } }
+
+/**
  * 从 react-markdown 传入的 children（React node 数组）中递归提取纯文本。
  *
  * react-markdown v10 的 code 组件，block code 的 children 是多元素数组
@@ -1169,8 +1173,8 @@ function extractText(node: React.ReactNode): string {
   if (typeof node === 'string') return node
   if (typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(extractText).join('')
-  if (typeof node === 'object' && 'props' in (node as any)) {
-    return extractText((node as any).props.children)
+  if (typeof node === 'object' && 'props' in node) {
+    return extractText((node as ReactElementWithChildren).props.children)
   }
   return ''
 }

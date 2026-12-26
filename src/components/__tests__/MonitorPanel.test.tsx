@@ -75,6 +75,71 @@ describe('MonitorPanel 进程页', () => {
     expect(screen.getByText(/系统\/网络每 3 秒刷新 · 进程每 10 秒刷新/)).toBeInTheDocument()
   })
 
+  it('换连接后，旧主机迟到的系统信息被丢弃，网络计数器也随连接重置', async () => {
+    vi.useFakeTimers()
+    // 假定时器下 invoke 的 Promise 链要多刷几轮才会提交到界面
+    const flush = async () => {
+      await act(async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      })
+    }
+    // A 的系统信息一直挂起，等切到 B 之后才返回；A 的网络统计在切换前已经正常返回
+    let resolveMonitorA!: (value: unknown) => void
+    const pendingMonitorA = new Promise(resolve => { resolveMonitorA = resolve })
+    mockInvoke.mockImplementation(async (cmd: string, args: { id?: string }) => {
+      const isA = args?.id === 'conn-a'
+      if (cmd === 'get_system_monitor') {
+        return isA ? pendingMonitorA : { ...monitorData, system: { ...monitorData.system, hostname: 'web-02' } }
+      }
+      if (cmd === 'get_network_stats') {
+        // A 的计数器远大于 B：换连接后若还拿它当上一次采样，B 的第一帧会算出负的速率
+        return {
+          interfaces: [{
+            name: isA ? 'eth9' : 'eth0',
+            rx_bytes: isA ? 9000000000 : 2000, tx_bytes: isA ? 9000000000 : 700,
+            rx_packets: 10, tx_packets: 10, rx_errors: 0, tx_errors: 0,
+          }],
+        }
+      }
+      if (cmd === 'list_processes') return processes
+      return null
+    })
+
+    const { rerender } = render(
+      <App>
+        <MonitorPanel visible connectionId="conn-a" onClose={() => {}} />
+      </App>,
+    )
+    await act(async () => { vi.advanceTimersByTime(250) })
+    await flush()
+    // 系统页：A 的系统信息还挂着，没有主机名；网络页：A 的网卡已经显示
+    expect(screen.queryByText('web-01')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /网络/ }))
+    await flush()
+    expect(screen.getByText('eth9')).toBeInTheDocument()
+
+    rerender(
+      <App>
+        <MonitorPanel visible connectionId="conn-b" onClose={() => {}} />
+      </App>,
+    )
+    await act(async () => { vi.advanceTimersByTime(250) })
+    await flush()
+    // 新主机的首次采样没有可比较的上一次计数器，不显示速率
+    expect(screen.getByText('eth0')).toBeInTheDocument()
+    expect(screen.queryByText('速率')).toBeNull()
+
+    fireEvent.click(screen.getByRole('tab', { name: /系统/ }))
+    await flush()
+    expect(screen.getByText('web-02')).toBeInTheDocument()
+
+    // 旧主机的系统信息这时才返回：不能盖到新主机上
+    await act(async () => { resolveMonitorA(monitorData) })
+    await flush()
+    expect(screen.queryByText('web-01')).toBeNull()
+    expect(screen.getByText('web-02')).toBeInTheDocument()
+  })
+
   it('终止确认展示 PID/用户/命令；默认 SIGTERM，可选 SIGKILL', async () => {
     render(
       <App>

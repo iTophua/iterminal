@@ -23,7 +23,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons'
 import { useTerminalStore } from '../stores/terminalStore'
-import { TreeNode } from './fileManager/types'
+import { TreeNode, RightClickInfo } from './fileManager/types'
 import {
   NewFileModal,
   NewFolderModal,
@@ -97,7 +97,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
 
   useEffect(() => {
     let unlisten: (() => void) | null = null
-    listen<{ connection_id: string; remote_path: string; success: boolean; error?: string | null }>(
+    void listen<{ connection_id: string; remote_path: string; success: boolean; error?: string | null }>(
       'external-edit-synced',
       (event) => {
         const { connection_id, remote_path, success, error } = event.payload
@@ -194,12 +194,20 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
   const onPathInputPressEnter = useCallback(() => {
     const newPath = pathInput.trim()
     if (newPath) {
-      loadDirectory(newPath, true)
+      void loadDirectory(newPath, true)
     }
   }, [loadDirectory, pathInput])
 
+  // 右键/取消选择时同时更新 state 与 ref：其他操作（预览、压缩、删除、工具栏禁用态）
+  // 都读 selectedNode state，只改 ref 会让右键未选中节点的操作落到旧文件上
+  const setSelectedNodeState = useCallback((node: TreeNode | null) => {
+    selectedNodeRef.current = node
+    setSelectedNode(node)
+    fileOps.setRenameValue(node?.title as string || '')
+  }, [selectedNodeRef, setSelectedNode, fileOps])
+
   const onTreeRightClick = useCallback(
-    (info: { event: React.MouseEvent; node: any }) => {
+    (info: RightClickInfo) => {
       const { event, node } = info
       event.preventDefault()
       event.stopPropagation()
@@ -218,22 +226,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             isDirectory: !node.isLeaf,
             isLeaf: node.isLeaf,
           }
-      fileOps.setRenameValue(nodeData.title as string)
+      fileOps.setRenameValue(nodeData.title)
       setSelectedNodeState(nodeData)
       setSelectedKeys([nodePath])
       setContextMenuPos({ x: event.clientX, y: event.clientY })
       setContextMenuVisible(true)
     },
-    [findNodeByPath, treeDataRef]
+    [fileOps, findNodeByPath, treeDataRef, setSelectedKeys, setSelectedNodeState]
   )
-
-  // 右键/取消选择时同时更新 state 与 ref：其他操作（预览、压缩、删除、工具栏禁用态）
-  // 都读 selectedNode state，只改 ref 会让右键未选中节点的操作落到旧文件上
-  const setSelectedNodeState = useCallback((node: TreeNode | null) => {
-    selectedNodeRef.current = node
-    setSelectedNode(node)
-    fileOps.setRenameValue(node?.title as string || '')
-  }, [selectedNodeRef, setSelectedNode, fileOps])
 
   // 文件列表键盘操作：与右键菜单走同一套流程（Enter 打开 / Delete 删除确认 / F2 重命名 / Esc 取消选择）。
   // 焦点在输入框（路径、搜索、重命名等）时不拦截，保证正常输入。
@@ -271,7 +271,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
         e.stopPropagation()
         if (node.isDirectory) {
           store.setCurrentPath(connectionId, node.path)
-          loadDirectory(node.path, true)
+          void loadDirectory(node.path, true)
         } else {
           void fileOps.handlePreview(node)
         }
@@ -309,7 +309,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     (node: TreeNode) => {
       const parentPath = node.path.substring(0, node.path.lastIndexOf('/')) || '/'
       store.setCurrentPath(connectionId, parentPath)
-      loadDirectory(parentPath, true)
+      void loadDirectory(parentPath, true)
       fileOps.clearSearch()
     },
     [connectionId, loadDirectory, store, fileOps]
@@ -563,7 +563,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             onClick={() => {
               const parent = currentPath.substring(0, currentPath.lastIndexOf('/')) || '/'
               store.setCurrentPath(connectionId, parent)
-              loadDirectory(parent, true)
+              void loadDirectory(parent, true)
             }}
             style={{
               background: 'transparent',
@@ -739,7 +739,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             showHidden={showHidden}
             onRemoteNavigate={(path) => {
               store.setCurrentPath(connectionId, path)
-              loadDirectory(path, true)
+              void loadDirectory(path, true)
             }}
             onRemoteHome={goHome}
             onRemoteRefresh={refreshCurrent}
@@ -769,7 +769,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           onSortChange={handleSortChange}
           onNavigate={(path: string) => {
             store.setCurrentPath(connectionId, path)
-            loadDirectory(path, true)
+            void loadDirectory(path, true)
           }}
           dragTargetPath={dragDrop.dragTargetPath}
           onKeyDown={handleFileListKeyDown}
@@ -783,7 +783,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
         selectedNode={selectedNode}
         onClose={() => setContextMenuVisible(false)}
         onRefresh={() => {
-          refreshCurrent()
+          void refreshCurrent()
           setContextMenuVisible(false)
         }}
         onNewFile={() => {
@@ -795,11 +795,11 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           setContextMenuVisible(false)
         }}
         onPreview={() => {
-          fileOps.handlePreview()
+          void fileOps.handlePreview()
           setContextMenuVisible(false)
         }}
         onEdit={() => {
-          fileOps.handleEdit()
+          void fileOps.handleEdit()
           setContextMenuVisible(false)
         }}
         onEditExternal={async () => {
@@ -837,19 +837,19 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           setContextMenuVisible(false)
         }}
         onUpload={() => {
-          transfer.handleUploadFile()
+          void transfer.handleUploadFile()
           setContextMenuVisible(false)
         }}
         onUploadFolder={() => {
-          transfer.handleUploadFolder()
+          void transfer.handleUploadFolder()
           setContextMenuVisible(false)
         }}
         onCopyName={() => {
-          fileOps.copyFileName()
+          void fileOps.copyFileName()
           setContextMenuVisible(false)
         }}
         onCopyPath={() => {
-          fileOps.copyFullPath()
+          void fileOps.copyFullPath()
           setContextMenuVisible(false)
         }}
         onCompress={() => {
@@ -915,11 +915,11 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
 
       <DeleteModal
         visible={fileOps.deleteVisible}
-        fileName={selectedNodeRef.current?.title || selectedNodeRef.current?.path?.split('/').pop() || ''}
-        isDirectory={selectedNodeRef.current?.isDirectory || false}
+        fileName={selectedNode?.title || selectedNode?.path?.split('/').pop() || ''}
+        isDirectory={selectedNode?.isDirectory || false}
         onConfirm={fileOps.handleDelete}
         onCancel={() => fileOps.setDeleteVisible(false)}
-        fileCount={selectedNodes.length > 0 ? selectedNodes.length : (selectedNodeRef.current ? 1 : 0)}
+        fileCount={selectedNodes.length > 0 ? selectedNodes.length : (selectedNode ? 1 : 0)}
       />
 
       <ChmodModal

@@ -241,11 +241,18 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   const [processLoading, setProcessLoading] = useState(false)
   // 换连接后，旧连接在途请求的迟到结果不能落到新连接的卡片上；每次 connectionId 变化递增
   const requestSeqRef = useRef(0)
+  // 换连接的代号：只在 connectionId 变化时递增。requestSeqRef 每次拉进程都会自增，
+  // 系统信息 / 网络统计只能和这个比，否则同连接内的正常返回也会被误丢
+  const connectionEpochRef = useRef(0)
   // 始终指向最新的 connectionId：终止确认弹窗是异步的，onOk 时要和发起时的目标做比对
+  // （提交后同步即可：只在用户点确认按钮时读）
   const latestConnectionIdRef = useRef(connectionId)
-  latestConnectionIdRef.current = connectionId
+  useEffect(() => {
+    latestConnectionIdRef.current = connectionId
+  }, [connectionId])
 
-  const historyRef = useRef<HistoryPoint[]>([])
+  // CPU / 内存趋势历史：渲染图表要用，所以放 state（只在采集回调里追加，见 fetchMonitorData）
+  const [history, setHistory] = useState<HistoryPoint[]>([])
   const prevNetworkRef = useRef<Map<string, { rx: number; tx: number; time: number }>>(new Map())
   const [networkSpeed, setNetworkSpeed] = useState<Map<string, { rxSpeed: number; txSpeed: number }>>(new Map())
 
@@ -271,7 +278,9 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   // 阈值走 ref 也避免每次改阈值都重建轮询定时器。
   const alertsRef = useRef({ cpu: false, memory: false, disk: false })
   const thresholdsRef = useRef(thresholds)
-  thresholdsRef.current = thresholds
+  useEffect(() => {
+    thresholdsRef.current = thresholds
+  }, [thresholds])
 
   useEffect(() => {
     localStorage.setItem('iterminal_alert_thresholds', JSON.stringify(thresholds))
@@ -282,13 +291,16 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   // 确认框里是 A 的进程，kill 实际发到 B 的同 PID 上，会误杀。
   useEffect(() => {
     requestSeqRef.current += 1
+    connectionEpochRef.current += 1
     setData(null)
     setProcesses([])
     setNetworkStats(null)
     setNetworkSpeed(new Map())
+    // 上一次的网络计数器是旧主机的：留着的话，新主机的第一个采样会拿它算出一个无意义的速率
+    prevNetworkRef.current.clear()
     setLastUpdateTime(null)
     setError(null)
-    historyRef.current = []
+    setHistory([])
   }, [connectionId])
 
   // 关闭告警后把已触发的告警状态清掉，避免卡片残留红色告警底色
@@ -301,22 +313,26 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
 
   const fetchMonitorData = useCallback(async () => {
     if (!connectionId) return
+    const epoch = connectionEpochRef.current
 
     try {
       setLoading(true)
       setError(null)
       const result = await invoke<MonitorData>('get_system_monitor', { id: connectionId })
+      // 期间换过连接：旧主机的数据不显示，也不进新主机的趋势历史
+      if (epoch !== connectionEpochRef.current) return
       setData(result)
       setLastUpdateTime(new Date())
 
-      historyRef.current.push({
+      const point: HistoryPoint = {
         time: Date.now(),
         cpu: result.cpu.usage,
         memory: result.memory.usage_percent,
-      })
-      if (historyRef.current.length > MAX_HISTORY_POINTS) {
-        historyRef.current.shift()
       }
+      setHistory(prev => {
+        const next = [...prev, point]
+        return next.length > MAX_HISTORY_POINTS ? next.slice(next.length - MAX_HISTORY_POINTS) : next
+      })
 
       const th = thresholdsRef.current
       if (th.enabled) {
@@ -339,17 +355,20 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
         }
       }
     } catch (err) {
+      if (epoch !== connectionEpochRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (epoch === connectionEpochRef.current) setLoading(false)
     }
   }, [connectionId, message])
 
   const fetchNetworkStats = useCallback(async () => {
     if (!connectionId) return
+    const epoch = connectionEpochRef.current
 
     try {
       const result = await invoke<NetworkStats>('get_network_stats', { id: connectionId })
+      if (epoch !== connectionEpochRef.current) return
       setNetworkStats(result)
 
       const now = Date.now()
@@ -455,7 +474,7 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
           try {
             await invoke('kill_process', { id: targetConnectionId, pid: proc.pid, signal })
             message.success(`已向进程 ${proc.pid} 发送 SIG${signal}`)
-            fetchProcesses()
+            void fetchProcesses()
           } catch (err) {
             message.error(`终止进程失败: ${err}`)
           }
@@ -468,12 +487,12 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   useEffect(() => {
     if (visible && connectionId && !paused) {
       const initialTimer = setTimeout(() => {
-        fetchMonitorData()
-        fetchNetworkStats()
+        void fetchMonitorData()
+        void fetchNetworkStats()
 
         intervalRef.current = setInterval(() => {
-          fetchMonitorData()
-          fetchNetworkStats()
+          void fetchMonitorData()
+          void fetchNetworkStats()
         }, refreshInterval)
       }, 200)
 
@@ -497,14 +516,14 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
   // 进程页：进入时立即拉取，之后按自己的低频节奏自动刷新（ps aux 比 CPU/内存采集重）
   useEffect(() => {
     if (!visible || !connectionId || activeTab !== 'processes' || paused) return
-    fetchProcesses()
-    const timer = setInterval(() => fetchProcesses(), PROCESS_REFRESH_MS)
+    void fetchProcesses()
+    const timer = setInterval(() => { void fetchProcesses() }, PROCESS_REFRESH_MS)
     return () => clearInterval(timer)
   }, [visible, connectionId, activeTab, paused, fetchProcesses])
 
   useEffect(() => {
     if (!visible) {
-      historyRef.current = []
+      setHistory([])
       prevNetworkRef.current.clear()
       setNetworkSpeed(new Map())
     }
@@ -516,8 +535,8 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
     return 'var(--color-success)'
   }
 
-  const cpuHistory = historyRef.current.map((p) => p.cpu)
-  const memoryHistory = historyRef.current.map((p) => p.memory)
+  const cpuHistory = history.map((p) => p.cpu)
+  const memoryHistory = history.map((p) => p.memory)
 
   const systemTab = (
     <div style={{ padding: 12, overflow: 'auto', height: '100%' }}>
@@ -957,9 +976,9 @@ function MonitorPanel({ visible, connectionId, onClose }: MonitorPanelProps) {
               icon={<ReloadOutlined />}
               aria-label="立即刷新监控数据"
               onClick={() => {
-                fetchMonitorData()
-                fetchNetworkStats()
-                if (activeTab === 'processes') fetchProcesses()
+                void fetchMonitorData()
+                void fetchNetworkStats()
+                if (activeTab === 'processes') void fetchProcesses()
               }}
             />
           </Tooltip>

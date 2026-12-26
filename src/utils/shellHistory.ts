@@ -93,6 +93,7 @@ function isImportable(text: string): boolean {
   // 过短、黑名单命令（clear/exit、不带路径的 ls/cd 等）与本应用历史用同一套规则
   if (!shouldSaveCommand(text)) return false
   if (text.length > 300) return false
+  // eslint-disable-next-line no-control-regex -- 导入的历史命令来自终端，带控制字符（NUL/CR/ESC/DEL 等）的要过滤掉，这里就是按控制字符范围匹配
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) return false
   if (SECRET_PATTERN.test(text)) return false
   return true

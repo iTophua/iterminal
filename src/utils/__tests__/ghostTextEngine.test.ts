@@ -463,6 +463,7 @@ describe('GhostTextEngine', () => {
   it('宽字符在行尾放不下、被挤到下一行时，行尾留的空格不算输入', async () => {
     const s = new Sim(['echo 你好世界'], 10, 5)
     await s.start()
+    // eslint-disable-next-line no-irregular-whitespace -- 注释里的全角空格表示留空的那一列（宽字符占位）
     // $ echo 你_｜好世　（第 9 列留空，「好」整体换行）
     await s.type('echo 你好世')
     expect(s.view).toMatchObject({ text: '界', row: 1, col: 4 })

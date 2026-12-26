@@ -17,6 +17,14 @@
 import type { Terminal as XTerm } from '@xterm/xterm'
 
 /**
+ * xterm 内部 _core 上本模块用到的成员。非公开 API，这里只按用到的部分做结构声明：
+ * 运行时逐级做了守卫（见 getXtermCellMetrics），xterm 升级后成员改名时 tsc 能提示重新适配。
+ */
+interface XtermCoreInternals {
+  _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } }
+}
+
+/**
  * 从 xterm 内部 _renderService.dimensions 读取 CSS 像素级单元格尺寸。
  * 失败时回退到用容器实测的近似值，保证功能不中断。
  *
@@ -30,7 +38,7 @@ export function getXtermCellMetrics(
 ): { cellWidth: number; cellHeight: number } | null {
   try {
     // 与 FitAddon 一致的内部 API 访问路径
-    const core = (term as unknown as { _core?: { _renderService?: { dimensions?: any } } })._core
+    const core = (term as unknown as { _core?: XtermCoreInternals })._core
     const dims = core?._renderService?.dimensions
     const cssCell = dims?.css?.cell
     if (cssCell && typeof cssCell.width === 'number' && typeof cssCell.height === 'number'

@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 断言的是终端输出里的 ANSI 转义序列，需要匹配控制字符（ESC 等） */
 import { describe, expect, it } from 'vitest'
 import { highlightTerminalChunk } from '../terminalHighlight'
 

@@ -228,7 +228,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         setAppVersion('1.0.0')
       }
     }
-    fetchVersion()
+    void fetchVersion()
   }, [])
 
   useEffect(() => {
@@ -251,7 +251,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         console.error('Failed to check MCP status:', e)
       }
     }
-    checkMcpStatus()
+    void checkMcpStatus()
   }, [])
 
   const handleMcpToggle = async (checked: boolean) => {
@@ -292,7 +292,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
   useEffect(() => {
     if (visible) {
-      fetchLicense()
+      void fetchLicense()
     }
   }, [visible, fetchLicense])
 
@@ -662,7 +662,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           min={10}
           max={18}
           value={cockpitFontSize}
-          onChange={(v) => setCockpitFontSize(v as number)}
+          onChange={(v) => setCockpitFontSize(v)}
           marks={{ 10: '10', 12: '12', 14: '14', 18: '18' }}
         />
         <Text type="secondary" style={{ fontSize: 12 }}>
@@ -714,7 +714,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         </Text>
         <div style={{ display: 'flex', gap: 12 }}>
           <div
-            onClick={() => { setLayoutMode('classic'); if (!isStandaloneWindow) navigate('/terminal') }}
+            onClick={() => { setLayoutMode('classic'); if (!isStandaloneWindow) void navigate('/terminal') }}
             style={{
               flex: 1, cursor: 'pointer', borderRadius: 10, padding: 12,
               border: `1.5px solid ${layoutMode === 'classic' ? 'var(--color-primary)' : 'var(--color-border)'}`,
@@ -727,7 +727,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             </div>
           </div>
           <div
-            onClick={() => { setLayoutMode('cockpit'); if (!isStandaloneWindow) navigate('/terminal') }}
+            onClick={() => { setLayoutMode('cockpit'); if (!isStandaloneWindow) void navigate('/terminal') }}
             style={{
               flex: 1, cursor: 'pointer', borderRadius: 10, padding: 12,
               border: `1.5px solid ${layoutMode === 'cockpit' ? 'var(--color-primary)' : 'var(--color-border)'}`,
@@ -1187,7 +1187,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
     } finally {
       setAiSaving(false)
     }
-  }, [aiBaseUrl, aiApiKey, aiModel, message])
+  }, [aiBaseUrl, aiApiKey, aiModel])
 
   const handleFetchModels = useCallback(async () => {
     if (!aiBaseUrl.trim()) {
@@ -1213,7 +1213,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
     } finally {
       setAiFetchingModels(false)
     }
-  }, [aiBaseUrl, aiApiKey, aiModel, message])
+  }, [aiBaseUrl, aiApiKey, aiModel])
 
   const handleTestAi = useCallback(async () => {
     if (!aiBaseUrl.trim()) {
@@ -1233,7 +1233,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
     } finally {
       setAiTesting(false)
     }
-  }, [aiBaseUrl, aiApiKey, aiModel, message])
+  }, [aiBaseUrl, aiApiKey, aiModel])
 
   const renderAiSettings = () => {
     // 未激活 Pro：提示升级

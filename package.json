@@ -13,6 +13,8 @@
     "test:coverage": "vitest run --coverage",
     "test:mcp": "node scripts/mcp-contract.mjs",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
     "dist": "tauri build --bundles app && bash scripts/make-dmg.sh"
   },
   "dependencies": {
@@ -64,6 +66,7 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.58.2",
     "@tauri-apps/cli": "^2.10.1",
     "@testing-library/jest-dom": "^6.6.3",
@@ -72,9 +75,14 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.4",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.1",
     "jsdom": "^26.0.0",
     "playwright": "^1.58.2",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^7.3.1",
     "vitest": "^3.0.9"
   }

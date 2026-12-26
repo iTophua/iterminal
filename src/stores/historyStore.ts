@@ -230,7 +230,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       }
     } catch (error) {
       // 服务器没开 SFTP、历史文件不可读等都属于正常情况，命令提示退回只用本应用的历史
-      console.debug('[HistoryStore] Failed to import shell history:', error)
+      console.warn('[HistoryStore] Failed to import shell history:', error)
     }
   },
 

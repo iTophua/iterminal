@@ -85,13 +85,15 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   // 应用主页面、设置弹窗、工具面板全量换肤；驾驶舱为暗色系，强制 dark 模式。
   // 独立终端窗口（#/terminal-window）跟随布局设置：驾驶舱模式下同样由驾驶舱主题接管
   const cockpitActive = layoutMode === 'cockpit'
+  // 基础配色：模块级常量表按 selectedTheme 查表，同一个 selectedTheme 下引用稳定
   const baseThemeDef = themes[selectedTheme] ?? themes.default
-  // memo：合成对象保持稳定引用，避免主题 effect 每次渲染重跑
+  // memo：合成对象保持稳定引用，避免主题 effect 每次渲染重跑。
+  // baseThemeDef 随 selectedTheme 查表得到，两者同进同退，依赖里写 baseThemeDef 即可
   const currentThemeDef = useMemo(
     () => cockpitActive
       ? buildCockpitThemeDefinition(COCKPIT_THEMES[cockpitThemeName], baseThemeDef)
       : baseThemeDef,
-    [cockpitActive, cockpitThemeName, selectedTheme]
+    [cockpitActive, cockpitThemeName, baseThemeDef]
   )
   const colorMode: AppTheme = cockpitActive ? 'dark' : appTheme
   
@@ -104,11 +106,11 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
     disableTransitions()
     applyThemeToDOM(colorMode, selectedTheme, currentThemeDef.colors[colorMode])
-    applyTauriTheme(appThemeMode === 'system' ? null : appTheme)
+    void applyTauriTheme(appThemeMode === 'system' ? null : appTheme)
 
     const bgColor = currentThemeDef.colors[colorMode]['--color-bg-base']
     if (bgColor && bgColor.startsWith('#')) {
-      applyWindowBackground(bgColor)
+      void applyWindowBackground(bgColor)
     }
 
     const timer = requestAnimationFrame(() => {
@@ -134,7 +136,7 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
       const bgColor = themeDef.colors[newTheme]['--color-bg-base']
       if (bgColor && bgColor.startsWith('#')) {
-        applyWindowBackground(bgColor)
+        void applyWindowBackground(bgColor)
       }
 
       const state = useThemeStore.getState()
@@ -162,16 +164,18 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
       try {
         const mainWindow = getCurrentWindow()
         unlisten = await mainWindow.onThemeChanged(({ payload: theme }) => {
-          const newTheme = theme as AppTheme
+          const newTheme = theme
           const storeTheme = useThemeStore.getState().appTheme
           if (newTheme !== storeTheme) {
             handleThemeChange(newTheme)
           }
         })
-      } catch {}
+      } catch {
+        // 订阅不到系统主题变化（非 Tauri 环境或旧版本没有这个事件）时忽略，matchMedia 仍在兜底
+      }
     }
     
-    setupListener()
+    void setupListener()
     
     return () => {
       mediaQuery.removeEventListener('change', handleMediaQueryChange)
@@ -194,7 +198,9 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
           appTheme: resolvedTheme,
           selectedTheme: data.selectedTheme,
         })
-      } catch {}
+      } catch {
+        // 另一个窗口写入的主题数据损坏时忽略，保持当前主题
+      }
     }
     window.addEventListener('storage', handleStorageChange)
     return () => window.removeEventListener('storage', handleStorageChange)

@@ -1,4 +1,3 @@
-export { TerminalToolbar } from './TerminalToolbar'
 export { ContextMenu } from './ContextMenu'
 export { TabContextMenu } from './TabContextMenu'
 export type { TabContextMenuItem, TabMenuEntry } from './TabContextMenu'

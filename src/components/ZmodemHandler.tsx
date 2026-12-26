@@ -48,46 +48,50 @@ export function ZmodemHandler() {
     let unlistenProg: (() => void) | null = null
     let unlistenDone: (() => void) | null = null
 
-    listen<ZmodemRequestEvent>('zmodem-request', async (event) => {
-      const { shell_id, kind } = event.payload
-      try {
-        if (kind === 'receive') {
-          const dir = await open({
-            directory: true,
-            multiple: false,
-            title: 'ZMODEM 接收：选择保存目录',
-          })
-          await invoke('zmodem_respond', {
-            shellId: shell_id,
-            paths: typeof dir === 'string' && dir ? [dir] : null,
-          })
-        } else {
-          const selected = await open({
-            multiple: true,
-            directory: false,
-            title: 'ZMODEM 发送：选择要上传的文件',
-          })
-          const paths = Array.isArray(selected)
-            ? selected
-            : typeof selected === 'string' && selected
-              ? [selected]
-              : null
-          await invoke('zmodem_respond', { shellId: shell_id, paths })
+    void listen<ZmodemRequestEvent>('zmodem-request', (event) => {
+      // 选目录 / 选文件要 await，但 listen 的回调按约定返回 void：异步部分包成立即执行的函数。
+      // 错误都在内部处理完，调用方也不需要等这个 Promise
+      void (async () => {
+        const { shell_id, kind } = event.payload
+        try {
+          if (kind === 'receive') {
+            const dir = await open({
+              directory: true,
+              multiple: false,
+              title: 'ZMODEM 接收：选择保存目录',
+            })
+            await invoke('zmodem_respond', {
+              shellId: shell_id,
+              paths: typeof dir === 'string' && dir ? [dir] : null,
+            })
+          } else {
+            const selected = await open({
+              multiple: true,
+              directory: false,
+              title: 'ZMODEM 发送：选择要上传的文件',
+            })
+            const paths = Array.isArray(selected)
+              ? selected
+              : typeof selected === 'string' && selected
+                ? [selected]
+                : null
+            await invoke('zmodem_respond', { shellId: shell_id, paths })
+          }
+        } catch {
+          await invoke('zmodem_respond', { shellId: shell_id, paths: null }).catch(() => {})
         }
-      } catch {
-        await invoke('zmodem_respond', { shellId: shell_id, paths: null }).catch(() => {})
-      }
+      })()
     }).then((fn) => {
       unlistenReq = fn
     })
 
-    listen<ZmodemProgressEvent>('zmodem-progress', (event) => {
+    void listen<ZmodemProgressEvent>('zmodem-progress', (event) => {
       setActive(event.payload)
     }).then((fn) => {
       unlistenProg = fn
     })
 
-    listen<ZmodemDoneEvent>('zmodem-done', (event) => {
+    void listen<ZmodemDoneEvent>('zmodem-done', (event) => {
       setActive(null)
       const { kind, success, cancelled, files, error } = event.payload
       const verb = kind === 'receive' ? '接收' : '发送'

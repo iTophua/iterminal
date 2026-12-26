@@ -15,7 +15,7 @@ function setup(options: Partial<ConstructorParameters<typeof SessionLogger>[2]> 
     now: () => new Date(2026, 10, 28, 21, 5, 9),
     ...options,
     onError,
-  } as ConstructorParameters<typeof SessionLogger>[2])
+  })
   return { logger, writes, paths, onError }
 }
 

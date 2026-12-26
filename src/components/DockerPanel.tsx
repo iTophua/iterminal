@@ -170,9 +170,12 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
     }
   }, [connectionId, message])
 
-  // 用 ref 持有最新的 fetchContainers，避免轮询 effect 依赖函数引用
+  // 用 ref 持有最新的 fetchContainers，避免轮询 effect 依赖函数引用。
+  // 提交后同步即可：下面的轮询 effect 声明在它之后，同一轮提交里先同步再取用
   const fetchContainersRef = useRef(fetchContainers)
-  fetchContainersRef.current = fetchContainers
+  useEffect(() => {
+    fetchContainersRef.current = fetchContainers
+  }, [fetchContainers])
 
   // 容器自动刷新：只依赖真正的控制变量，不依赖 fetch 函数。
   // 首次立即拉取，不再额外等 200ms；间隔为 0 表示关闭自动刷新
@@ -184,7 +187,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
       }
       return
     }
-    const fetch = () => fetchContainersRef.current()
+    const fetch = (): void => { void fetchContainersRef.current() }
     fetch()
     if (refreshInterval > 0) {
       intervalRef.current = setInterval(fetch, refreshInterval)
@@ -200,7 +203,9 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   // stats 独立轮询（15秒，比列表轮询低频。docker stats --no-stream 较昂贵）
   // 等首屏容器列表返回后再开始，避免和首屏 docker ps 抢资源
   const fetchStatsRef = useRef(fetchStats)
-  fetchStatsRef.current = fetchStats
+  useEffect(() => {
+    fetchStatsRef.current = fetchStats
+  }, [fetchStats])
   useEffect(() => {
     if (activeTab !== 'containers' || !connectionId || paused || !containersLoaded) {
       if (statsIntervalRef.current) {
@@ -209,7 +214,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
       }
       return
     }
-    const fetchS = () => fetchStatsRef.current()
+    const fetchS = (): void => { void fetchStatsRef.current() }
     const initialTimer = setTimeout(() => {
       fetchS()
       statsIntervalRef.current = setInterval(fetchS, 15000)
@@ -238,7 +243,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   // 切到镜像 tab 时加载
   useEffect(() => {
     if (activeTab === 'images' && connectionId && images.length === 0) {
-      fetchImages()
+      void fetchImages()
     }
   }, [activeTab, connectionId, images.length, fetchImages])
 
@@ -255,7 +260,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
       try {
         await containerAction(connectionId, c.id, action)
         message.success(`${labels[action]}成功`)
-        fetchContainers()
+        void fetchContainers()
       } catch (err) {
         message.error(`${labels[action]}失败: ${err}`)
       } finally {
@@ -276,7 +281,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
         onOk: doAction,
       })
     } else {
-      doAction()
+      void doAction()
     }
   }, [connectionId, busyActions, message, modal, fetchContainers])
 
@@ -292,7 +297,7 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
         try {
           await removeImage(connectionId, img.id)
           message.success('已删除')
-          fetchImages()
+          void fetchImages()
         } catch (err) {
           message.error(`删除失败: ${err}`)
         }

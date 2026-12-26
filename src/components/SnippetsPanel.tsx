@@ -51,7 +51,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
   }, [message])
 
   useEffect(() => {
-    loadSnippets()
+    void loadSnippets()
   }, [loadSnippets])
 
   // 提取所有分类用于筛选
@@ -91,7 +91,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
 
   const handleInsert = useCallback((cmd: string) => {
     if (!onInsert) {
-      handleCopy(cmd)
+      void handleCopy(cmd)
       return
     }
     const prompts = findInputPrompts(cmd)
@@ -138,7 +138,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
       })
       message.success(editing ? '已更新' : '已创建')
       setEditVisible(false)
-      loadSnippets()
+      void loadSnippets()
     } catch (err) {
       // validateFields 失败时不报错（表单自带提示），仅 invoke 错误提示
       if (err && typeof err === 'object' && 'errorFields' in err) return
@@ -157,7 +157,7 @@ export default function SnippetsPanel({ onClose, onInsert, onCopy }: SnippetsPan
         try {
           await deleteSnippet(id)
           message.success('已删除')
-          loadSnippets()
+          void loadSnippets()
         } catch (err) {
           message.error(`删除失败: ${err}`)
         }

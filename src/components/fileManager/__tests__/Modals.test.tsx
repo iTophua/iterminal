@@ -13,7 +13,7 @@ describe('CompressModal 输出后缀只展示一次', () => {
         onCancel={vi.fn()}
       />,
     )
-    const input = screen.getByDisplayValue('logs') as HTMLInputElement
+    const input = screen.getByDisplayValue<HTMLInputElement>('logs')
     expect(input.value).toBe('logs')
     // suffix 是 Input 的装饰，不会重复写进输入框值里；页面上 .tar.gz 只出现一次
     expect(input.value.endsWith('.tar.gz')).toBe(false)

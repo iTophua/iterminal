@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { DownOutlined } from '@ant-design/icons'
+import type { Terminal } from '@xterm/xterm'
 import { useTerminalActivityStore } from '../../../stores/terminalActivityStore'
 import { useTerminalStore } from '../../../stores/terminalStore'
 
@@ -18,7 +19,7 @@ interface OverlayProps {
 }
 
 interface ScrollToBottomProps extends OverlayProps {
-  terminalInstances: React.MutableRefObject<Record<string, any>>
+  terminalInstances: React.MutableRefObject<Record<string, Terminal>>
 }
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)

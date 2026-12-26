@@ -32,11 +32,24 @@
  */
 import type { Terminal as XTerm } from '@xterm/xterm'
 
+/**
+ * xterm 内部 _core 上本补丁用到的成员。非公开 API，这里只按用到的部分做结构声明：
+ * 运行时不做任何检查（与 xterm 自己的实现一致），xterm 升级后成员改名时 tsc 能提示重新适配。
+ */
+interface XtermCoreInternals {
+  _inputEvent: (this: XtermCoreInternals, e: InputEvent) => boolean
+  optionsService: { rawOptions: { macOptionIsMeta?: boolean; screenReaderMode?: boolean } }
+  cancel: (e: Event) => void
+  _keyPressHandled?: boolean
+  _unprocessedDeadKey?: boolean
+  coreService: { triggerDataEvent: (data: string, wasUserInput: boolean) => void }
+}
+
 let patchWarned = false
 
 export function applyXtermImePatch(terminal: XTerm): void {
   // 通过非公开 API 拿到内部 CoreBrowserTerminal 实例
-  const core = (terminal as unknown as { _core?: any })._core
+  const core = (terminal as unknown as { _core?: XtermCoreInternals })._core
   if (!core) {
     if (!patchWarned) {
       console.warn('[xtermImePatch] terminal._core 不可访问，xterm 版本可能已变更，跳过 IME 补丁')
@@ -64,7 +77,7 @@ export function applyXtermImePatch(terminal: XTerm): void {
       // 仅在 macOptionIsMeta 开启时跟踪 Option 组合键：此模式下 Option 当 Meta 用，
       // 系统字符化出的 dead-key（如 ˙）是泄漏，该拦。
       // macOptionIsMeta 关闭时 Option 是第三层 shift（输入 © € 等特殊字符），不该拦。
-      const opts = (core as any).optionsService?.rawOptions
+      const opts = core.optionsService?.rawOptions
       if (opts?.macOptionIsMeta && e.altKey && e.key !== 'Alt' && !e.ctrlKey && !e.metaKey) {
         lastKeyWasDeadKey = true
       } else if (e.key === 'Dead') {
@@ -75,25 +88,25 @@ export function applyXtermImePatch(terminal: XTerm): void {
     }, true)
   }
 
-  core._inputEvent = function (e: InputEvent): boolean {
+  core._inputEvent = function (this: XtermCoreInternals, e: InputEvent): boolean {
     if (
       e.data &&
       e.inputType === 'insertText' &&
-      !(this as any).optionsService.rawOptions.screenReaderMode
+      !this.optionsService.rawOptions.screenReaderMode
     ) {
       // 补丁 2：拦截 Option 组合键 / Dead 键产生的 dead-key 字符，不送 PTY。
       // 真实 IME 组合走 insertCompositionText，不会进到这里。
       if (lastKeyWasDeadKey) {
         lastKeyWasDeadKey = false
-        ;(this as any).cancel(e)
+        this.cancel(e)
         return true
       }
       // 补丁 1：对 insertText 类型事件，忽略 composed 与 _keyDownSeen gate。
-      if ((this as any)._keyPressHandled) return false
-      ;(this as any)._unprocessedDeadKey = false
+      if (this._keyPressHandled) return false
+      this._unprocessedDeadKey = false
       const text = e.data
-      ;(this as any).coreService.triggerDataEvent(text, true)
-      ;(this as any).cancel(e)
+      this.coreService.triggerDataEvent(text, true)
+      this.cancel(e)
       return true
     }
     // 其他情况（insertCompositionText、deleteContentBackward 等）走原实现，

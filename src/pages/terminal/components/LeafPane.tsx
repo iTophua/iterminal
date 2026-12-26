@@ -4,6 +4,7 @@ import { PlusOutlined } from '@ant-design/icons'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from 'antd'
 import { SearchAddon } from '@xterm/addon-search'
+import type { Terminal } from '@xterm/xterm'
 import type { SplitPane, ConnectedConnection } from '../../../stores/terminalStore'
 import type { TerminalThemeColors } from '../../../types/theme'
 import type { TerminalSearchResult } from '../../../utils/terminalSearch'
@@ -27,7 +28,7 @@ interface LeafPaneProps {
   ghostTextElementsRef: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   paneRefs: React.MutableRefObject<Map<string, HTMLDivElement>>
   searchAddons: React.MutableRefObject<Record<string, SearchAddon>>
-  terminalInstances: React.MutableRefObject<Record<string, any>>
+  terminalInstances: React.MutableRefObject<Record<string, Terminal>>
   onCloseSession: (connId: string, sessId: string, paneId?: string) => void
   onReconnect: (connectionId: string, isManual: boolean) => void
   onContextMenu: (e: React.MouseEvent, sessionKey: string) => void
@@ -103,17 +104,19 @@ export const LeafPane = React.memo(function LeafPane({
   onSessionTabContextMenu,
 }: LeafPaneProps) {
   const { message } = App.useApp()
-  const terminalSettings = useTerminalStore((state: any) => state.terminalSettings)
-  const shortcutSettings = useTerminalStore((state: any) => state.shortcutSettings)
-  const splitPane = useTerminalStore((state: any) => state.splitPane)
-  const addSessionToPane = useTerminalStore((state: any) => state.addSessionToPane)
-  const setActiveSessionInPane = useTerminalStore((state: any) => state.setActiveSessionInPane)
-  const broadcastEnabled = useTerminalStore((state: any) => state.broadcastEnabled)
-  const toggleBroadcast = useTerminalStore((state: any) => state.toggleBroadcast)
+  const terminalSettings = useTerminalStore((state) => state.terminalSettings)
+  const shortcutSettings = useTerminalStore((state) => state.shortcutSettings)
+  const splitPane = useTerminalStore((state) => state.splitPane)
+  const addSessionToPane = useTerminalStore((state) => state.addSessionToPane)
+  const setActiveSessionInPane = useTerminalStore((state) => state.setActiveSessionInPane)
+  const broadcastEnabled = useTerminalStore((state) => state.broadcastEnabled)
+  const toggleBroadcast = useTerminalStore((state) => state.toggleBroadcast)
 
   const activeSessRaw = pane.activeSessionId
     ? pane.sessions.find(s => s.id === pane.activeSessionId)
     : pane.sessions[0]
+  // 导出只用到会话 id：按 id 建依赖，标题等更新换新会话对象时不重建回调
+  const activeSessId = activeSessRaw?.id
 
   const handleAddSessionToPane = useCallback(async () => {
     try {
@@ -157,8 +160,8 @@ export const LeafPane = React.memo(function LeafPane({
   }, [connectionId, activeSessRaw, terminalInstances])
 
   const handleExport = useCallback(() => {
-    if (!activeSessRaw) return
-    const term = terminalInstances.current[`${connectionId}_${activeSessRaw.id}`]
+    if (!activeSessId) return
+    const term = terminalInstances.current[`${connectionId}_${activeSessId}`]
     if (!term) return
     const content = term.getSelection() || ''
     if (!content) {
@@ -194,7 +197,7 @@ export const LeafPane = React.memo(function LeafPane({
       URL.revokeObjectURL(url)
       message.success('已导出选中内容')
     }
-  }, [connectionId, activeSessRaw?.id, terminalInstances, message])
+  }, [connectionId, activeSessId, terminalInstances, message])
 
   if (!activeSessRaw) return null
   const activeSess = activeSessRaw
@@ -346,7 +349,7 @@ export const LeafPane = React.memo(function LeafPane({
         type="card"
         style={{ flex: '0 0 auto' }}
         tabBarStyle={{ margin: 0, padding: '0 4px', background: 'var(--color-bg-container)', minHeight: 24, height: 24 }}
-        onTabClick={(key) => { if (key === '__add__') handleAddSessionToPane() }}
+        onTabClick={(key) => { if (key === '__add__') void handleAddSessionToPane() }}
         destroyOnHidden={false}
         size="small"
       />

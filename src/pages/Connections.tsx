@@ -52,7 +52,7 @@ const GROUP_ACCENT_COLORS: Record<string, string> = {
 }
 
 // 服务器类型图标
-function getServerIcon(_conn: Connection) {
+function getServerIcon() {
   // 可根据主机名或标签推断，默认用桌面图标
   return <DesktopOutlined />
 }
@@ -159,7 +159,7 @@ function Connections() {
   }
 
   useEffect(() => {
-    refreshRecentConnections()
+    void refreshRecentConnections()
   }, [])
 
   useEffect(() => {
@@ -242,17 +242,17 @@ function Connections() {
     // 页面可见性变化时检测
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        checkAllConnections()
+        void checkAllConnections()
       }
     }
 
     // 初始检测
-    checkAllConnections()
+    void checkAllConnections()
 
     // 使用配置的检测间隔
     intervalId = setInterval(() => {
       if (!document.hidden) {
-        checkAllConnections()
+        void checkAllConnections()
       }
     }, PORT_CHECK_CONFIG.CHECK_INTERVAL)
 
@@ -264,7 +264,7 @@ function Connections() {
       if (intervalId) clearInterval(intervalId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, []) // 空依赖数组，只在挂载时运行一次
+  }, [setAllConnections]) // setAllConnections 是 store action，引用稳定，仍只在挂载时运行一次
 
 
   const searchQuery = searchText.trim().toLowerCase()
@@ -312,7 +312,7 @@ function Connections() {
 
   const handleQuickCopy = (e: React.MouseEvent, text: string, label: string) => {
     e.stopPropagation()
-    navigator.clipboard.writeText(text)
+    void navigator.clipboard.writeText(text)
     message.success(`已复制${label}`)
   }
 
@@ -455,12 +455,14 @@ function Connections() {
     setIsDraggingActive(false)
     if (isReorderMode) {
       suppressClickRef.current = true
-      handleDragEnd()
+      void handleDragEnd()
       setIsReorderMode(false)
     }
     try {
       ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
-    } catch {}
+    } catch {
+      // 指针捕获已释放或指针已失效时 releasePointerCapture 会抛错，无需处理
+    }
   }
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -587,7 +589,7 @@ function Connections() {
 
   const handleConnect = async (conn: Connection) => {
     if (isConnected(conn.id)) {
-      navigate('/terminal')
+      void navigate('/terminal')
       return
     }
 
@@ -610,7 +612,7 @@ function Connections() {
       await refreshRecentConnections()
 
       message.success(`已连接到 ${conn.name}`)
-      navigate('/terminal')
+      void navigate('/terminal')
     } catch (error) {
       console.error('[Connections] Connection failed:', error)
       updateConnectionStatus(conn.id, 'offline')
@@ -755,7 +757,7 @@ function Connections() {
       window.dispatchEvent(new CustomEvent('connections-updated'))
 
       if (shouldConnect) {
-        setTimeout(() => handleConnect(newConn), 50)
+        setTimeout(() => { void handleConnect(newConn) }, 50)
       }
     } catch (error) {
       message.error(`保存失败: ${error}`)
@@ -827,7 +829,7 @@ function Connections() {
     if (selectedGroup !== '全部') {
       setSelectedGroup('全部')
       // 分组来自 URL 查询参数，一并清掉，刷新后筛选状态才一致
-      navigate('/connections', { replace: true })
+      void navigate('/connections', { replace: true })
     }
   }
 
@@ -864,7 +866,7 @@ function Connections() {
                 },
                 shellId
               )
-              navigate('/terminal')
+              void navigate('/terminal')
             } catch (err) {
               message.error(`启动本地终端失败: ${err}`)
             }
@@ -1148,7 +1150,7 @@ function Connections() {
                             flexShrink: 0,
                             marginTop: 1,
                           }}>
-                            {GROUP_ICONS[conn.group] || getServerIcon(conn)}
+                            {GROUP_ICONS[conn.group] || getServerIcon()}
                           </div>
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -1254,7 +1256,7 @@ function Connections() {
                             icon={conn.status === 'connecting' ? <LoadingOutlined style={{ fontSize: 12 }} /> : <PlayCircleOutlined style={{ fontSize: 12 }} />}
                             onClick={(e) => {
                               e.stopPropagation()
-                              if (conn.status !== 'connecting') handleConnect(conn)
+                              if (conn.status !== 'connecting') void handleConnect(conn)
                             }}
                             style={{ color: conn.status === 'connecting' ? 'var(--color-info)' : 'var(--color-primary)', padding: '0 5px', height: 24, fontSize: 12, borderRadius: 4 }}
                           >

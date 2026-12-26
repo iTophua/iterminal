@@ -210,7 +210,7 @@ describe('Connections 页面：空状态与导出', () => {
       </MemoryRouter>
     )
 
-    const search = screen.getByLabelText('搜索连接') as HTMLInputElement
+    const search = screen.getByLabelText<HTMLInputElement>('搜索连接')
     fireEvent.change(search, { target: { value: 'nomatch' } })
     expect(await screen.findByText('未找到匹配的连接')).toBeInTheDocument()
 
@@ -335,7 +335,7 @@ describe('Connections 页面：筛选空状态', () => {
     renderConnections()
 
     expect(await screen.findByText('暂无连接')).toBeInTheDocument()
-    const search = screen.getByLabelText('搜索连接') as HTMLInputElement
+    const search = screen.getByLabelText<HTMLInputElement>('搜索连接')
     fireEvent.change(search, { target: { value: '   ' } })
 
     // 空白不算有效搜索：标题仍是「暂无连接」，也没有「清除搜索」

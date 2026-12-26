@@ -10,7 +10,7 @@ import {
   SearchOutlined,
   SwapOutlined,
 } from '@ant-design/icons'
-import { useTerminalStore, type ConnectedConnection, type Connection } from '../../../../stores/terminalStore'
+import { useTerminalStore, type ConnectedConnection, type Connection, type SplitPane } from '../../../../stores/terminalStore'
 import { ConnectionDot } from '../../../../components/ConnectionDot'
 
 export interface PaletteAction {
@@ -140,7 +140,7 @@ export function CommandPalette({
     }
 
     for (const c of connectedConnections) {
-      const walk = (pane: any) => {
+      const walk = (pane: SplitPane) => {
         for (const sess of pane.sessions ?? []) {
           list.push({
             key: `sess-${c.connectionId}-${sess.id}`,

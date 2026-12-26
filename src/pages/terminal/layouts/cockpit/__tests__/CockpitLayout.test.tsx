@@ -111,7 +111,7 @@ describe('CockpitLayout', () => {
 
   it('每个会话渲染一个浮动窗口，聚焦窗口高亮', () => {
     const conn = makeConn('web', 'Web 服务器', 2)
-    setup([conn] as any)
+    setup([conn])
     const wins = document.querySelectorAll('.ck-win')
     expect(wins.length).toBe(2)
     expect(document.querySelectorAll('.ck-win.focus').length).toBe(1)
@@ -119,7 +119,7 @@ describe('CockpitLayout', () => {
 
   it('点击停靠栏缩略卡切换聚焦并同步活动会话', () => {
     const conn = makeConn('web', 'Web 服务器', 2)
-    setup([conn] as any)
+    setup([conn])
     const dockCards = document.querySelectorAll('.ck-dk')
     expect(dockCards.length).toBe(2)
 
@@ -131,7 +131,7 @@ describe('CockpitLayout', () => {
 
   it('点击右侧工具栏展开抽屉并可切换 tab', () => {
     const conn = makeConn('web', 'Web 服务器')
-    setup([conn] as any)
+    setup([conn])
     fireEvent.click(screen.getByTitle('系统监控'))
     expect(document.querySelector('.ck-drawer')).toBeInTheDocument()
     // 切到 Docker tab
@@ -142,7 +142,7 @@ describe('CockpitLayout', () => {
   it('⌘K 打开命令面板并能搜索主机', () => {
     setup([], [{ id: 'a', name: 'Web 服务器', host: '1.2.3.4', port: 22, username: 'root', group: '', tags: [], status: 'offline' }])
     fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
-    const input = screen.getByPlaceholderText(/连接主机/) as HTMLInputElement
+    const input = screen.getByPlaceholderText<HTMLInputElement>(/连接主机/)
     expect(input).toBeInTheDocument()
     fireEvent.change(input, { target: { value: 'Web' } })
     expect(screen.getByText(/连接 Web 服务器/)).toBeInTheDocument()
@@ -150,7 +150,7 @@ describe('CockpitLayout', () => {
 
   it('专注模式隐藏停靠栏与工具栏', () => {
     const conn = makeConn('web', 'Web 服务器')
-    setup([conn] as any)
+    setup([conn])
     expect(document.querySelector('.ck-dock')).toBeInTheDocument()
     expect(document.querySelector('.ck-rail')).toBeInTheDocument()
     fireEvent.click(screen.getByTitle(/专注模式/))
@@ -173,7 +173,7 @@ describe('CockpitLayout', () => {
     const conn = makeConn('web', 'Web 服务器')
     // 渲染前设置（渲染后 set 会产生未 flush 的更新，角标断言不到）
     useTransferStore.setState({ transferringCount: 2 })
-    setup([conn] as any)
+    setup([conn])
     expect(document.querySelector('.ck-rail-badge')?.textContent).toBe('2')
 
     fireEvent.click(screen.getByTitle('传输管理'))
@@ -203,7 +203,7 @@ describe('CockpitLayout', () => {
   it('Esc 关闭命令面板后把键盘焦点还回焦点终端', () => {
     const conn = makeConn('web', 'Web 服务器')
     const focus = vi.fn()
-    setup([conn] as any, [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
+    setup([conn], [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
     fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
     fireEvent.keyDown(screen.getByPlaceholderText(/连接主机/), { key: 'Escape' })
     expect(document.querySelector('.ck-palette')).toBeNull()
@@ -213,7 +213,7 @@ describe('CockpitLayout', () => {
   it('命令面板打开页面浮层时不把焦点抢回终端', () => {
     const conn = makeConn('web', 'Web 服务器')
     const focus = vi.fn()
-    setup([conn] as any, [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
+    setup([conn], [], { terminalInstances: { current: { 'web_web-s1': { focus } } } })
     fireEvent.click(screen.getByText('搜索主机、跳转会话、运行命令…'))
     fireEvent.click(screen.getByText('打开 MCP 日志').closest('.ck-palette-item') as HTMLElement)
     expect(screen.getByText('MCP 日志', { selector: '.ck-manage-h b' })).toBeInTheDocument()
@@ -225,7 +225,7 @@ describe('CockpitLayout', () => {
       shortcutSettings: { ...DEFAULT_SHORTCUT_SETTINGS, search: 'Alt+S' },
     })
     const setSearchKey = vi.fn()
-    setup([makeConn('web', 'Web 服务器')] as any, [], { setActiveSearchSessionKey: setSearchKey })
+    setup([makeConn('web', 'Web 服务器')], [], { setActiveSearchSessionKey: setSearchKey })
     // 旧的 Cmd/Ctrl+F 不再触发
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true })
     expect(setSearchKey).not.toHaveBeenCalled()
@@ -246,7 +246,7 @@ describe('CockpitLayout', () => {
     // 冒泡阶段的 window 监听收不到。这里核对监听确实注册在 capture 阶段。
     const addSpy = vi.spyOn(window, 'addEventListener')
     const removeSpy = vi.spyOn(window, 'removeEventListener')
-    const view = setup([makeConn('web', 'Web 服务器')] as any)
+    const view = setup([makeConn('web', 'Web 服务器')])
     const isCapture = (opts: unknown) =>
       opts === true || (typeof opts === 'object' && opts !== null && (opts as { capture?: boolean }).capture === true)
     try {

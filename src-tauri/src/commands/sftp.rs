@@ -467,6 +467,18 @@ pub async fn chmod_file(connection_id: String, path: String, mode: i32) -> Resul
     Ok(true)
 }
 
+/// SFTP 的错误是不是「文件 / 目录不存在」。只有这一种能当成不存在：
+/// 权限不足、连接断开、超时都属于「检查失败」。调用方据此决定要不要覆盖同名文件，
+/// 把失败当成不存在就会不询问直接覆盖
+fn is_no_such_file(err: &russh_sftp::client::error::Error) -> bool {
+    match err {
+        russh_sftp::client::error::Error::Status(status) => {
+            matches!(status.status_code, russh_sftp::protocol::StatusCode::NoSuchFile)
+        }
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn file_exists(connection_id: String, path: String) -> Result<bool, String> {
     let path = validate_path(&path)?;
@@ -474,8 +486,19 @@ pub async fn file_exists(connection_id: String, path: String) -> Result<bool, St
 
     match sftp.metadata(&path).await {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(err) if is_no_such_file(&err) => Ok(false),
+        Err(err) => Err(format!("Failed to check if the file exists: {}", err)),
     }
+}
+
+/// 远程用户的 home 目录。SFTP 会话从 home 开始，canonicalize(".") 就是它的绝对路径；
+/// 比 /home/<用户名> 的猜测可靠（root 是 /root，macOS 是 /Users/<用户名>，还可能被自定义）
+#[tauri::command]
+pub async fn get_remote_home_dir(connection_id: String) -> Result<String, String> {
+    let sftp = get_sftp_session(&connection_id).await?;
+    sftp.canonicalize(".")
+        .await
+        .map_err(|e| format!("Failed to resolve the remote home directory: {}", e))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2738,6 +2761,24 @@ pub async fn open_remote_file_in_external_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_exists_only_treats_no_such_file_as_missing() {
+        use russh_sftp::client::error::Error;
+        use russh_sftp::protocol::{Status, StatusCode};
+        let status = |code: StatusCode| {
+            Error::Status(Status {
+                id: 0,
+                status_code: code,
+                error_message: String::new(),
+                language_tag: String::new(),
+            })
+        };
+        assert!(is_no_such_file(&status(StatusCode::NoSuchFile)));
+        assert!(!is_no_such_file(&status(StatusCode::PermissionDenied)));
+        assert!(!is_no_such_file(&status(StatusCode::Failure)));
+        assert!(!is_no_such_file(&Error::Timeout));
+    }
 
     #[test]
     fn test_is_binary_detects_binary() {

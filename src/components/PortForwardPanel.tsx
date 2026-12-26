@@ -517,7 +517,7 @@ export default function PortForwardPanel({ connectionId, onClose }: PortForwardP
             block
             aria-label="转发类型"
             value={kind}
-            onChange={value => handleKindChange(value as PortForwardKind)}
+            onChange={value => handleKindChange(value)}
             options={KIND_OPTIONS}
           />
           <div style={{

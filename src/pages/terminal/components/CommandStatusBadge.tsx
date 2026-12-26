@@ -30,7 +30,7 @@ export function CommandStatusBadge({ sessionKey }: { sessionKey: string }) {
           size="small"
           type="primary"
           icon={<RobotOutlined />}
-          onClick={askAi!}
+          onClick={askAi}
           style={{ height: 20, fontSize: 11, padding: '0 8px' }}
         >
           问 AI

@@ -6,3 +6,8 @@ allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
   - '@codemirror/lang-markdown@6.5.1'
+# eslint-plugin-react 7.37.5（最新版）的 peer 范围只写到 eslint ^9.7，未随 ESLint 10 更新；
+# 实测在 ESLint 10 下可用（配置里避开了它唯一一处调用已移除 API 的 'detect' 路径）
+peerDependencyRules:
+  allowedVersions:
+    eslint: '>=9.7'

@@ -40,16 +40,15 @@ function loadBundledFont(): Promise<void> {
   const family = `"${BUNDLED_FONT_FAMILY}"`
   return new Promise(resolve => {
     let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
     const done = () => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       resolve()
     }
-    timer = setTimeout(done, FONT_LOAD_TIMEOUT_MS)
+    const timer: ReturnType<typeof setTimeout> = setTimeout(done, FONT_LOAD_TIMEOUT_MS)
     // 可变字重字体是一个文件，按常规和粗体各请求一次，等它解码完再用
-    Promise.all([fonts.load(`14px ${family}`), fonts.load(`bold 14px ${family}`)])
+    void Promise.all([fonts.load(`14px ${family}`), fonts.load(`bold 14px ${family}`)])
       .catch(err => console.warn('[terminalFont] 内置字体加载失败，按回落字体显示:', err))
       .then(done)
   })

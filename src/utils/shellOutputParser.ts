@@ -1,3 +1,4 @@
+/* eslint-disable no-control-regex -- 终端协议需要匹配控制字符（ESC/BEL/CR 等） */
 /**
  * Shell 输出解析器
  * 用于从终端输出中提取执行的命令
@@ -16,15 +17,16 @@ import type { Terminal, IBufferLine } from '@xterm/xterm'
  */
 const PROMPT_PATTERNS: RegExp[] = [
   /❯\s*$/,
-  /^[\w\-@.\[\]]+@[\w\-.]+:[~\/\w\-.,]*[\$#]\s*$/,
+  /^[\w\-@.[\]]+@[\w\-.]+:[~/\w\-.,]*[$#]\s*$/,
   /^#\s*$/,
-  /^[~\/\w\-.,]*[\$#]\s*$/,
-  /^\[[\w\-@.\s~]+\][\$#]\s*$/,
-  /^\s*[\$#]\s*$/,
+  /^[~/\w\-.,]*[$#]\s*$/,
+  // 方括号里可能是完整路径（[root@host /var/log]#），要允许 /
+  /^\[[\w\-@.\s~/]+\][$#]\s*$/,
+  /^\s*[$#]\s*$/,
 ]
 
 const EXCLUDE_PATTERNS: RegExp[] = [
-  /['"`][^'"`]*[\$#>][^'"`]*['"`]/,
+  /['"`][^'"`]*[$#>][^'"`]*['"`]/,
   /^\s*#.*$/,
   /<<\s*\w+/,
   /^\s*(if|then|else|fi|case|esac|for|while|do|done)\b/,
@@ -52,7 +54,7 @@ const OSC_REGEX = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g
  * 捕获组 1 = /path 部分（不含 file://host）
  * 用于终端 cd 后通知文件管理面板跟随切换。
  */
-const OSC7_REGEX = /\x1b\]7;file:\/\/[^\/]*(\/[^\x07\x1b]*)?(?:\x07|\x1b\\)/
+const OSC7_REGEX = /\x1b\]7;file:\/\/[^/]*(\/[^\x07\x1b]*)?(?:\x07|\x1b\\)/
 
 /**
  * Shell Integration OSC 133 序列
@@ -202,8 +204,8 @@ export function extractLastCommand(
     if (stripped.includes('[MCP]')) continue
 
     // 使用更严格的提示符匹配：必须是标准格式
-    // 格式：[user@host path]$ 或 user@host:path$ 或 ❯
-    const strictPromptMatch = stripped.match(/^(\[[\w\-@.\s~]+\]|[\w\-@.\[\]]+@[\w\-.]+:[~\/\w\-.,]*|❯)\s*[\$#]?\s*/)
+    // 格式：[user@host path]$ 或 user@host:path$ 或 ❯（方括号里可能是完整路径，要允许 /）
+    const strictPromptMatch = stripped.match(/^(\[[\w\-@.\s~/]+\]|[\w\-@.[\]]+@[\w\-.]+:[~/\w\-.,]*|❯)\s*[$#]?\s*/)
     if (strictPromptMatch) {
       const promptLen = strictPromptMatch[0].length
       const commandPart = stripped.slice(promptLen).trim()

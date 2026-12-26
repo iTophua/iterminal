@@ -184,7 +184,7 @@ export function cockpitColorOverrides(t: CockpitTheme): Partial<ThemeVariableSet
  */
 export function buildCockpitThemeDefinition(t: CockpitTheme, base: ThemeDefinition): ThemeDefinition {
   const override = cockpitColorOverrides(t)
-  const darkVars = { ...base.colors.dark, ...override } as ThemeVariableSet
+  const darkVars = { ...base.colors.dark, ...override }
   return {
     ...base,
     id: base.id,
@@ -192,7 +192,7 @@ export function buildCockpitThemeDefinition(t: CockpitTheme, base: ThemeDefiniti
     colors: {
       light: darkVars,
       dark: darkVars,
-    } as ThemeDefinition['colors'],
+    },
     antdPrimary: { light: t.swatch, dark: t.swatch },
   }
 }

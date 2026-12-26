@@ -37,7 +37,8 @@ export function useAppInitialization() {
     isComplete: false,
     hasError: false,
   })
-  const startTimeRef = useRef(Date.now())
+  // 起始时间在初始化 effect 里赋值（渲染期不调用 Date.now()），这里的初始值不会被读到
+  const startTimeRef = useRef(0)
   const progressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const cancelledRef = useRef(false)
 
@@ -80,7 +81,7 @@ export function useAppInitialization() {
         }
         return { ...prev, displayProgress: prev.displayProgress + diff * 0.15 }
       })
-    }, 50) as unknown as ReturnType<typeof setInterval> // 20fps——肉眼已足够平滑，62fps(16ms) 无必要
+    }, 50) // 20fps——肉眼已足够平滑，62fps(16ms) 无必要
   }, [])
 
   useEffect(() => {
@@ -160,7 +161,9 @@ export function useAppInitialization() {
               animateDisplayProgress((completedSteps / totalSteps) * 100)
               fontsLoaded = true
             }
-          } catch {}
+          } catch {
+            // 缓存的字体列表解析失败：当作没有缓存，走下面的后端加载
+          }
         }
 
         if (!fontsLoaded) {
@@ -197,7 +200,7 @@ export function useAppInitialization() {
         const migratedCount = await migrateFromLocalStorage()
         if (cancelledRef.current) return
         if (migratedCount > 0) {
-          console.log(`Migrated ${migratedCount} connections from localStorage`)
+          console.warn(`Migrated ${migratedCount} connections from localStorage`)
         }
         updateStep('migrate', 'done')
         completedSteps++
@@ -246,13 +249,11 @@ export function useAppInitialization() {
         setupNightlyCleanup()
         if (cancelledRef.current) return
         updateStep('cleanup', 'done')
-        completedSteps++
         updateProgress(100)
         animateDisplayProgress(100)
       } catch (error) {
         console.error('Cleanup failed:', error)
         updateStep('cleanup', 'error')
-        completedSteps++
         updateProgress(100)
         animateDisplayProgress(100)
       }
@@ -270,7 +271,7 @@ export function useAppInitialization() {
       }
     }
 
-    runInitialization()
+    void runInitialization()
 
     return () => {
       cancelledRef.current = true

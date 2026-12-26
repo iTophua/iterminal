@@ -36,8 +36,11 @@ export function TabContextMenu({
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
   // 用 ref 拿最新的 onClose，避免调用方传内联箭头函数时每次重渲染都重跑菜单聚焦 effect
+  // 渲染期不能写 ref：改在 layout effect 里同步，提交阶段就更新完，事件处理器读到的仍是最新的 onClose
   const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose
+  })
 
   useLayoutEffect(() => {
     if (!visible) return

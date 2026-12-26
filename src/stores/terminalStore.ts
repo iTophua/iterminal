@@ -422,6 +422,7 @@ function loadCockpitPersist(): {
       }
     }
   } catch {
+    // localStorage 不可用或内容损坏时按没有持久化处理，用默认的布局设置
   }
   return null
 }
@@ -436,6 +437,7 @@ function persistCockpit(state: { layoutMode: LayoutMode; cockpitTheme: CockpitTh
       geometry: state.cockpitWindowGeometry,
     }))
   } catch {
+    // 写入失败（被禁用 / 配额已满）只影响下次启动的布局恢复，忽略
   }
 }
 
@@ -1127,7 +1129,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             
             const movedPane: SplitPane = {
               id: newChildPaneId,
-              sessions: [movedSession!],
+              sessions: [movedSession],
               activeSessionId: sessionId,
             }
             
@@ -1210,7 +1212,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         if (pane.id === targetPaneId) {
           const newChildPane: SplitPane = {
             id: `pane-${nextId()}`,
-            sessions: [movedSession!],
+            sessions: [movedSession],
             activeSessionId: sessionId,
           }
           const children = newPosition === 'first'

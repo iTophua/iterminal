@@ -53,7 +53,7 @@ export default function SshConfigImport({ onImported, buttonClassName, open: con
     if (!isControlled || !controlledOpen) return
     void loadPreview()
     // loadPreview 每次渲染都是新函数，只跟随受控 open 变化即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [isControlled, controlledOpen])
 
   const run = async () => {

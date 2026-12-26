@@ -43,7 +43,7 @@ function MenuActionHandler() {
       const action = event.payload
       switch (action) {
         case 'new-connection':
-          navigate('/connections')
+          void navigate('/connections')
           break
         case 'import-connections':
           window.dispatchEvent(new CustomEvent('import-connections'))
@@ -84,11 +84,11 @@ function MenuActionHandler() {
           document.execCommand('selectAll')
           break
         case 'toggle-fullscreen':
-          getCurrentWindow().toggleMaximize()
+          void getCurrentWindow().toggleMaximize()
           break
         case 'show-about':
           // 统一到「设置 → 关于」：菜单栏与设置里的关于页不再各弹一套
-          try { localStorage.setItem('iterminal_settings_category', 'about') } catch {}
+          try { localStorage.setItem('iterminal_settings_category', 'about') } catch { /* localStorage 不可用时忽略：只影响设置弹窗默认停在哪个分类 */ }
           window.dispatchEvent(new CustomEvent('iterminal:open-settings-category', { detail: 'about' }))
           setSettingsVisible(true)
           break
@@ -96,7 +96,7 @@ function MenuActionHandler() {
     })
 
     return () => {
-      unlisten.then(fn => fn())
+      void unlisten.then(fn => fn())
     }
   }, [navigate, setSettingsVisible])
 
@@ -142,64 +142,70 @@ function McpConnectionHandler() {
   useEffect(() => {
     const unlisten = listen<{ connectionId: string; connection: { id: string; name: string; host: string; port: number; username: string } }>(
       'connection-opened',
-      async (event) => {
-        const { connectionId, connection: conn } = event.payload
+      (event) => {
+        // listen 的回调要返回 void：异步处理放进立即执行的 async 函数，返回的 Promise 显式丢弃
+        void (async () => {
+          const { connectionId, connection: conn } = event.payload
 
-        // 防重复：store 中已有则仅激活
-        const existing = connectedConnections.find(c => c.connectionId === connectionId)
-        if (existing) {
-          setActiveConnection(connectionId)
-          navigate('/terminal')
-          return
-        }
+          // 防重复：store 中已有则仅激活
+          const existing = connectedConnections.find(c => c.connectionId === connectionId)
+          if (existing) {
+            setActiveConnection(connectionId)
+            void navigate('/terminal')
+            return
+          }
 
-        try {
-          // AI 建立的连接已有 SSH session 但没 shell，补创建
-          const shellId = await invoke<string>('get_shell', { id: connectionId })
-          // 从保存的连接里找回凭据，断线重连要用（事件本身不带密码）
-          const saved = await findSavedCredentials(conn)
-          addConnection({
-            id: conn.id,
-            name: conn.name,
-            host: conn.host,
-            port: conn.port,
-            username: conn.username,
-            password: saved?.password,
-            keyFile: saved?.keyFile,
-            group: saved?.group || '',
-            tags: saved?.tags || [],
-            status: 'online',
-          }, shellId)
-          navigate('/terminal')
-        } catch (e) {
-          console.error('[MCP] Failed to auto-open terminal:', e)
-        }
+          try {
+            // AI 建立的连接已有 SSH session 但没 shell，补创建
+            const shellId = await invoke<string>('get_shell', { id: connectionId })
+            // 从保存的连接里找回凭据，断线重连要用（事件本身不带密码）
+            const saved = await findSavedCredentials(conn)
+            addConnection({
+              id: conn.id,
+              name: conn.name,
+              host: conn.host,
+              port: conn.port,
+              username: conn.username,
+              password: saved?.password,
+              keyFile: saved?.keyFile,
+              group: saved?.group || '',
+              tags: saved?.tags || [],
+              status: 'online',
+            }, shellId)
+            void navigate('/terminal')
+          } catch (e) {
+            console.error('[MCP] Failed to auto-open terminal:', e)
+          }
+        })()
       }
     )
 
-    return () => { unlisten.then(fn => fn()) }
+    return () => { void unlisten.then(fn => fn()) }
   }, [navigate, connectedConnections, addConnection, setActiveConnection])
 
   // MCP 后台保存的连接（iter_save_connection）直接写 DB，前端 store 不知情；
   // 收到 connections-changed 后从 DB 重载，连接管理页实时显示
   useEffect(() => {
-    const unlisten = listen('connections-changed', async () => {
-      try {
-        const { getConnections } = await import('./services/database')
-        const list = await getConnections()
-        const prev = useTerminalStore.getState().allConnections
-        // 保留既有在线状态（DB 里不存 status），避免连接中的卡片闪烁成离线
-        useTerminalStore.getState().setAllConnections(
-          list.map(c => {
-            const p = prev.find(x => x.id === c.id)
-            return p ? { ...c, status: p.status } : c
-          })
-        )
-      } catch (e) {
-        console.error('[MCP] Failed to reload connections:', e)
-      }
+    const unlisten = listen('connections-changed', () => {
+      // listen 的回调要返回 void：异步处理放进立即执行的 async 函数，返回的 Promise 显式丢弃
+      void (async () => {
+        try {
+          const { getConnections } = await import('./services/database')
+          const list = await getConnections()
+          const prev = useTerminalStore.getState().allConnections
+          // 保留既有在线状态（DB 里不存 status），避免连接中的卡片闪烁成离线
+          useTerminalStore.getState().setAllConnections(
+            list.map(c => {
+              const p = prev.find(x => x.id === c.id)
+              return p ? { ...c, status: p.status } : c
+            })
+          )
+        } catch (e) {
+          console.error('[MCP] Failed to reload connections:', e)
+        }
+      })()
     })
-    return () => { unlisten.then(fn => fn()) }
+    return () => { void unlisten.then(fn => fn()) }
   }, [])
 
   return null
@@ -352,7 +358,7 @@ function SessionSaver() {
     let unlisten: (() => void) | null = null
 
     // 使用 onCloseRequested 阻止默认关闭行为，确保异步清理完成后再关闭窗口
-    appWindow.onCloseRequested(async (event) => {
+    void appWindow.onCloseRequested(async (event) => {
       event.preventDefault()
       if (isClosing.current) return
       isClosing.current = true

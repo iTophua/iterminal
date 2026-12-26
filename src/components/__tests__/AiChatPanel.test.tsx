@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { App } from 'antd'
 import AiChatPanel from '../AiChatPanel'
+import { listConversations } from '../../services/ai'
 import type { AiChatChunk } from '../../services/ai'
 
 // jsdom 无 ResizeObserver（antd 的 Input.TextArea / Tooltip 会用到）
@@ -224,5 +225,50 @@ describe('AiChatPanel 流式生命周期', () => {
     fireEvent.change(textarea, { target: { value: '第二条' } })
     fireEvent.click(screen.getByRole('button', { name: /发送/ }))
     await waitFor(() => expect(chatSendStreamMock).toHaveBeenCalledTimes(2))
+  })
+
+  it('流式期间切走再切回：切走之前到达的工具步骤不会丢', async () => {
+    const listMock = vi.mocked(listConversations)
+    const defaultList = [{ id: 'conv-1', title: '测试对话', connectionId: null, createdAt: 1, updatedAt: 2 }]
+    listMock.mockResolvedValue(defaultList)
+    try {
+      let chunkCb: ((chunk: AiChatChunk) => void) | null = null
+      chatSendStreamMock.mockImplementation(async (
+        _conversationId: string,
+        _text: string,
+        _context: unknown,
+        onChunk: (chunk: AiChatChunk) => void,
+      ) => {
+        chunkCb = onChunk
+        return { cancel: () => {} }
+      })
+
+      const { rerender } = renderPanel()
+      const textarea = await screen.findByPlaceholderText(/问点什么/)
+      fireEvent.change(textarea, { target: { value: '排查一下磁盘' } })
+      fireEvent.click(screen.getByRole('button', { name: /发送/ }))
+      await waitFor(() => expect(chunkCb).not.toBeNull())
+
+      act(() => { chunkCb!({ tool: { status: 'running', name: 'bash', args: 'df -h' } }) })
+      expect(await screen.findByText('df -h')).toBeInTheDocument()
+
+      // 切到新建的对话：展示状态清空
+      fireEvent.click(screen.getByRole('button', { name: '新建对话' }))
+      await waitFor(() => expect(screen.queryByText('df -h')).toBeNull())
+      // 切走期间又到达一步
+      act(() => { chunkCb!({ tool: { status: 'running', name: 'bash', args: 'free -m' } }) })
+      expect(screen.queryByText('free -m')).toBeNull()
+
+      // 切回流式中的对话：当前对话从列表里消失时，自动回落到列表第一个
+      rerender(
+        <App>
+          <AiChatPanel connectionId="conn-2" onClose={() => {}} />
+        </App>,
+      )
+      expect(await screen.findByText('df -h')).toBeInTheDocument()
+      expect(screen.getByText('free -m')).toBeInTheDocument()
+    } finally {
+      listMock.mockImplementation(async () => defaultList)
+    }
   })
 })
