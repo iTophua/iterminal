@@ -150,8 +150,11 @@
 │   │       ├── license.rs      # License 验证 (存根/Pro)
 │   │       ├── api.rs          # HTTP API 服务器 (axum)
 │   │       ├── system.rs       # 系统信息 (字体等)
-│   │       └── db.rs           # 数据库操作 + 命令历史清理
+│   │       ├── db.rs           # 数据库操作 + 命令历史清理
+│   │       └── diagnostics.rs  # 诊断信息导出（只读快照，不含敏感值）
 │   │   └── db/                 # 数据库 (SQLite + 加密存储)
+│   │       ├── crypto.rs       # 凭据加密（AES-256-GCM，密文带版本前缀）
+│   │       └── keychain.rs     # 凭据主密钥存系统钥匙串
 │   ├── mcp/                    # 原生 MCP server（`iterminal --mcp`；tools.json / prompts.json 编译期嵌入）
 │   ├── Cargo.toml              # Rust 依赖
 │   ├── tauri.conf.json         # Tauri 配置
@@ -171,6 +174,8 @@
 | 添加新 SFTP 功能 | `src-tauri/src/commands/sftp.rs` | 文件传输逻辑 |
 | 新窗口功能 | `src-tauri/src/commands/window.rs` | 创建新窗口 Tauri 命令 |
 | 数据库操作 | `src-tauri/src/commands/db.rs` | 连接 CRUD、加密存储、命令历史清理 |
+| 凭据加密 / 钥匙串 | `src-tauri/src/db/crypto.rs`、`src-tauri/src/db/keychain.rs` | v3 钥匙串主密钥、v2 / 旧版解密回退、启动时自动换成当前版本 |
+| 诊断信息 | `src-tauri/src/commands/diagnostics.rs` | 只读快照：版本、行数、开关、凭据保护方式与各版本密文条数（不含敏感值） |
 | 数据库服务层 | `src/services/database.ts` | 前端数据库服务封装 |
 | License 验证 | `src-tauri/src/commands/license.rs` | 存根版本，Pro 版在私有仓库 |
 | HTTP API 服务器 | `src-tauri/src/commands/api.rs` | MCP 桥接 API (axum, 端口 27149) |
@@ -538,7 +543,12 @@ cd src-tauri && cargo test --lib
 - MCP API 端口 27149（`api.rs`）
 - SFTP 使用独立 SSH 连接，不阻塞终端
 - 文件传输在后台执行，通过 Events 通知前端
-- 连接数据存储在后端 SQLite，密码使用 AES-256-GCM 加密
+- 连接数据存储在后端 SQLite，密码使用 AES-256-GCM 加密。正式构建的主密钥是随机生成、存放在系统钥匙串里的
+  （macOS Keychain / Windows 凭据管理器 / Linux Secret Service），数据库文件本身不含足以解密的信息。
+  **开发构建默认不用钥匙串**：ad-hoc 签名的二进制每次重编签名都会变，macOS 会为每次重编弹一次授权框；
+  联调钥匙串路径时设 `ITERMINAL_KEYCHAIN=on`。`ITERMINAL_KEYCHAIN=off` 是排障用的退路（退回按机器标识派生的 v2 密钥）。
+  取值 `on / true / yes / 1` 打开，`off / false / no / 0` 以及认不出的值关闭（忽略大小写与首尾空白），关闭的原因会进诊断信息；
+  正式构建里被环境变量关掉时标准错误会有一行日志
 - Shell 输出通过 Events 推送，事件名格式 `shell-output-{shellId}`
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
 - CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（Lint + 类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
@@ -548,7 +558,9 @@ cd src-tauri && cargo test --lib
 - 商业版构建: `../iterminal-pro/scripts/build-pro.sh` (从私有仓库复制代码后构建)；克隆后先执行一次 `git config core.hooksPath .githooks` 启用提交前校验
 - MCP server 内置于应用可执行文件：`iterminal --mcp`（stdio）/ `--mcp-sse`，Rust 实现，运行不需要 Node.js；接入方式为设置页"复制安装指令"（agent 自安装，command 直接指向可执行文件）。旧版注册（node + ~/.iterminal/bin/mcp-launcher.mjs）由 app 启动时改写成转调原生 server（mcp_register.rs，只有正式构建维护）
 - 应用没开时，工具调用会在后台把它拉起来（mcp/autostart.rs）：GUI 进程启动时占 `~/.iterminal/app-<端口>.lock`（app_instance.rs），MCP 靠它区分「没启动」和「在运行但 MCP 服务没开」，后者尊重设置、不启动也不替用户开开关。只有工具调用会触发拉起（`ApiClient::for_tool_calls`），resources/list 不会；指定了 ITERMINAL_API_BASE（契约测试的假应用）时不拉起
-- 开发构建与正式版按同一套 `cfg!(debug_assertions)` 区分：API 端口 27150 / 27149、数据库 `iterminal-dev.db` / `iterminal.db`、token 文件 `~/.iterminal/mcp_token-dev` / `mcp_token`（路径函数在 api.rs 的 `mcp_token_file_path`，MCP 侧共用同一个）、实例锁 `app-<端口>.lock`。旧版启动器只有正式构建维护。两个构建可以同时运行，新增这类本机共享状态时要跟着分开
+- 开发构建与正式版按同一套 `cfg!(debug_assertions)` 区分：API 端口 27150 / 27149、数据库 `iterminal-dev.db` / `iterminal.db`、token 文件 `~/.iterminal/mcp_token-dev` / `mcp_token`（路径函数在 api.rs 的 `mcp_token_file_path`，MCP 侧共用同一个）、实例锁 `app-<端口>.lock`。旧版启动器只有正式构建维护。两个构建可以同时运行，新增这类本机共享状态时要跟着分开。
+  例外：凭据主密钥的「取或建」互斥锁 `credential-master-key.lock` 是 dev / 正式共用的——钥匙串条目本身分开，共用一把锁无害。
+  `iterminal --mcp` 进程不碰钥匙串和数据库（`main.rs` 里在初始化之前就返回）
 - 字体列表缓存在 localStorage，首次加载后不再重复加载
 - 连接列表在启动时预加载到 store，全局共享状态
 - 命令历史在数据库启动时自动清理过期和孤立记录
@@ -590,6 +602,30 @@ TerminalWindow.tsx
 - **主机密钥验证已跳过** - `check_server_key` 无条件返回 true
 - 生产环境应实现 known_hosts 验证或让用户确认新主机
 - **认证方式**：支持密码认证和 SSH 密钥认证
-  - 密码：AES-256-GCM 加密存储
+  - 密码：AES-256-GCM 加密存储，主密钥存系统钥匙串（见下方「凭据加密」）
   - 密钥：支持 OpenSSH 和 PEM 格式私钥文件
   - 密钥路径支持 `~` 展开（如 `~/.ssh/id_rsa`）
+
+- **凭据加密提升的是机密性，不是完整性**：数据库文件单独泄露解不开；但为了兼容老数据，v2 / 无前缀的旧密文仍被接受，
+  能写数据库却拿不到钥匙串的人可以用公开的机器标识派生 v2 密钥去伪造一条凭据（启动迁移还会把它换成 v3）。
+  不要把它当成防篡改手段
+- **密文版本**：带前缀——`v3:` 钥匙串主密钥（当前）、`v2:` 按机器标识派生；无前缀是更早的 v1 / v0。解密按前缀各找各的密钥。
+  主密钥可用时每次启动都把还不是 v3 的密文换成 v3（已经是 v3 的只核对还能不能解开、不重写）
+- **钥匙串不可用时**（没有桌面会话的 Linux、用户在授权框上点了拒绝、`ITERMINAL_KEYCHAIN=off`）：新密文退回 v2；
+  已有的 v3 密文只是暂时读不出来（「暂时锁住」= v3 密文 + 此刻没有主密钥），除了用户显式删除连接，任何路径都不会改写或
+  删除它——迁移跳过它；保存连接、合并导入时如果没传新密码（空串也算没传）就保留原密文（只改名称 / 分组、批量改分组都安全）；
+  带密码导出（只看选中的连接）、全量备份 / 同步、覆盖导入会直接报错而不是产出缺密码的文件或删掉它们。钥匙串恢复后重启即可。
+  「没传就保留」对任何现在解不开的密文都成立（包括损坏的、别的机器写的、主密钥被更换后的 v3）——它可能还找得回来，
+  留着也不碍事；但导出 / 导入的拦截只认「暂时锁住」，否则一条坏密文会把这些操作永久拦住
+- **主密钥条目被删除或更换**（用户手动清了钥匙串、恢复了别的机器的数据库）：旧的 v3 密文永久解不开，只能重新填写。
+  应用不会察觉这种情况并照常生成新密钥，所以「复制诊断信息」里会单独报「有 N 条凭据已解不开」——摘要里也会有
+- **诊断信息的三种状态**：钥匙串在用且都能解开；钥匙串不可用、有 N 条凭据暂时解不开；钥匙串在用但有 N 条已解不开。
+  如果连库里的凭据都统计不了（数据库出错），摘要写「凭据状态未知（统计失败）」并附提醒，不会显示成一切正常
+- **macOS 上的授权框**：应用目前是 ad-hoc 签名（`signingIdentity: "-"`）。启用钥匙串时每次启动都会读钥匙串
+  （启动迁移需要主密钥），所以每次升级后的第一次启动会弹一次「iTerminal 想要使用钥匙串中的机密信息」，点「始终允许」即可，
+  下次升级前不再弹；即使库里一条凭据都没有也会弹。用 Developer ID 签名后可避免
+- **主密钥的创建是跨进程互斥的**（`~/.iterminal/credential-master-key.lock`）：应用不阻止开第二个实例，自动拉起也可能同时
+  起多个；钥匙串后端都是「有就覆盖」，不互斥的话并发的实例会各拿到一把密钥（`iterminal --mcp` 进程不碰钥匙串和数据库）。
+  拿不到锁的进程只读不建：读不到就退回 v2
+- **换电脑 / 重装系统**：v3 密文绑定本机的钥匙串，只拷走数据库文件是解不开的。带密码迁移用应用内的导出
+  （勾选包含密码）或 WebDAV / Gist 同步——同步包由同步口令派生密钥加密、与机器无关，导入时会在本机重新加密

@@ -37,6 +37,9 @@ urlencoding = "2.1"
 # 数据库和加密
 rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
+# 凭据主密钥存系统钥匙串（macOS Keychain / Windows 凭据管理器 / Linux Secret Service）。
+# 默认特性就是跨平台的后端（Linux 走纯 Rust 的 zbus，不需要 libdbus）；5.x 还是 alpha，锁在 4.x
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
 lazy_static = "1.4"
 shellexpand = "3.1"
 # License 签名（Free stub 不使用，Pro 构建注入 license.rs 后使用）

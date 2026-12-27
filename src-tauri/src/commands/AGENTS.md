@@ -10,9 +10,13 @@ commands/
 ├── ssh.rs      # SSH connection, shell, command execution (~540 lines)
 ├── sftp.rs     # SFTP file operations (~1250 lines)
 ├── db.rs       # Database CRUD, encrypted storage (~200 lines)
+├── diagnostics.rs # Diagnostics export (read-only snapshot, no secrets)
 ├── license.rs  # License validation (~260 lines)
 ├── api.rs      # HTTP API server for MCP (~200 lines)
 └── system.rs   # System info (fonts) (~50 lines)
+
+src/db/       # (与 commands/ 同级) crypto.rs (credential encryption, versioned ciphertext)
+              # + keychain.rs (master key in the OS keychain)
 ```
 
 ## Where to Look
@@ -71,6 +75,14 @@ commands/
 | `export_connections` | async fn | db.rs | 导出连接为 JSON |
 | `import_connections` | async fn | db.rs | 从 JSON 导入连接 |
 | `migrate_from_localstorage` | async fn | db.rs | 迁移 localStorage 数据 |
+| `encrypt_password` / `decrypt_password` | fn | db/crypto.rs | 凭据加解密。`v3:` 钥匙串主密钥、`v2:` 机器标识派生、无前缀 = 更早版本；按前缀选密钥 |
+| `master_key` | fn | db/keychain.rs | 系统钥匙串里的主密钥；不用或用不了时为 None，加解密退回 v2。开发构建默认不用（`ITERMINAL_KEYCHAIN=on` 打开） |
+| `migrate_secrets_to_current` | fn | db.rs | 主密钥可用时每次启动把还不是 v3 的密文换成 v3（IMMEDIATE 事务）；解不开的原样保留 |
+| `is_locked_ciphertext` | fn | db.rs | 「暂时锁住」= v3 密文 + 此刻没有主密钥。导出 / 导入的拦截只认它（`is_undecryptable_ciphertext` 是更宽的「现在解不开」） |
+| `save_connection_into` / `resolve_secret` | fn | db.rs | 保存连接、合并导入：没传（或传空串）而库里那条现在解不开时保留原密文，不用 NULL 覆盖；读与写在同一个 IMMEDIATE 事务里 |
+| `ensure_no_locked_secrets` | fn | db.rs | 带密码导出（可只看选中的 id）、全量备份、覆盖 / 全量导入前的检查：有暂时锁住的凭据就报错，不产出缺密码的文件、不删除 |
+| `with_immediate_transaction` | fn | db.rs | `BEGIN IMMEDIATE` 写事务 + RAII 守卫（返回错误 / panic / COMMIT 失败都会回滚）；并发写时等待而非 `database is locked`。不能嵌套 |
+| `collect_diagnostics` | fn | diagnostics.rs | 诊断信息：凭据保护方式、各版本密文条数、三种状态的提醒；不含任何密文 |
 
 ## Tauri Events Architecture
 
@@ -103,12 +115,13 @@ commands/
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
-│                     加密 (db/crypto.rs)                      │
+│                加密 (db/crypto.rs + db/keychain.rs)          │
 ├─────────────────────────────────────────────────────────────┤
-│  encrypt_password(plaintext, key) -> ciphertext              │
-│  decrypt_password(ciphertext, key) -> plaintext              │
+│  encrypt_password(plaintext) -> "v3:" | "v2:" + base64(...)  │
+│  decrypt_password(ciphertext) -> plaintext (按前缀选密钥)     │
 │  算法: AES-256-GCM                                           │
-│  密钥: 从机器特征派生 (32 bytes)                              │
+│  密钥: 正式构建 = 系统钥匙串里的随机主密钥 (keyring crate)     │
+│        钥匙串不可用 / 开发构建 = 从机器特征派生 (v2, 同以前)   │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -244,3 +257,15 @@ ShellSession {
 - **Don't** share SSH connection between Shell and SFTP - use independent connections
 - **Don't** emit progress events too frequently - limit to every 200ms
 - **Don't** use blocking operations in Tauri commands - use `tokio::spawn`
+- **Don't** 改已有密文版本的语义（`v3:` / `v2:` 前缀、v2 KDF 的域分隔串）——老密文会解不开。换密钥方案必须新增版本前缀，并保留所有旧版本的解密路径
+- **Don't** 在主密钥不可用时改写 v3 密文（例如退化成 v2）——解不开就原样保留，等钥匙串恢复；改写只会把「暂时解不开」变成「密码永久丢失」
+- **Don't** 去掉主密钥「取或建」的文件锁（`~/.iterminal/credential-master-key.lock`），也不要在拿不到锁时允许新建——应用不阻止多开，
+  同时启动的实例会并发地第一次用它；钥匙串后端都是「有就覆盖」，不加锁时实测 6 个并发进程里 5 个拿不到主密钥，
+  「先查后覆盖」的交错下还会各拿到一把不同的密钥（`iterminal --mcp` 进程不碰钥匙串和数据库，不是并发方）
+- **Don't** 用 NULL / 空串覆盖一条现在解不开的凭据密文——它只是读不出来，不是没有，可能还找得回来。写入统一走
+  `resolve_secret`（没传或空串 + 解不开 → 保留）；会删行的操作（带密码导出、全量备份、覆盖 / 全量导入）先过
+  `ensure_no_locked_secrets`，但拦截只认「暂时锁住」（v3 + 无主密钥）——把「解不开」定义得太宽，一条坏密文就会把这些操作永久拦住
+- **Don't** 在「先读后写」的路径上用 DEFERRED 事务（`unchecked_transaction()`）——启动迁移、保存连接、合并导入都是先读再写，
+  WAL 下并发时后者在读后升级写锁会直接 `database is locked`（busy_timeout 对这种升级不生效）。一律用 `with_immediate_transaction`；
+  主密钥要在开事务之前解析（解析可能要弹授权框，不能拿着写锁等）
+- **Don't** 让单元测试访问系统钥匙串——`cfg(test)` 下 keychain 模块固定按「不用」处理；真钥匙串往返测试需要 `ITERMINAL_TEST_REAL_KEYCHAIN=1`，用独立条目并在结束时删除

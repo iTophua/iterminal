@@ -1,4 +1,8 @@
-use crate::db::crypto::{decrypt_password, encrypt_password, migrate_encrypted_password};
+use crate::db::crypto::{
+    ciphertext_version, decrypt_password, encrypt_password, master_key, migrate_encrypted_password,
+    CiphertextVersion,
+};
+use rusqlite::OptionalExtension as _;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -136,13 +140,13 @@ pub fn init_database(app_handle: tauri::AppHandle) -> Result<bool, String> {
 
     let conn = Connection::open(&path_str).map_err(|e| e.to_string())?;
 
-    // 启用 WAL 模式提升并发性能
-    conn.pragma_update(None, "journal_mode", &"WAL")
-        .map_err(|e| format!("Failed to enable WAL mode: {}", e))?;
-
-    // 设置 busy_timeout，并发访问时等待而非立即失败
+    // 先设 busy_timeout（并发访问时等待而非立即失败），再启用 WAL 模式提升并发性能——
+    // 两个实例同时首次建库时，设置 WAL 这一步本身也可能撞锁
     conn.pragma_update(None, "busy_timeout", &5000)
         .map_err(|e| format!("Failed to set busy_timeout: {}", e))?;
+
+    conn.pragma_update(None, "journal_mode", &"WAL")
+        .map_err(|e| format!("Failed to enable WAL mode: {}", e))?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS connections (
@@ -337,13 +341,24 @@ pub fn init_database(app_handle: tauri::AppHandle) -> Result<bool, String> {
 
     migrate_passwords_if_needed(&conn)?;
 
+    // 系统钥匙串里的主密钥可用时，把还不是 v3 的密文换成 v3。每次启动都跑：已经是 v3 的只核对能否解开、不重写
+    if crate::db::keychain::keychain_active() {
+        let count = migrate_secrets_to_current(&conn)?;
+        if count > 0 {
+            println!(
+                "[Database] Re-encrypted {} secrets with the keychain master key (v3)",
+                count
+            );
+        }
+    }
+
     DB_INITIALIZED.store(true, Ordering::SeqCst);
 
     Ok(true)
 }
 
 /// settings 里保存了加密凭据的 JSON 字段：迁移到新 KDF 时一并重新加密。
-const SECRET_SETTING_FIELDS: &[(&str, &[&str])] = &[
+pub(crate) const SECRET_SETTING_FIELDS: &[(&str, &[&str])] = &[
     ("ai_config", &["encrypted_api_key"]),
     (
         "webdav_sync_config",
@@ -351,11 +366,13 @@ const SECRET_SETTING_FIELDS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// 一次性迁移：把老 KDF（v1 DefaultHasher / v0）写的密文透明地换成 v2 密文。
+/// 一次性迁移：把老 KDF（v1 DefaultHasher / v0）写的密文透明地换成带版本前缀的密文。
 ///
 /// 老的 `password_migration_v2` 标记是 v0→v1 迁移留下的，那时密文还是无前缀格式；
-/// 现在 v2 密文带 "v2:" 前缀，靠独立的 `credential_kdf_v2_migrated` 标记再迁一次。
+/// v2 密文带 "v2:" 前缀，靠独立的 `credential_kdf_v2_migrated` 标记再迁一次。
 /// 没来得及迁移的老密文也不会丢：decrypt_password 会自动回退 v1 / v0 密钥。
+///
+/// 这里换成的是「当前版本」：系统钥匙串可用时直接就是 v3，否则是 v2（已经是当前版本的只核对能否解开、不重写）
 fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
     let migrated: bool = conn
         .query_row(
@@ -370,12 +387,80 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
         return Ok(());
     }
 
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // 主密钥可能要弹系统授权框：在开事务之前解析，不要在持有写锁的时候等用户
+    let master_key = master_key();
+    let migrated_count = with_immediate_transaction(conn, |tx| {
+        let migrated_count = migrate_secrets_with(tx, master_key)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('credential_kdf_v2_migrated', 'true')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(migrated_count)
+    })?;
+
+    if migrated_count > 0 {
+        println!(
+            "[Database] Migrated {} secrets to the current encryption key",
+            migrated_count
+        );
+    }
+
+    Ok(())
+}
+
+/// 把还不是当前版本的密文换成当前版本（主密钥可用时是 v3），返回改写了多少个。
+///
+/// 只要主密钥可用，每次启动都跑一遍：已经是当前版本的只核对还能不能解开、不重写，开销可以忽略。
+/// 不用「只迁一次」的标记，是因为钥匙串可能时好时坏（用户拒绝过一次授权、之后又允许）：
+/// 按标记只迁一次的话，钥匙串不可用期间写下的 v2 密文就永远是 v2 了。
+/// 解不开的密文（包括主密钥不可用时的 v3）原样保留，见 migrate_encrypted_password 的说明
+fn migrate_secrets_to_current(conn: &Connection) -> Result<usize, String> {
+    let master_key = master_key();
+    with_immediate_transaction(conn, |tx| migrate_secrets_with(tx, master_key))
+}
+
+/// 以 BEGIN IMMEDIATE 跑一段写事务：一开始就持有写锁。
+///
+/// `unchecked_transaction()` 默认是 DEFERRED（读到才加读锁、写到才升级成写锁）：WAL 下两个进程同时启动、
+/// 都先读后写时，后提交的那个升级写锁会直接得到 `database is locked`，busy_timeout 对这种升级不生效；
+/// IMMEDIATE 下后者会等前者提交（受 busy_timeout 约束）再正常执行
+fn with_immediate_transaction<T>(
+    conn: &Connection,
+    body: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let mut guard = RollbackOnDrop { conn, done: false };
+    let value = body(conn)?;
+    // COMMIT 失败时 guard 还没标记完成，drop 时会回滚
+    conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+    guard.done = true;
+    Ok(value)
+}
+
+/// 事务守卫：函数体返回错误、panic，或 COMMIT 失败时回滚，不让连接上挂着半截事务
+struct RollbackOnDrop<'a> {
+    conn: &'a Connection,
+    done: bool,
+}
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// connections 里的登录密码 / 私钥口令，以及 settings 里嵌着的加密字段，逐个换成 `master_key` 对应版本的密文
+/// （有主密钥是 v3，没有是 v2）。返回改写了多少个
+fn migrate_secrets_with(conn: &Connection, master_key: Option<&[u8; 32]>) -> Result<usize, String> {
     let mut migrated_count = 0usize;
 
     // 1. connections：登录密码 + 私钥口令
     {
-        let mut stmt = tx
+        let mut stmt = conn
             .prepare("SELECT id, password, key_passphrase FROM connections")
             .map_err(|e| e.to_string())?;
         let records: Vec<(String, Option<String>, Option<String>)> = stmt
@@ -385,12 +470,13 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
             .collect();
 
         for (id, password, key_passphrase) in records {
-            let (password_needs, new_password) = migrate_encrypted_password(password.as_deref());
+            let (password_needs, new_password) =
+                migrate_encrypted_password(master_key, password.as_deref());
             let (passphrase_needs, new_passphrase) =
-                migrate_encrypted_password(key_passphrase.as_deref());
+                migrate_encrypted_password(master_key, key_passphrase.as_deref());
 
             if password_needs || passphrase_needs {
-                tx.execute(
+                conn.execute(
                     "UPDATE connections SET password = COALESCE(?1, password), key_passphrase = COALESCE(?2, key_passphrase) WHERE id = ?3",
                     rusqlite::params![new_password, new_passphrase, id],
                 )
@@ -401,28 +487,16 @@ fn migrate_passwords_if_needed(conn: &Connection) -> Result<(), String> {
     }
 
     // 2. settings 里嵌着的加密字段（AI API Key、WebDAV / Gist / 同步口令）
-    migrated_count += migrate_setting_secrets(&tx)?;
+    migrated_count += migrate_setting_secrets(conn, master_key)?;
 
-    tx.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('credential_kdf_v2_migrated', 'true')",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-
-    tx.commit().map_err(|e| e.to_string())?;
-
-    if migrated_count > 0 {
-        println!(
-            "[Database] Migrated {} secrets to v2 encryption key",
-            migrated_count
-        );
-    }
-
-    Ok(())
+    Ok(migrated_count)
 }
 
-/// 把 settings 里 JSON 中的加密字段从老 KDF 换成 v2（只动已知字段，其它内容原样保留）。
-fn migrate_setting_secrets(conn: &Connection) -> Result<usize, String> {
+/// 把 settings 里 JSON 中的加密字段换成 `master_key` 对应版本的密文（只动已知字段，其它内容原样保留）。
+fn migrate_setting_secrets(
+    conn: &Connection,
+    master_key: Option<&[u8; 32]>,
+) -> Result<usize, String> {
     let mut migrated = 0usize;
 
     for (setting_key, fields) in SECRET_SETTING_FIELDS {
@@ -447,7 +521,7 @@ fn migrate_setting_secrets(conn: &Connection) -> Result<usize, String> {
                 Some(s) if !s.is_empty() => s.to_string(),
                 _ => continue,
             };
-            let (needs, new_value) = migrate_encrypted_password(Some(&enc));
+            let (needs, new_value) = migrate_encrypted_password(master_key, Some(&enc));
             if needs {
                 if let Some(new_value) = new_value {
                     obj.insert((*field).to_string(), serde_json::Value::String(new_value));
@@ -521,15 +595,202 @@ fn get_connections_from(conn: &Connection) -> Result<Vec<ConnectionRecord>, Stri
     Ok(result)
 }
 
+/// 一条连接在库里现有的凭据密文：(password, key_passphrase)
+fn stored_connection_secrets(
+    conn: &Connection,
+    id: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    conn.query_row(
+        "SELECT password, key_passphrase FROM connections WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+    .map(|row| row.unwrap_or((None, None)))
+}
+
+/// 「暂时锁住」的凭据：用系统钥匙串主密钥加密的 v3 密文，而此刻没有主密钥（钥匙串被拒绝、暂时故障、
+/// 用环境变量关了）。它只是暂时读不出来，**绝不能被改写或删除**——钥匙串恢复之后还能用。
+///
+/// 只认这一种。其它解不开的密文（损坏的、别的机器写的 v2 / 旧版、主密钥被更换后的 v3）是已经丢了，
+/// 不是暂时读不出来，按「没有」处理，行为与以前一致
+pub(crate) fn is_locked_ciphertext(encrypted: Option<&str>) -> bool {
+    match encrypted {
+        Some(value) => {
+            !value.is_empty()
+                && ciphertext_version(value) == CiphertextVersion::Keychain
+                && master_key().is_none()
+        }
+        None => false,
+    }
+}
+
+/// 表里实际存在的列名（表不存在时为空集）。`table` 只能是本文件里的字面量
+fn existing_columns(
+    conn: &Connection,
+    table: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<std::collections::HashSet<String>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(names)
+}
+
+/// 连接表里的凭据密文：登录密码 / 私钥口令（空值不算）
+fn connection_secret_ciphertexts(
+    conn: &Connection,
+    ids: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    let mut secrets = Vec::new();
+    // 给了 id 列表却是空的：没有选中任何连接，也就没有凭据可看（不能拼出 WHERE id IN ()）
+    if ids.is_some_and(<[String]>::is_empty) {
+        return Ok(secrets);
+    }
+
+    // 老库 / 测试库可能缺其中一列：只查表里实际有的。其它数据库错误照常返回——这个结果用于判断
+    // 「有没有暂时锁住的凭据」，不能因为查询失败就当成没有
+    let existing = existing_columns(conn, "connections")?;
+    let selected: Vec<&str> = ["password", "key_passphrase"]
+        .into_iter()
+        .filter(|column| existing.contains(*column))
+        .collect();
+    if !selected.is_empty() {
+        // 给了 id 列表就只看这些连接（导出子集时不让别的连接把这次导出拦下来）
+        let placeholders = ids
+            .map(|list| vec!["?"; list.len()].join(","))
+            .unwrap_or_default();
+        let filter = if ids.is_some() {
+            format!(" WHERE id IN ({placeholders})")
+        } else {
+            String::new()
+        };
+        let sql = format!("SELECT {} FROM connections{filter}", selected.join(", "));
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(ids.unwrap_or(&[])), |row| {
+                (0..selected.len())
+                    .map(|i| row.get::<_, Option<String>>(i))
+                    .collect::<Result<Vec<Option<String>>, _>>()
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let values: Vec<Option<String>> = row.map_err(|e| e.to_string())?;
+            secrets.extend(
+                values
+                    .into_iter()
+                    .flatten()
+                    .filter(|secret| !secret.is_empty()),
+            );
+        }
+    }
+    Ok(secrets)
+}
+
+/// 库里所有加密过的凭据密文：连接的登录密码 / 私钥口令，以及 settings 里嵌着的加密字段（空值不算）。
+/// 用于诊断信息统计各版本的条数
+pub(crate) fn collect_secret_ciphertexts(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut secrets = connection_secret_ciphertexts(conn, None)?;
+
+    for (setting_key, fields) in SECRET_SETTING_FIELDS {
+        // 没有这一项设置是正常的；解析不了的非 JSON 旧值也跳过
+        let Some(value) = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [setting_key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        else {
+            continue;
+        };
+        for field in fields.iter() {
+            if let Some(secret) = value.get(*field).and_then(|v| v.as_str()) {
+                if !secret.is_empty() {
+                    secrets.push(secret.to_string());
+                }
+            }
+        }
+    }
+    Ok(secrets)
+}
+
+/// 连接表里「暂时锁住」的凭据条数；给了 `ids` 就只数这些连接。只数连接：带密码导出、备份、覆盖导入动的只是
+/// connections 表，AI Key / 同步口令这类设置项不在其中（同步口令的保存是「空白保留旧值」；AI Key 的保存是
+/// None 保留、Some("") 才是显式清空，界面上的空输入会转成 None）
+pub(crate) fn locked_connection_secret_count(
+    conn: &Connection,
+    ids: Option<&[String]>,
+) -> Result<usize, String> {
+    Ok(connection_secret_ciphertexts(conn, ids)?
+        .iter()
+        .filter(|secret| is_locked_ciphertext(Some(secret)))
+        .count())
+}
+
+/// 带密码导出 / 备份 / 覆盖导入之前调用：有解不开的凭据就拒绝。`consequence` 说明如果继续会发生什么
+/// （「导出的文件会缺少这些密码」「覆盖导入会把它们删除」），不要产出一份缺密码的文件让用户以为密码都带上了
+pub(crate) fn ensure_no_locked_secrets(
+    conn: &Connection,
+    consequence: &str,
+    ids: Option<&[String]>,
+) -> Result<(), String> {
+    let locked = locked_connection_secret_count(conn, ids)?;
+    if locked > 0 {
+        return Err(format!(
+            "有 {locked} 条凭据现在解不开（系统钥匙串不可用），{consequence}。请等钥匙串恢复可用后重试",
+        ));
+    }
+    Ok(())
+}
+
+/// 有密文而现在解不开——不论原因：暂时锁住、主密钥被更换、别的机器写的、损坏的。
+/// 用户没有碰密码时不顺手抹掉它：它可能还找得回来（钥匙串条目有备份、以后修好了解密），
+/// 留着也不碍事——解不开的密文在读出来时本来就按「没有」处理
+pub(crate) fn is_undecryptable_ciphertext(encrypted: Option<&str>) -> bool {
+    match encrypted {
+        Some(value) if !value.is_empty() => decrypt_password(value).is_none(),
+        _ => false,
+    }
+}
+
+/// 实际要写进库的凭据密文：传了非空的新值就用当前密钥加密；没传（或传的是空串）而库里那条现在解不开，就保留原密文；
+/// 否则按「没有」处理。界面上的编辑、批量改分组、合并导入都会在用户没碰密码时传上来空值——
+/// 用 NULL 覆盖一条现在读不出来的密文，可能把还能找回来的密码变成永久丢失
+fn resolve_secret(incoming: Option<&str>, stored: Option<String>) -> Option<String> {
+    // 空串等同于没传：外部或旧版的导入文件里可能写着 "password": ""
+    let incoming = incoming.filter(|value| !value.is_empty());
+    match incoming {
+        Some(value) => Some(encrypt_password(value)),
+        None if is_undecryptable_ciphertext(stored.as_deref()) => stored,
+        None => None,
+    }
+}
+
 #[tauri::command]
 pub fn save_connection(connection: ConnectionRecord) -> Result<bool, String> {
-    let conn = get_db()?;
+    save_connection_into(&get_db()?, &connection)
+}
 
-    let encrypted_password = connection.password.as_ref().map(|p| encrypt_password(p));
+fn save_connection_into(conn: &Connection, connection: &ConnectionRecord) -> Result<bool, String> {
+    // 读旧密文与写新值放在同一个写事务里：两个实例同时保存同一条连接时，不会把旧密文回写、覆盖对方刚写入的值
+    with_immediate_transaction(conn, |tx| save_connection_row(tx, connection))
+}
 
-    let encrypted_passphrase = connection.key_passphrase.as_ref().map(|p| encrypt_password(p));
+/// 在已开启的事务里写入一条连接
+fn save_connection_row(tx: &Connection, connection: &ConnectionRecord) -> Result<bool, String> {
+    let (stored_password, stored_passphrase) = stored_connection_secrets(tx, &connection.id)?;
+    let encrypted_password = resolve_secret(connection.password.as_deref(), stored_password);
+    let encrypted_passphrase =
+        resolve_secret(connection.key_passphrase.as_deref(), stored_passphrase);
 
-    conn.execute(
+    tx.execute(
         "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
         rusqlite::params![
@@ -656,12 +917,17 @@ pub fn export_connections(
     connection_ids: Option<Vec<String>>,
     include_password: Option<bool>,
 ) -> Result<String, String> {
+    let include_password = include_password.unwrap_or(false);
+    if include_password {
+        // 只看要导出的那些连接
+        ensure_no_locked_secrets(
+            &get_db()?,
+            "导出的文件会缺少这些密码（也可以选择不包含密码导出）",
+            connection_ids.as_deref(),
+        )?;
+    }
     let all_connections = get_connections()?;
-    export_connections_json(
-        all_connections,
-        connection_ids,
-        include_password.unwrap_or(false),
-    )
+    export_connections_json(all_connections, connection_ids, include_password)
 }
 
 fn parse_import_connections(json_data: &str) -> Result<Vec<ConnectionRecord>, String> {
@@ -701,41 +967,47 @@ fn import_connections_into(
     merge: bool,
 ) -> Result<usize, String> {
     let connections = parse_import_connections(json_data)?;
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // 写事务：合并导入要先读旧密文再写，读与写之间不能有别人提交（DEFERRED 下会直接 database is locked）；
+    // 守卫和随后的删除也在同一个事务里
+    with_immediate_transaction(conn, |tx| {
+        if !merge {
+            // 覆盖导入会清掉现有的全部连接：其中有现在解不开的凭据时拒绝，免得它们被无声地删掉
+            ensure_no_locked_secrets(tx, "覆盖导入会把它们删除", None)?;
+            tx.execute("DELETE FROM connections", [])
+                .map_err(|e| e.to_string())?;
+        }
 
-    if !merge {
-        tx.execute("DELETE FROM connections", [])
+        let mut imported_count = 0;
+        for record in connections {
+            // 合并导入时文件里可能不带密码（导出时没勾选）：保留库里那条现在解不开的
+            let (stored_password, stored_passphrase) = stored_connection_secrets(tx, &record.id)?;
+            let encrypted_password = resolve_secret(record.password.as_deref(), stored_password);
+            let encrypted_passphrase =
+                resolve_secret(record.key_passphrase.as_deref(), stored_passphrase);
+            tx.execute(
+                "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
+                rusqlite::params![
+                    record.id,
+                    record.name,
+                    record.host,
+                    record.port,
+                    record.username,
+                    encrypted_password,
+                    record.key_file,
+                    record.group_name,
+                    record.tags,
+                    encrypted_passphrase,
+                    record.auth_method,
+                    record.jump_host_id,
+                    record.color,
+                ],
+            )
             .map_err(|e| e.to_string())?;
-    }
-
-    let mut imported_count = 0;
-    for record in connections {
-        let encrypted_password = record.password.as_ref().map(|p| encrypt_password(p));
-        let encrypted_passphrase = record.key_passphrase.as_ref().map(|p| encrypt_password(p));
-        tx.execute(
-            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
-            rusqlite::params![
-                record.id,
-                record.name,
-                record.host,
-                record.port,
-                record.username,
-                encrypted_password,
-                record.key_file,
-                record.group_name,
-                record.tags,
-                encrypted_passphrase,
-                record.auth_method,
-                record.jump_host_id,
-                record.color,
-            ],
-        ).map_err(|e| e.to_string())?;
-        imported_count += 1;
-    }
-
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(imported_count)
+            imported_count += 1;
+        }
+        Ok(imported_count)
+    })
 }
 
 #[tauri::command]
@@ -745,6 +1017,8 @@ pub fn import_connections(json_data: String, merge: bool) -> Result<usize, Strin
 }
 
 fn export_all_data_from(conn: &Connection) -> Result<String, String> {
+    // 全量导出用于换机迁移和同步备份：宁可失败，也不产出一份缺密码的备份
+    ensure_no_locked_secrets(conn, "这份全量备份会缺少这些密码", None)?;
     let connections = get_connections_from(conn)?;
 
     let settings = AppSettings {
@@ -786,74 +1060,74 @@ pub fn export_all_data() -> Result<String, String> {
 /// 白名单内 payload 为 null 的键也保留本地原值（对方没设置 ≠ 要把本地清空）。
 pub(crate) fn import_all_data_into(conn: &Connection, json_data: &str) -> Result<usize, String> {
     let import_data: ExportData = serde_json::from_str(json_data).map_err(|e| e.to_string())?;
+    // 全量导入会清掉现有的全部连接：守卫和随后的删除放在同一个写事务里
+    with_immediate_transaction(conn, |tx| {
+        ensure_no_locked_secrets(tx, "全量导入会把它们删除", None)?;
 
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM connections", [])
+            .map_err(|e| e.to_string())?;
 
-    tx.execute("DELETE FROM connections", [])
-        .map_err(|e| e.to_string())?;
+        let mut imported_count = 0;
+        for record in import_data.connections.clone() {
+            let encrypted_password = record.password.as_ref().map(|p| encrypt_password(p));
+            let encrypted_passphrase = record.key_passphrase.as_ref().map(|p| encrypt_password(p));
+            tx.execute(
+                "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
+                rusqlite::params![
+                    record.id,
+                    record.name,
+                    record.host,
+                    record.port,
+                    record.username,
+                    encrypted_password,
+                    record.key_file,
+                    record.group_name,
+                    record.tags,
+                    encrypted_passphrase,
+                    record.auth_method,
+                    record.jump_host_id,
+                    record.color,
+                ],
+            ).map_err(|e| e.to_string())?;
+            imported_count += 1;
+        }
 
-    let mut imported_count = 0;
-    for record in import_data.connections.clone() {
-        let encrypted_password = record.password.as_ref().map(|p| encrypt_password(p));
-        let encrypted_passphrase = record.key_passphrase.as_ref().map(|p| encrypt_password(p));
-        tx.execute(
-            "INSERT OR REPLACE INTO connections (id, name, host, port, username, password, key_file, group_name, tags, key_passphrase, auth_method, jump_host_id, updated_at, color)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, ?13)",
-            rusqlite::params![
-                record.id,
-                record.name,
-                record.host,
-                record.port,
-                record.username,
-                encrypted_password,
-                record.key_file,
-                record.group_name,
-                record.tags,
-                encrypted_passphrase,
-                record.auth_method,
-                record.jump_host_id,
-                record.color,
-            ],
-        ).map_err(|e| e.to_string())?;
-        imported_count += 1;
-    }
-
-    if let Some(settings) = import_data.settings {
-        let pairs: [(&str, Option<String>); 8] = [
-            ("theme", settings.theme),
-            ("terminal_font", settings.terminal_font),
-            (
-                "terminal_font_size",
-                settings.terminal_font_size.map(|v| v.to_string()),
-            ),
-            (
-                "terminal_scrollback",
-                settings.terminal_scrollback.map(|v| v.to_string()),
-            ),
-            ("terminal_cursor_style", settings.terminal_cursor_style),
-            (
-                "terminal_cursor_blink",
-                settings.terminal_cursor_blink.map(|v| v.to_string()),
-            ),
-            (
-                "terminal_copy_on_select",
-                settings.terminal_copy_on_select.map(|v| v.to_string()),
-            ),
-            ("terminal_theme", settings.terminal_theme),
-        ];
-        for (key, value) in pairs {
-            if let Some(v) = value {
-                tx.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                    [key, &v],
-                )
-                .map_err(|e| e.to_string())?;
+        if let Some(settings) = import_data.settings {
+            let pairs: [(&str, Option<String>); 8] = [
+                ("theme", settings.theme),
+                ("terminal_font", settings.terminal_font),
+                (
+                    "terminal_font_size",
+                    settings.terminal_font_size.map(|v| v.to_string()),
+                ),
+                (
+                    "terminal_scrollback",
+                    settings.terminal_scrollback.map(|v| v.to_string()),
+                ),
+                ("terminal_cursor_style", settings.terminal_cursor_style),
+                (
+                    "terminal_cursor_blink",
+                    settings.terminal_cursor_blink.map(|v| v.to_string()),
+                ),
+                (
+                    "terminal_copy_on_select",
+                    settings.terminal_copy_on_select.map(|v| v.to_string()),
+                ),
+                ("terminal_theme", settings.terminal_theme),
+            ];
+            for (key, value) in pairs {
+                if let Some(v) = value {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                        [key, &v],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
-    }
-
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(imported_count)
+        Ok(imported_count)
+    })
 }
 
 #[tauri::command]
@@ -1713,7 +1987,31 @@ mod tests {
 
     fn init_test_db() -> Arc<StdMutex<Connection>> {
         let conn = Connection::open_in_memory().expect("Failed to create in-memory DB");
+        create_test_schema(&conn);
+        Arc::new(StdMutex::new(conn))
+    }
 
+    /// 临时文件库（WAL + busy_timeout），供需要两个连接的并发测试用；每个 tag 一个目录
+    /// （Connection 不是 Sync，各线程自己打开；这里返回库文件所在目录）
+    fn init_test_db_file(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("iterminal-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("test.db")).unwrap();
+        conn.pragma_update(None, "busy_timeout", &3000).unwrap();
+        conn.pragma_update(None, "journal_mode", &"WAL").unwrap();
+        create_test_schema(&conn);
+        drop(conn);
+        dir
+    }
+
+    fn open_test_db_file(dir: &std::path::Path) -> Connection {
+        let conn = Connection::open(dir.join("test.db")).unwrap();
+        conn.pragma_update(None, "busy_timeout", &3000).unwrap();
+        conn
+    }
+
+    fn create_test_schema(conn: &Connection) {
         conn.execute(
             "CREATE TABLE IF NOT EXISTS connections (
                 id TEXT PRIMARY KEY,
@@ -1745,8 +2043,6 @@ mod tests {
             [],
         )
         .expect("Failed to create settings table");
-
-        Arc::new(StdMutex::new(conn))
     }
 
     fn save_connection_test(
@@ -2344,5 +2640,476 @@ mod tests {
             )
             .unwrap();
         assert_eq!(password_again, password);
+    }
+
+    /// 主密钥可用时密文换成 v3；主密钥不可用时不碰 v3。测试进程里没有真的钥匙串，
+    /// 用一把固定的测试密钥直接走 migrate_secrets_with
+    #[test]
+    fn test_migrate_secrets_to_v3_with_master_key_and_leave_v3_alone_without_it() {
+        use crate::db::crypto::{ciphertext_version, decrypt_with_backend, CiphertextVersion};
+
+        const KEY: [u8; 32] = [5u8; 32];
+        let db = init_test_db();
+        let conn = db.lock().unwrap();
+
+        // 测试进程里没有主密钥：新写的是 v2 密文
+        let v2_pw = encrypt_password("pw-1");
+        assert_eq!(ciphertext_version(&v2_pw), CiphertextVersion::MachineId);
+        conn.execute(
+            "INSERT INTO connections (id, name, host, port, username, password, key_passphrase) VALUES ('c1', 'C1', 'h', 22, 'root', ?1, NULL)",
+            rusqlite::params![v2_pw],
+        )
+        .unwrap();
+        let ai_config = serde_json::json!({
+            "base_url": "https://example.test",
+            "encrypted_api_key": encrypt_password("sk-1"),
+            "model": "m"
+        });
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('ai_config', ?1)",
+            [ai_config.to_string()],
+        )
+        .unwrap();
+
+        // 主密钥可用：两处都换成 v3，并且能用这把主密钥解开；其它字段原样保留
+        assert_eq!(migrate_secrets_with(&conn, Some(&KEY)).unwrap(), 2);
+        let password: String = conn
+            .query_row(
+                "SELECT password FROM connections WHERE id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ciphertext_version(&password), CiphertextVersion::Keychain);
+        assert_eq!(
+            decrypt_with_backend(Some(&KEY), &password).as_deref(),
+            Some("pw-1")
+        );
+        let ai: serde_json::Value =
+            serde_json::from_str(&setting_value(&conn, "ai_config").unwrap()).unwrap();
+        let enc = ai["encrypted_api_key"].as_str().unwrap();
+        assert_eq!(ciphertext_version(enc), CiphertextVersion::Keychain);
+        assert_eq!(
+            decrypt_with_backend(Some(&KEY), enc).as_deref(),
+            Some("sk-1")
+        );
+        assert_eq!(ai["base_url"], "https://example.test");
+
+        // 已经是 v3：再跑一遍没有需要改写的
+        assert_eq!(migrate_secrets_with(&conn, Some(&KEY)).unwrap(), 0);
+
+        // 主密钥不可用：v3 密文解不开，但不被改写（否则密码就永久丢了）
+        assert_eq!(migrate_secrets_with(&conn, None).unwrap(), 0);
+        let password_again: String = conn
+            .query_row(
+                "SELECT password FROM connections WHERE id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(password_again, password);
+    }
+
+    /// 连接保存：库里那条凭据现在解不开（钥匙串不可用时的 v3 密文）时，没传密码就保留原密文。
+    /// 测试进程里没有主密钥，所以用固定密钥写出的 v3 密文正好是「解不开」的
+    mod locked_secrets {
+        use super::*;
+        use crate::db::crypto::{ciphertext_version, encrypt_with_backend, CiphertextVersion};
+
+        const KEY: [u8; 32] = [5u8; 32];
+
+        fn record(id: &str, name: &str) -> ConnectionRecord {
+            ConnectionRecord {
+                id: id.into(),
+                name: name.into(),
+                host: "h".into(),
+                port: 22,
+                username: "root".into(),
+                password: None,
+                key_file: None,
+                key_passphrase: None,
+                auth_method: None,
+                jump_host_id: None,
+                color: None,
+                group_name: Some("prod".into()),
+                tags: None,
+                last_connected_at: None,
+                created_at: None,
+                updated_at: None,
+                sort_order: None,
+            }
+        }
+
+        fn insert_locked(db: &Connection) -> (String, String) {
+            let password = encrypt_with_backend(Some(&KEY), "pw-1");
+            let passphrase = encrypt_with_backend(Some(&KEY), "pp-1");
+            assert_eq!(ciphertext_version(&password), CiphertextVersion::Keychain);
+            db.execute(
+                "INSERT INTO connections (id, name, host, port, username, password, key_passphrase) VALUES ('c1', 'C1', 'h', 22, 'root', ?1, ?2)",
+                rusqlite::params![password, passphrase],
+            )
+            .unwrap();
+            (password, passphrase)
+        }
+
+        fn stored(db: &Connection) -> (Option<String>, Option<String>, String) {
+            db.query_row(
+                "SELECT password, key_passphrase, name FROM connections WHERE id = 'c1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn saving_without_a_password_keeps_a_ciphertext_that_cannot_be_decrypted_right_now() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            let (password, passphrase) = insert_locked(&conn);
+            assert!(is_locked_ciphertext(Some(&password)));
+
+            // 相当于界面上只改了名称 / 分组，或批量改分组：密码字段传上来是空
+            save_connection_into(&conn, &record("c1", "renamed")).unwrap();
+
+            let (stored_password, stored_passphrase, name) = stored(&conn);
+            assert_eq!(
+                stored_password.as_deref(),
+                Some(password.as_str()),
+                "locked password must survive"
+            );
+            assert_eq!(stored_passphrase.as_deref(), Some(passphrase.as_str()));
+            assert_eq!(name, "renamed");
+        }
+
+        #[test]
+        fn saving_with_a_new_password_replaces_the_locked_one_and_clearing_a_decryptable_one_still_works(
+        ) {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            insert_locked(&conn);
+
+            // 用户重新输入了密码：用当前密钥重新加密并覆盖（旧的那条本来就解不开）
+            let mut edited = record("c1", "C1");
+            edited.password = Some("new-pw".into());
+            save_connection_into(&conn, &edited).unwrap();
+            let (stored_password, stored_passphrase, _) = stored(&conn);
+            assert_ne!(stored_password.as_deref(), None);
+            assert_eq!(
+                decrypt_password(stored_password.as_deref().unwrap()).as_deref(),
+                Some("new-pw")
+            );
+            // 没碰私钥口令：那条解不开的口令仍然保留
+            assert!(is_locked_ciphertext(stored_passphrase.as_deref()));
+
+            // 库里的密码能正常解开时，行为与以前一致：不传密码 = 清掉
+            let mut cleared = record("c1", "C1");
+            cleared.password = None;
+            save_connection_into(&conn, &cleared).unwrap();
+            let (stored_password, _, _) = stored(&conn);
+            assert_eq!(stored_password, None);
+        }
+
+        #[test]
+        fn export_with_passwords_and_full_backup_refuse_while_secrets_are_locked() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            assert_eq!(locked_connection_secret_count(&conn, None).unwrap(), 0);
+            assert!(ensure_no_locked_secrets(&conn, "X", None).is_ok());
+
+            insert_locked(&conn);
+            assert_eq!(locked_connection_secret_count(&conn, None).unwrap(), 2);
+            let err =
+                ensure_no_locked_secrets(&conn, "导出的文件会缺少这些密码", None).unwrap_err();
+            assert!(err.contains("2 条凭据现在解不开"), "{err}");
+            assert!(err.contains("导出的文件会缺少"), "{err}");
+            assert!(
+                export_all_data_from(&conn).is_err(),
+                "a full backup must not silently omit passwords"
+            );
+
+            // 不带密码的导出不看这些（密码字段本来就会被抹掉）
+            let data = export_connections_json(vec![record("c1", "C1")], None, false).unwrap();
+            assert!(data.contains("\"password\": null"));
+        }
+
+        /// 导入文件里的一条连接（不带密码）
+        fn import_payload(name: &str) -> String {
+            serde_json::json!([{
+                "id": "c1", "name": name, "host": "h2", "port": 22, "username": "u",
+                "password": null, "key_file": null, "key_passphrase": null, "auth_method": null,
+                "jump_host_id": null, "color": null, "group_name": "staging", "tags": null,
+                "last_connected_at": null, "created_at": null, "updated_at": null, "sort_order": null
+            }])
+            .to_string()
+        }
+
+        #[test]
+        fn merge_import_keeps_a_ciphertext_that_cannot_be_decrypted_right_now() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            let (password, _) = insert_locked(&conn);
+
+            // 合并导入的文件里这条连接不带密码：其它字段照常更新，解不开的密码保留
+            let count = import_connections_into(&conn, &import_payload("imported"), true).unwrap();
+            assert_eq!(count, 1);
+            let (stored_password, _, name) = stored(&conn);
+            assert_eq!(stored_password.as_deref(), Some(password.as_str()));
+            assert_eq!(name, "imported");
+        }
+
+        #[test]
+        fn replacing_imports_refuse_while_secrets_are_locked() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            insert_locked(&conn);
+
+            let err =
+                import_connections_into(&conn, &import_payload("imported"), false).unwrap_err();
+            assert!(err.contains("覆盖导入会把它们删除"), "{err}");
+            // 全量导入的载荷是 ExportData 对象，不是数组
+            let record: Vec<ConnectionRecord> =
+                serde_json::from_str(&import_payload("imported")).unwrap();
+            let full = serde_json::json!({
+                "version": "1.0",
+                "exported_at": "2026-01-01T00:00:00Z",
+                "connections": [record.into_iter().next().unwrap()],
+                "settings": null
+            });
+            let err = import_all_data_into(&conn, &full.to_string()).unwrap_err();
+            assert!(err.contains("全量导入会把它们删除"), "{err}");
+
+            // 本地数据原样保留
+            let (_, passphrase, name) = stored(&conn);
+            assert!(is_locked_ciphertext(passphrase.as_deref()));
+            assert_eq!(name, "C1");
+        }
+
+        #[test]
+        fn an_empty_string_counts_as_not_providing_a_password() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            let (password, _) = insert_locked(&conn);
+
+            // 导入文件里的 "password": "" 等同没传：锁住的密文保留
+            let mut blank = record("c1", "C1");
+            blank.password = Some(String::new());
+            save_connection_into(&conn, &blank).unwrap();
+            assert_eq!(stored(&conn).0.as_deref(), Some(password.as_str()));
+
+            // 库里那条能解开时：空串等同清掉，与传 None 一样
+            let mut with_password = record("c1", "C1");
+            with_password.password = Some("real-pw".into());
+            save_connection_into(&conn, &with_password).unwrap();
+            let mut blank_again = record("c1", "C1");
+            blank_again.password = Some(String::new());
+            save_connection_into(&conn, &blank_again).unwrap();
+            assert_eq!(stored(&conn).0, None);
+        }
+
+        #[test]
+        fn any_ciphertext_that_cannot_be_decrypted_is_kept_when_no_password_is_given() {
+            use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            insert_locked(&conn);
+            // 别的机器写的 v2 密文：不是「暂时锁住」（不拦导出 / 导入），但同样不该在用户没碰密码时被抹掉
+            let foreign = format!("v2:{}", BASE64.encode([7u8; 40]));
+            conn.execute(
+                "UPDATE connections SET password = ?1, key_passphrase = NULL WHERE id = 'c1'",
+                [&foreign],
+            )
+            .unwrap();
+            assert!(is_undecryptable_ciphertext(Some(&foreign)));
+            assert!(!is_locked_ciphertext(Some(&foreign)));
+            assert_eq!(locked_connection_secret_count(&conn, None).unwrap(), 0);
+
+            save_connection_into(&conn, &record("c1", "renamed")).unwrap();
+            assert_eq!(stored(&conn).0.as_deref(), Some(foreign.as_str()));
+            assert_eq!(stored(&conn).2, "renamed");
+        }
+
+        #[test]
+        fn password_export_of_a_subset_only_looks_at_the_selected_connections() {
+            let db = init_test_db();
+            let conn = db.lock().unwrap();
+            insert_locked(&conn);
+            conn.execute(
+                "INSERT INTO connections (id, name, host, port, username) VALUES ('c2', 'C2', 'h', 22, 'root')",
+                [],
+            )
+            .unwrap();
+
+            let only_c2 = vec!["c2".to_string()];
+            assert_eq!(
+                locked_connection_secret_count(&conn, Some(&only_c2)).unwrap(),
+                0
+            );
+            assert!(ensure_no_locked_secrets(&conn, "X", Some(&only_c2)).is_ok());
+            let both = vec!["c1".to_string(), "c2".to_string()];
+            assert!(ensure_no_locked_secrets(&conn, "X", Some(&both)).is_err());
+            assert!(ensure_no_locked_secrets(&conn, "X", None).is_err());
+            // 空列表 = 没有选中任何连接：不是 SQL 错误，也没有可拦的
+            let none: Vec<String> = Vec::new();
+            assert_eq!(
+                locked_connection_secret_count(&conn, Some(&none)).unwrap(),
+                0
+            );
+            assert!(ensure_no_locked_secrets(&conn, "X", Some(&none)).is_ok());
+        }
+    }
+
+    /// 迁移用的 IMMEDIATE 事务：两个连接同时写时后者等待前者提交，而不是读后升级写锁时直接失败
+    #[test]
+    fn immediate_transaction_waits_for_another_writer_instead_of_failing() {
+        use std::sync::mpsc;
+
+        let dir = std::env::temp_dir().join(format!("iterminal-txn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("txn.db");
+        let setup = Connection::open(&path).unwrap();
+        setup.pragma_update(None, "busy_timeout", &3000).unwrap();
+        setup.pragma_update(None, "journal_mode", &"WAL").unwrap();
+        setup
+            .execute_batch("CREATE TABLE t (k TEXT PRIMARY KEY, v INTEGER)")
+            .unwrap();
+
+        let writer = Connection::open(&path).unwrap();
+        writer.pragma_update(None, "busy_timeout", &3000).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.pragma_update(None, "busy_timeout", &3000).unwrap();
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            with_immediate_transaction(&writer, |tx| {
+                tx.execute("INSERT INTO t (k, v) VALUES ('a', 1)", [])
+                    .map_err(|e| e.to_string())?;
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Ok(())
+            })
+        });
+        locked_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+
+        // 另一个连接要写：等前者提交（约 400ms）后成功
+        let started = std::time::Instant::now();
+        let count = with_immediate_transaction(&reader, |tx| {
+            tx.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        holder.join().unwrap().unwrap();
+        assert_eq!(count, 1);
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(300),
+            "must have waited for the other writer"
+        );
+
+        // 函数体失败时回滚：之后的连接看不到半截写入
+        let failed = with_immediate_transaction(&reader, |tx| {
+            tx.execute("INSERT INTO t (k, v) VALUES ('b', 2)", [])
+                .map_err(|e| e.to_string())?;
+            Err::<(), String>("boom".to_string())
+        });
+        assert_eq!(failed.unwrap_err(), "boom");
+        let left: i64 = reader
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+        drop((setup, reader));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 合并导入要先读旧密文再写：另一个连接持写锁时它会等待并成功，而不是读后升级写锁时 database is locked
+    #[test]
+    fn merge_import_waits_for_another_writer_instead_of_failing() {
+        use std::sync::mpsc;
+
+        let dir = init_test_db_file("merge-import");
+        let conn_b = open_test_db_file(&dir);
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let holder = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let conn_a = open_test_db_file(&dir);
+                with_immediate_transaction(&conn_a, |tx| {
+                    tx.execute(
+                        "INSERT INTO connections (id, name, host, port, username) VALUES ('c1', 'C1', 'h', 22, 'root')",
+                        [],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    locked_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    Ok(())
+                })
+            })
+        };
+        locked_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+
+        let payload = serde_json::json!([{
+            "id": "c1", "name": "imported", "host": "h2", "port": 22, "username": "u",
+            "password": null, "key_file": null, "key_passphrase": null, "auth_method": null,
+            "jump_host_id": null, "color": null, "group_name": null, "tags": null,
+            "last_connected_at": null, "created_at": null, "updated_at": null, "sort_order": null
+        }])
+        .to_string();
+        let started = std::time::Instant::now();
+        let count = import_connections_into(&conn_b, &payload, true).unwrap();
+        holder.join().unwrap().unwrap();
+        assert_eq!(count, 1);
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(300),
+            "must have waited for the other writer"
+        );
+        let name: String = conn_b
+            .query_row("SELECT name FROM connections WHERE id = 'c1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "imported");
+        drop(conn_b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn immediate_transaction_rolls_back_when_the_body_panics() {
+        let db = init_test_db();
+        let conn = db.lock().unwrap();
+        conn.execute_batch("CREATE TABLE t2 (k TEXT)").unwrap();
+
+        // 测试里故意 panic：把默认的 panic 输出静音，结束后恢复
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_immediate_transaction(&conn, |tx| -> Result<(), String> {
+                tx.execute("INSERT INTO t2 (k) VALUES ('x')", [])
+                    .map_err(|e| e.to_string())?;
+                panic!("boom");
+            })
+        }));
+        std::panic::set_hook(previous_hook);
+        assert!(outcome.is_err());
+
+        // 守卫已回滚：没有挂着的事务、写入的行不存在，并且可以马上开始新事务
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        with_immediate_transaction(&conn, |tx| {
+            tx.execute("INSERT INTO t2 (k) VALUES ('y')", [])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 }

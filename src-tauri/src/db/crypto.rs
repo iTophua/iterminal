@@ -92,8 +92,12 @@ fn get_stable_machine_id() -> String {
     components.join("|")
 }
 
-/// 新版（v2）密文前缀。历史密文是裸的 base64(nonce || ciphertext)，没有前缀。
+/// v2 密文前缀（按机器标识派生的密钥）。更早的密文是裸的 base64(nonce || ciphertext)，没有前缀。
 const CIPHERTEXT_V2_PREFIX: &str = "v2:";
+
+/// v3 密文前缀：用系统钥匙串里的主密钥加密（见 keychain.rs）。
+/// 钥匙串不可用时新密文仍写 v2；解密按前缀各找各的密钥，所以同一个库里几种版本可以并存
+const CIPHERTEXT_V3_PREFIX: &str = "v3:";
 
 /// v2 密钥派生的固定域分隔串；改动会让所有已保存的密码无法解密。
 const KEY_DERIVATION_DOMAIN: &[u8] = b"iterminal-credential-key-v2\0";
@@ -221,14 +225,38 @@ fn decrypt_with_key(key: &[u8; 32], encrypted: &str) -> Option<String> {
 }
 
 pub fn encrypt_password(password: &str) -> String {
-    format!(
-        "{}{}",
-        CIPHERTEXT_V2_PREFIX,
-        encrypt_with_key(&ENCRYPTION_KEY_V2, password)
-    )
+    encrypt_with_backend(super::keychain::master_key(), password)
+}
+
+/// 用指定的后端加密：有主密钥写 v3，没有（不用或用不了系统钥匙串）写 v2
+pub(crate) fn encrypt_with_backend(master_key: Option<&[u8; 32]>, password: &str) -> String {
+    match master_key {
+        Some(key) => format!(
+            "{}{}",
+            CIPHERTEXT_V3_PREFIX,
+            encrypt_with_key(key, password)
+        ),
+        None => format!(
+            "{}{}",
+            CIPHERTEXT_V2_PREFIX,
+            encrypt_with_key(&ENCRYPTION_KEY_V2, password)
+        ),
+    }
 }
 
 pub fn decrypt_password(encrypted: &str) -> Option<String> {
+    decrypt_with_backend(super::keychain::master_key(), encrypted)
+}
+
+pub(crate) fn decrypt_with_backend(
+    master_key: Option<&[u8; 32]>,
+    encrypted: &str,
+) -> Option<String> {
+    if let Some(raw) = encrypted.strip_prefix(CIPHERTEXT_V3_PREFIX) {
+        // 只能用主密钥解：系统钥匙串不可用或被拒绝访问时就是解不开，不回退到机器标识密钥
+        return master_key.and_then(|key| decrypt_with_key(key, raw));
+    }
+
     if let Some(raw) = encrypted.strip_prefix(CIPHERTEXT_V2_PREFIX) {
         // 带 v2 前缀的只能用 v2 密钥解；解不开说明被篡改或换了机器，不再回退老密钥
         return decrypt_with_key(&ENCRYPTION_KEY_V2, raw);
@@ -239,9 +267,43 @@ pub fn decrypt_password(encrypted: &str) -> Option<String> {
         .or_else(|| decrypt_with_key(&LEGACY_ENCRYPTION_KEY, encrypted))
 }
 
-/// 是否已经是带版本前缀的 v2 密文（只判断格式，不代表一定能解密）。
+/// 现在写新密文用的版本：主密钥可用时是 v3，否则退回 v2
+fn current_prefix_for(master_key: Option<&[u8; 32]>) -> &'static str {
+    match master_key {
+        Some(_) => CIPHERTEXT_V3_PREFIX,
+        None => CIPHERTEXT_V2_PREFIX,
+    }
+}
+
+/// 当前进程可用的凭据主密钥（系统钥匙串里的随机密钥）；不用或用不了系统钥匙串时为 None，加解密退回 v2
+pub fn master_key() -> Option<&'static [u8; 32]> {
+    super::keychain::master_key()
+}
+
+/// 密文是哪个版本的（诊断信息用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiphertextVersion {
+    /// 系统钥匙串里的主密钥
+    Keychain,
+    /// 按机器标识派生的密钥
+    MachineId,
+    /// 更早的无前缀密文
+    Legacy,
+}
+
+pub fn ciphertext_version(encrypted: &str) -> CiphertextVersion {
+    if encrypted.starts_with(CIPHERTEXT_V3_PREFIX) {
+        CiphertextVersion::Keychain
+    } else if encrypted.starts_with(CIPHERTEXT_V2_PREFIX) {
+        CiphertextVersion::MachineId
+    } else {
+        CiphertextVersion::Legacy
+    }
+}
+
+/// 是否已经是当前版本（v3，或钥匙串不可用时的 v2）的密文。只判断格式，不代表一定能解密
 pub fn is_current_ciphertext(encrypted: &str) -> bool {
-    encrypted.starts_with(CIPHERTEXT_V2_PREFIX)
+    encrypted.starts_with(current_prefix_for(super::keychain::master_key()))
 }
 
 /// 仅供测试/迁移测试构造老格式密文（v1 DefaultHasher 密钥，无前缀）。
@@ -250,29 +312,35 @@ pub(crate) fn encrypt_legacy_v1_for_test(plaintext: &str) -> String {
     encrypt_with_key(&ENCRYPTION_KEY_V1, plaintext)
 }
 
-/// 迁移用老密钥（v1 DefaultHasher 或更早的 v0）加密的密码到 v2 密钥。
+/// 迁移用老密钥（v1 DefaultHasher 或更早的 v0）加密的密码到当前版本的密文。
 /// 返回 (是否需要迁移, 迁移后的新密文)
-/// 如果返回 (false, None)，说明密码为空或无需迁移
+/// 如果返回 (false, None)，说明密码为空、无需迁移，或老密文已损坏解不开
+/// 如果返回 (false, Some(_))，说明已经是当前版本的密文，无需迁移
 /// 如果返回 (true, new_encrypted)，说明迁移成功
-/// 如果返回 (false, Some(_))，说明已经是 v2 密文，无需迁移
-pub fn migrate_encrypted_password(encrypted: Option<&str>) -> (bool, Option<String>) {
+///
+/// 主密钥可用时当前版本是 v3：v2 密文也会被换成 v3。主密钥不可用时 v3 密文解不开，
+/// 返回 (false, None)，**不会被改写成 v2**——那样只会把「钥匙串暂时不可用」变成「密码永久丢失」
+pub fn migrate_encrypted_password(
+    master_key: Option<&[u8; 32]>,
+    encrypted: Option<&str>,
+) -> (bool, Option<String>) {
     let encrypted = match encrypted {
         Some(e) if !e.is_empty() => e,
         _ => return (false, None), // 空密码，无需迁移
     };
 
-    if is_current_ciphertext(encrypted) {
-        // 已经是 v2 格式：解密成功说明无需迁移，解不开则视为损坏
+    if encrypted.starts_with(current_prefix_for(master_key)) {
+        // 已经是当前版本：解密成功说明无需迁移，解不开则视为损坏
         return (
             false,
-            decrypt_password(encrypted).map(|_| encrypted.to_string()),
+            decrypt_with_backend(master_key, encrypted).map(|_| encrypted.to_string()),
         );
     }
 
-    // 老密文：v1 或 v0 密钥能解开就重新用 v2 加密
-    match decrypt_password(encrypted) {
-        Some(password) => (true, Some(encrypt_password(&password))),
-        None => (false, None), // 两个密钥都解不开，可能是损坏的数据
+    // 老密文：能解开就重新用当前版本加密
+    match decrypt_with_backend(master_key, encrypted) {
+        Some(password) => (true, Some(encrypt_with_backend(master_key, &password))),
+        None => (false, None), // 解不开：可能是损坏的数据，或者钥匙串不可用
     }
 }
 
@@ -384,7 +452,7 @@ mod tests {
             Some("legacy-pass-123")
         );
 
-        let (needs_migrate, new_encrypted) = migrate_encrypted_password(Some(&legacy));
+        let (needs_migrate, new_encrypted) = migrate_encrypted_password(None, Some(&legacy));
         assert!(needs_migrate);
         let new_encrypted = new_encrypted.expect("should return re-encrypted value");
         assert!(new_encrypted.starts_with(CIPHERTEXT_V2_PREFIX));
@@ -394,7 +462,7 @@ mod tests {
         );
 
         // 已经是 v2 的密文不再迁移
-        let (needs_migrate, same) = migrate_encrypted_password(Some(&new_encrypted));
+        let (needs_migrate, same) = migrate_encrypted_password(None, Some(&new_encrypted));
         assert!(!needs_migrate);
         assert_eq!(same.as_deref(), Some(new_encrypted.as_str()));
     }
@@ -404,7 +472,7 @@ mod tests {
         // 更早的一版密文（HOME/USER/PATH 派生），迁移逻辑也要认得
         let legacy = encrypt_with_key(&LEGACY_ENCRYPTION_KEY, "ancient-pass");
         assert_eq!(decrypt_password(&legacy).as_deref(), Some("ancient-pass"));
-        let (needs_migrate, new_encrypted) = migrate_encrypted_password(Some(&legacy));
+        let (needs_migrate, new_encrypted) = migrate_encrypted_password(None, Some(&legacy));
         assert!(needs_migrate);
         assert_eq!(
             decrypt_password(&new_encrypted.unwrap()).as_deref(),
@@ -427,8 +495,124 @@ mod tests {
         assert_eq!(decrypt_password(raw), None);
 
         // 空 / 损坏的迁移输入不 panic，也不产生新密文
-        assert_eq!(migrate_encrypted_password(Some(&tampered)), (false, None));
-        assert_eq!(migrate_encrypted_password(Some("")), (false, None));
-        assert_eq!(migrate_encrypted_password(None), (false, None));
+        assert_eq!(
+            migrate_encrypted_password(None, Some(&tampered)),
+            (false, None)
+        );
+        assert_eq!(migrate_encrypted_password(None, Some("")), (false, None));
+        assert_eq!(migrate_encrypted_password(None, None), (false, None));
+    }
+
+    /// 钥匙串主密钥下的加解密与迁移。后端由参数显式传入，不依赖进程里有没有真的钥匙串
+    mod keychain_backend {
+        use super::*;
+
+        const KEY: [u8; 32] = [9u8; 32];
+        const OTHER: [u8; 32] = [8u8; 32];
+
+        #[test]
+        fn v3_ciphertext_decrypts_only_with_its_master_key() {
+            let encrypted = encrypt_with_backend(Some(&KEY), "secret");
+            assert!(encrypted.starts_with(CIPHERTEXT_V3_PREFIX));
+            assert_eq!(ciphertext_version(&encrypted), CiphertextVersion::Keychain);
+            assert_eq!(
+                decrypt_with_backend(Some(&KEY), &encrypted).as_deref(),
+                Some("secret")
+            );
+            // 换一把主密钥、或主密钥不可用：都解不开，也不会回退到机器标识密钥
+            assert_eq!(decrypt_with_backend(Some(&OTHER), &encrypted), None);
+            assert_eq!(decrypt_with_backend(None, &encrypted), None);
+        }
+
+        #[test]
+        fn without_master_key_new_ciphertexts_stay_v2_and_old_ones_still_decrypt() {
+            let encrypted = encrypt_with_backend(None, "secret");
+            assert!(encrypted.starts_with(CIPHERTEXT_V2_PREFIX));
+            assert_eq!(ciphertext_version(&encrypted), CiphertextVersion::MachineId);
+            assert_eq!(
+                decrypt_with_backend(None, &encrypted).as_deref(),
+                Some("secret")
+            );
+            // 有主密钥时照样能解 v2 和更早的密文
+            assert_eq!(
+                decrypt_with_backend(Some(&KEY), &encrypted).as_deref(),
+                Some("secret")
+            );
+            let legacy = encrypt_with_key(&ENCRYPTION_KEY_V1, "legacy-pass");
+            assert_eq!(ciphertext_version(&legacy), CiphertextVersion::Legacy);
+            assert_eq!(
+                decrypt_with_backend(None, &legacy).as_deref(),
+                Some("legacy-pass")
+            );
+            assert_eq!(
+                decrypt_with_backend(Some(&KEY), &legacy).as_deref(),
+                Some("legacy-pass")
+            );
+        }
+
+        #[test]
+        fn migration_reencrypts_v2_as_v3_when_the_master_key_is_available() {
+            let v2 = encrypt_with_backend(None, "pass-1");
+            let (needs, new) = migrate_encrypted_password(Some(&KEY), Some(&v2));
+            assert!(needs);
+            let new = new.expect("re-encrypted");
+            assert_eq!(ciphertext_version(&new), CiphertextVersion::Keychain);
+            assert_eq!(
+                decrypt_with_backend(Some(&KEY), &new).as_deref(),
+                Some("pass-1")
+            );
+
+            // 已经是 v3 的不再迁移；更早的 v1 密文也能一步迁到 v3
+            let (needs, same) = migrate_encrypted_password(Some(&KEY), Some(&new));
+            assert!(!needs);
+            assert_eq!(same.as_deref(), Some(new.as_str()));
+            let legacy = encrypt_with_key(&ENCRYPTION_KEY_V1, "legacy-pass");
+            let (needs, new) = migrate_encrypted_password(Some(&KEY), Some(&legacy));
+            assert!(needs);
+            assert_eq!(
+                ciphertext_version(&new.unwrap()),
+                CiphertextVersion::Keychain
+            );
+        }
+
+        #[test]
+        fn migration_without_master_key_leaves_v3_alone_and_keeps_v2_as_is() {
+            let v3 = encrypt_with_backend(Some(&KEY), "pass-1");
+            // 钥匙串不可用：v3 解不开，但不能被改写成别的东西
+            assert_eq!(migrate_encrypted_password(None, Some(&v3)), (false, None));
+
+            let v2 = encrypt_with_backend(None, "pass-2");
+            assert_eq!(
+                migrate_encrypted_password(None, Some(&v2)),
+                (false, Some(v2.clone()))
+            );
+        }
+
+        #[test]
+        fn tampered_v3_ciphertext_fails() {
+            let encrypted = encrypt_with_backend(Some(&KEY), "tamper-me");
+            let raw = encrypted.strip_prefix(CIPHERTEXT_V3_PREFIX).unwrap();
+            let mut bytes = BASE64.decode(raw).unwrap();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0x01;
+            let tampered = format!("{}{}", CIPHERTEXT_V3_PREFIX, BASE64.encode(bytes));
+            assert_eq!(decrypt_with_backend(Some(&KEY), &tampered), None);
+            assert_eq!(
+                migrate_encrypted_password(Some(&KEY), Some(&tampered)),
+                (false, None)
+            );
+        }
+
+        #[test]
+        fn empty_and_invalid_inputs_are_ignored_by_migration() {
+            for backend in [None, Some(&KEY)] {
+                assert_eq!(migrate_encrypted_password(backend, None), (false, None));
+                assert_eq!(migrate_encrypted_password(backend, Some("")), (false, None));
+                assert_eq!(
+                    migrate_encrypted_password(backend, Some("not-a-ciphertext")),
+                    (false, None)
+                );
+            }
+        }
     }
 }

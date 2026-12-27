@@ -20,8 +20,9 @@ fn lock_path() -> Option<PathBuf> {
     })
 }
 
-/// 打开（必要时创建）锁文件并独占上锁。已被别的实例占住时返回 Ok(None)
-fn try_hold(path: &Path) -> std::io::Result<Option<File>> {
+/// 打开（必要时创建）锁文件并独占上锁。已被别的进程 / 句柄占住时返回 Ok(None)。
+/// 凭据主密钥的「取或建」也用它做跨进程互斥（见 db/keychain.rs）
+pub(crate) fn try_hold(path: &Path) -> std::io::Result<Option<File>> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
