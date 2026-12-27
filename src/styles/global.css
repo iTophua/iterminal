@@ -824,6 +824,15 @@ body {
   background: var(--color-bg-container) !important;
 }
 
+/* 经典布局终端的上下留白（容器 class 见 LeafPane；左右留白在容器上）。上下留白必须放在 .xterm 上，
+   不能放在它的父容器上：FitAddon 算行数时读父容器的 computed height（box-sizing: border-box 下含 padding），
+   却只减 .xterm 自己的 padding。上下留白放在容器上时它会多算出这两段 padding 的高度，行数填满后最后一行
+   超出容器、被 overflow: hidden 裁掉一部分——窗口高度每变化一个行高就有一段尺寸中招。
+   驾驶舱同理，见 cockpit.css 的 .ck-term-inner .xterm */
+.term-inner .xterm {
+  padding: 4px 0 !important;
+}
+
 .xterm-viewport {
   overflow-y: auto !important;
   background: var(--color-bg-container) !important;

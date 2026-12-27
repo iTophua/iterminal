@@ -121,14 +121,17 @@
 .ck-bcast { color: #F5B950; display: flex; font-size: 11px; }
 .ck-win-body { flex: 1; position: relative; background: var(--ck-term-bg); min-height: 0; }
 /* xterm 容器铺满（inset:0）保证滚动条贴右贴底。注意 xterm 6 根元素 class 只有 .xterm
-   （没有 .terminal）；fit 插件在 scrollback>0 时固定从宽度扣 14px 作滚动条预留——
-   左侧 padding 对齐这 14px 使文本区左右对称 */
+   （没有 .terminal）；fit 插件会把 overviewRuler 的宽度（useTerminalInit 设为 6px）当作右侧预留
+   从可用宽度里扣掉——左侧 padding 与它相同，文本区左右对称 */
 .ck-term { position: absolute; inset: 0; overflow: hidden; }
 .ck-term-inner { position: absolute; inset: 0; }
-/* fit 插件在 scrollback>0 时固定从宽度扣 14px 作滚动条预留（源码写死），
-   左侧 padding 对齐这 14px 使文本区左右对称。!important 穿透 global.css
-   的 .xterm{padding:0!important}（那是对所有终端实例的全局清零） */
-.ck-term-inner .xterm { padding: 8px 0 0 6px !important; }
+/* 左侧 padding 与 fit 插件的右侧预留（overviewRuler 宽度，6px）相同，文本区左右对称。
+   !important 穿透 global.css
+   的 .xterm{padding:0!important}（那是对所有终端实例的全局清零）。
+   留白只能放在 .xterm 上、不能放在 .ck-term-inner 上：fit 插件只扣终端元素自己的 padding，
+   容器带 padding 时它多算出的行数会被 overflow: hidden 裁掉（经典布局踩过，见 global.css 的 .term-inner）。
+   底部与顶部一样留 8px：行数刚好填满时最后一行不再贴着窗口的 1px 边框和 12px 圆角 */
+.ck-term-inner .xterm { padding: 8px 0 8px 6px !important; }
 .ck-rsz {
   position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize; z-index: 3; touch-action: none;
   background: linear-gradient(135deg, transparent 52%, color-mix(in srgb, var(--ck-t2) 32%, transparent) 52%, color-mix(in srgb, var(--ck-t2) 32%, transparent) 62%, transparent 62%, transparent 74%, color-mix(in srgb, var(--ck-t2) 32%, transparent) 74%, color-mix(in srgb, var(--ck-t2) 32%, transparent) 84%, transparent 84%);

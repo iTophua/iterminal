@@ -143,6 +143,10 @@ export type ShellOutputPayload = string | { eof: true }
  * 少数宽度上这个取整映射本身没有不动点（两个列数之间来回，例如可用宽度 832px 时 98 ↔ 99）：提议回到出现过的
  * 尺寸就停在那里，与准确值至多相差一列。
  * 尺寸已经正确时，中间那次 fit() 不会 resize。
+ *
+ * 前提：终端上下的留白放在 .xterm 元素上（.term-inner .xterm / .ck-term-inner .xterm），不要放在它的父容器上。
+ * FitAddon 读父容器的 computed height（box-sizing: border-box 下含 padding），却只减 .xterm 自己的 padding；
+ * 上下留白放在容器上时它会多算行数，填满后最后一行被容器的 overflow: hidden 裁掉一部分。
  */
 export function fitQuietly(addon: FitAddon | undefined): void {
   if (!addon) return

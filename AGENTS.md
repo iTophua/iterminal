@@ -496,6 +496,8 @@ useAppInitialization 执行初始化步骤
 
 - **不要**使用轮询方式读取 shell 输出 - 使用 Events
 - **不要**修改 xterm.js 内部样式 - 用 `src/styles/global.css` 覆盖
+- **不要**给终端容器（`.xterm` 的父元素）加上下 padding - FitAddon 只扣 `.xterm` 自己的 padding，容器带上下 padding 时它多算行数，
+  最后一行被裁掉一部分；留白写在 global.css 的 `.term-inner .xterm` 或 cockpit.css 的 `.ck-term-inner .xterm` 上
 - **不要**在同步上下文中直接调用 russh async API - 使用 `tokio::spawn`
 - **不要**在 `get_shell` 中忘记处理 resize 和写入事件
 - **不要**使用 `entry.metadata().await` - russh-sftp 直接返回 FileAttributes
