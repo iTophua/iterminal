@@ -8,6 +8,7 @@ import type { Terminal as XTerm } from '@xterm/xterm'
 import type { MessageInstance } from 'antd/es/message/interface'
 import type React from 'react'
 import { useCallback } from 'react'
+import { clipSelection } from '../terminalHelpers'
 
 /** useContextMenuActions 需要的、由组件每次渲染提供的值（类型取自 Terminal.tsx 里原声明的类型）。名字与原组件里一致，函数体逐字保留 */
 export interface ContextMenuActionsDeps {
@@ -115,7 +116,7 @@ export function useContextMenuActions({
 
   const handleAiAnalyze = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
-    const selection = term ? (term.getSelection() || '') : ''
+    const selection = term ? clipSelection(term.getSelection() || '') : ''
     setAiInitialText(selection)
     setAiModalVisible(true)
     hideContextMenu()
@@ -136,8 +137,8 @@ export function useContextMenuActions({
   // 终端右键「发送到 AI 对话」：取选中内容填入对话面板输入框
   const handleSendToChat = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
-    const selection = term ? (term.getSelection() || '') : ''
-    // 每次都更新（即使为空也覆盖），用时间戳前缀强制触发 useEffect
+    const selection = term ? clipSelection(term.getSelection() || '') : ''
+    // 每次都重新设置（即使为空也覆盖）。面板按文本内容触发预填，所以连续两次发同一段选区不会再次覆盖输入框
     setAiChatInitialText(selection ? `解释这段终端输出：\n\n${selection}` : '')
     setAiChatVisible(true)
     hideContextMenu()

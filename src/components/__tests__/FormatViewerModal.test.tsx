@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { detectAndFormat, formatStructuredLog } from '../FormatViewerModal'
+import { fireEvent, render, screen } from '@testing-library/react'
+import FormatViewerModal, { detectAndFormat, formatStructuredLog } from '../FormatViewerModal'
+import { AI_SELECTION_MAX_CHARS, clipSelection } from '../../pages/terminal/terminalHelpers'
 
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn() }))
 
@@ -45,5 +47,26 @@ describe('formatStructuredLog', () => {
 
   it('空对象 / 空数组不展开', () => {
     expect(formatStructuredLog('{a:{},b:[]}')).toBe('{\n  a:{},\n  b:[]\n}')
+  })
+})
+
+describe('FormatViewerModal · 交给 AI 分析', () => {
+  // 400 行、每行 100 多个字符：既超过行数上限，也超过字符数上限
+  const huge = Array.from({ length: 400 }, (_, i) => `log ${i} ${'x'.repeat(90)}`).join('\n')
+
+  it('弹窗里展示全文，但交给 AI 的文本按选区上限截断', () => {
+    const onSendToAi = vi.fn()
+    const onClose = vi.fn()
+    render(<FormatViewerModal visible rawText={huge} onClose={onClose} onSendToAi={onSendToAi} />)
+    fireEvent.click(screen.getByRole('button', { name: /交给 AI 分析/ }))
+    expect(onSendToAi).toHaveBeenCalledTimes(1)
+    expect(onSendToAi).toHaveBeenCalledWith(clipSelection(huge))
+    expect(String(onSendToAi.mock.calls[0][0]).length).toBeLessThanOrEqual(AI_SELECTION_MAX_CHARS)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('没有提供 onSendToAi 时不显示这个按钮', () => {
+    render(<FormatViewerModal visible rawText="{}" onClose={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /交给 AI 分析/ })).toBeNull()
   })
 })

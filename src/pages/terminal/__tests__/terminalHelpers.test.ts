@@ -4,7 +4,10 @@ import {
   AI_OUTPUT_MAX_CHARS,
   AI_OUTPUT_MAX_LINES,
   activeSessionsKey,
+  AI_SELECTION_MAX_CHARS,
+  AI_SELECTION_MAX_LINES,
   captureCommandOutput,
+  clipSelection,
   cursorBufferLine,
   fitQuietly,
   getGroupClass,
@@ -14,6 +17,7 @@ import {
   readBufferLine,
   readTerminalContext,
   snippetContextOf,
+  truncateChars,
   visibleSessionsKeyOf,
   type BufferReader,
 } from '../terminalHelpers'
@@ -173,6 +177,16 @@ describe('terminalHelpers · captureCommandOutput', () => {
   it('超过字符数上限时截断并注明', () => {
     const out = captureCommandOutput(makeBuffer(['$ cat big', 'x'.repeat(13000)], { baseY: 0, cursorY: 1 }), 1)
     expect(out).toBe(`${'x'.repeat(AI_OUTPUT_MAX_CHARS)}\n…（已截断）`)
+  })
+
+  it('截断点落在 emoji 中间时退一个字符，不留半个代理项', () => {
+    const out = captureCommandOutput(
+      makeBuffer(['$ cat big', `${'x'.repeat(AI_OUTPUT_MAX_CHARS - 1)}😀${'y'.repeat(50)}`], { baseY: 0, cursorY: 1 }),
+      1,
+    )
+    expect(out.startsWith('x'.repeat(AI_OUTPUT_MAX_CHARS - 1))).toBe(true)
+    expect(out.endsWith('\n…（已截断）')).toBe(true)
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false)
   })
 
   it('行数与字符数上限先后生效，两条提示都保留', () => {
@@ -350,6 +364,85 @@ describe('terminalHelpers · visibleSessionsKeyOf', () => {
   })
 })
 
+describe('terminalHelpers · clipSelection（交给 AI 的选区上限）', () => {
+  const line = (i: number) => `line-${i} ${'x'.repeat(40)}`
+  const LINES_NOTE = `…（选区共 400 行，已省略后面的 250 行）\n`
+  const CHARS_NOTE = '\n…（选区过长，已截断）'
+  /** 文本里没有落单的代理项（半个 emoji） */
+  const wellFormed = (text: string) => !/(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF]))|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)
+
+  it('不超过上限的选区原样保留', () => {
+    const text = Array.from({ length: AI_SELECTION_MAX_LINES }, (_, i) => line(i)).join('\n')
+    expect(clipSelection(text)).toBe(text)
+  })
+
+  it('恰好等于上限（150 行、12000 字符）时也原样保留', () => {
+    const lines150 = Array.from({ length: AI_SELECTION_MAX_LINES }, () => 'l').join('\n')
+    expect(clipSelection(lines150)).toBe(lines150)
+    const chars12000 = 'z'.repeat(AI_SELECTION_MAX_CHARS)
+    expect(clipSelection(chars12000)).toBe(chars12000)
+  })
+
+  it('超过行数上限时只保留开头一段，说明放在最前面，注明总共多少行、省略了多少行', () => {
+    const text = Array.from({ length: 400 }, (_, i) => line(i)).join('\n')
+    const out = clipSelection(text)
+    expect(out.startsWith(LINES_NOTE)).toBe(true)
+    expect(out.slice(LINES_NOTE.length)).toBe(text.split('\n').slice(0, AI_SELECTION_MAX_LINES).join('\n'))
+  })
+
+  it('没有换行但超长（一整行日志）时截到字符数上限并注明；说明计入上限，总长正好 12000', () => {
+    const out = clipSelection('y'.repeat(AI_SELECTION_MAX_CHARS + 5000))
+    expect(out.endsWith(CHARS_NOTE)).toBe(true)
+    expect(out).toBe('y'.repeat(AI_SELECTION_MAX_CHARS - CHARS_NOTE.length) + CHARS_NOTE)
+    expect(out.length).toBe(AI_SELECTION_MAX_CHARS)
+  })
+
+  it('两个上限先后生效时两条说明都保留：行数说明在最前，字符截断说明在最后', () => {
+    const text = Array.from({ length: 400 }, (_, i) => `${String(i).padStart(3, '0')} ${'x'.repeat(110)}`).join('\n')
+    const out = clipSelection(text)
+    expect(out.startsWith(LINES_NOTE)).toBe(true)
+    expect(out.endsWith(CHARS_NOTE)).toBe(true)
+    expect(out.length).toBe(AI_SELECTION_MAX_CHARS)
+    expect(out.slice(LINES_NOTE.length, LINES_NOTE.length + 4)).toBe('000 ')
+  })
+
+  it('截断点落在 emoji 中间时退一个字符，不会留下半个代理项', () => {
+    // 截断位置（第 12000 - 说明长度 个字符）正好落在 😀 的高位代理项上
+    const text = `${'a'.repeat(AI_SELECTION_MAX_CHARS - CHARS_NOTE.length - 1)}😀${'b'.repeat(300)}`
+    const out = clipSelection(text)
+    expect(wellFormed(out)).toBe(true)
+    expect(out.endsWith(CHARS_NOTE)).toBe(true)
+    expect(out.startsWith('a'.repeat(AI_SELECTION_MAX_CHARS - CHARS_NOTE.length - 1))).toBe(true)
+    // emoji 完整落在保留范围内时原样保留
+    const kept = `${'a'.repeat(100)}😀${'c'.repeat(AI_SELECTION_MAX_CHARS - 103)}`
+    expect(clipSelection(kept)).toBe(kept)
+  })
+
+  it('Windows 选区的 \\r\\n 统一成 \\n', () => {
+    expect(clipSelection('a\r\nb\r\n')).toBe('a\nb\n')
+  })
+
+  it('全是空白的选区返回空串，不会把截断说明当成内容', () => {
+    expect(clipSelection('')).toBe('')
+    expect(clipSelection('   \n\n\t ')).toBe('')
+    expect(clipSelection('\r\n\r\n')).toBe('')
+  })
+})
+
+describe('terminalHelpers · truncateChars', () => {
+  it('截断位置是完整字符的边界时原样截取；ASCII 与多字节字符不受影响', () => {
+    expect(truncateChars('abcdef', 3)).toBe('abc')
+    expect(truncateChars('中文测试', 2)).toBe('中文')
+    expect(truncateChars('short', 100)).toBe('short')
+    expect(truncateChars('abc', 0)).toBe('')
+  })
+
+  it('截断位置落在代理对中间时退一个字符', () => {
+    expect(truncateChars('ab😀cd', 3)).toBe('ab')
+    expect(truncateChars('ab😀cd', 4)).toBe('ab😀')
+  })
+})
+
 describe('terminalHelpers · readTerminalContext', () => {
   function makeContextTerm(lines: string[], selection?: string) {
     return {
@@ -419,5 +512,16 @@ describe('terminalHelpers · readTerminalContext', () => {
     const ctx = readTerminalContext(makeContextTerm(lines), undefined)
     expect(ctx.recentOutput).toBe('    indented\nplain')
     expect(readBufferLine(makeBuffer(lines), 0)).toBe('indented')
+  })
+
+  it('终端里的选区经 readTerminalContext 也会被截断，不会原样进入请求', () => {
+    const huge = Array.from({ length: AI_SELECTION_MAX_LINES * 3 }, (_, i) => `log ${i} ${'x'.repeat(90)}`).join('\n')
+    const ctx = readTerminalContext(makeContextTerm(['$ ls'], huge), '/')
+    expect(ctx.selection).toBe(clipSelection(huge))
+    expect(ctx.selection?.length).toBeLessThanOrEqual(AI_SELECTION_MAX_CHARS + 80)
+    // 行数上限之后还被字符数上限截了一刀
+    expect(ctx.selection?.endsWith('\n…（选区过长，已截断）')).toBe(true)
+    // 截断后的选区仍然超过 8000 字符：不再附带最近输出
+    expect(ctx.recentOutput).toBeUndefined()
   })
 })

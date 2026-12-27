@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Modal, Button, Segmented, Space, Tag, Typography, App } from 'antd'
 import { CopyOutlined, RobotOutlined, CodeOutlined } from '@ant-design/icons'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { clipSelection } from '../pages/terminal/terminalHelpers'
 
 const { Text } = Typography
 
@@ -163,7 +164,8 @@ export default function FormatViewerModal({
               <Button
                 icon={<RobotOutlined />}
                 onClick={() => {
-                  onSendToAi(rawText)
+                  // 弹窗里展示的是全文；交给 AI 的文本按选区上限截断
+                  onSendToAi(clipSelection(rawText))
                   onClose()
                 }}
               >

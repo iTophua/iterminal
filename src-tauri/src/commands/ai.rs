@@ -478,7 +478,9 @@ fn format_context_text(ctx: &TerminalContext) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(s) = ctx.selection.as_deref() {
         if !s.trim().is_empty() {
-            parts.push(format!("<selected_text>\n{}\n</selected_text>", s.trim()));
+            // 后端兜底再截一次（前端应已截断），防止前端漏截导致 token 爆炸
+            let truncated = truncate_selection(s.trim(), 200, 12_000);
+            parts.push(format!("<selected_text>\n{}\n</selected_text>", truncated));
         }
     }
     if let Some(o) = ctx.recent_output.as_deref() {
@@ -494,6 +496,35 @@ fn format_context_text(ctx: &TerminalContext) -> String {
         }
     }
     parts.join("\n\n")
+}
+
+/// 选中文本的兜底截断：超过 max_lines 行时只保留开头 max_lines 行，超过 max_chars 个字符时只保留前 max_chars 个字符。
+/// 两条说明都计入 max_chars，截断后的总长不会超过 max_chars。
+/// 与 truncate_lines 不同，这里保留开头：选区是用户有意划出来的，开头最可能是重点
+fn truncate_selection(s: &str, max_lines: usize, max_chars: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    let mut out = lines
+        .iter()
+        .take(max_lines)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.len() > max_lines {
+        // 说明放在最前面（与 truncate_lines 把省略说明放在开头一致），这样不会被随后的字符截断切掉
+        let note = format!(
+            "...（选区共 {} 行，已省略后面的 {} 行）...\n",
+            lines.len(),
+            lines.len() - max_lines
+        );
+        out = format!("{note}{out}");
+    }
+    if out.chars().count() > max_chars {
+        let note = "\n...（选区过长，已截断）...";
+        let keep = max_chars.saturating_sub(note.chars().count());
+        let head: String = out.chars().take(keep).collect();
+        out = format!("{head}{note}");
+    }
+    out
 }
 
 /// 截断终端输出到最多 max_lines 行，避免 token 爆炸
@@ -1747,6 +1778,79 @@ mod tests {
             cwd: None,
         };
         assert!(format_context_text(&ctx).is_empty());
+    }
+
+    #[test]
+    fn test_truncate_selection_keeps_head_and_notes_omission() {
+        // 不超限：原样保留
+        assert_eq!(truncate_selection("a\nb\nc", 10, 100), "a\nb\nc");
+        // 恰好等于上限（行数、字符数）：也原样保留
+        let exact_chars = "x".repeat(12_000);
+        assert_eq!(truncate_selection(&exact_chars, 200, 12_000), exact_chars);
+        let exact_lines = (1..=200)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            truncate_selection(&exact_lines, 200, 1_000_000),
+            exact_lines
+        );
+
+        // 超过行数上限：说明放在最前面，后面是开头 max_lines 行；注明总共多少行、省略了多少
+        let input: String = (1..=250)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = truncate_selection(&input, 200, 1_000_000);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 201);
+        assert_eq!(lines[0], "...（选区共 250 行，已省略后面的 50 行）...");
+        assert_eq!(lines[1], "line-1");
+        assert_eq!(lines[200], "line-200");
+    }
+
+    #[test]
+    fn test_truncate_selection_caps_characters_by_char_not_byte() {
+        // 没有换行但超长：截到字符数上限并注明；按字符计数（不是字节），多字节字符不会被截成乱码；
+        // 说明计入上限，总长正好等于 max_chars
+        let input = "错".repeat(20_000);
+        let out = truncate_selection(&input, 200, 12_000);
+        let body = out
+            .strip_suffix("\n...（选区过长，已截断）...")
+            .expect("should end with the truncation note");
+        assert_eq!(
+            body.chars().count(),
+            12_000 - "\n...（选区过长，已截断）...".chars().count()
+        );
+        assert_eq!(out.chars().count(), 12_000);
+        assert!(body.chars().all(|c| c == '错'));
+    }
+
+    #[test]
+    fn test_truncate_selection_keeps_both_notes_when_both_limits_apply() {
+        // 先撞行数上限、再撞字符数上限：两条说明都保留（行数说明在最后不会被切掉，因为它在最前面）
+        let input = (0..400)
+            .map(|i| format!("{i:03} {}", "x".repeat(110)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = truncate_selection(&input, 200, 12_000);
+        assert!(out.starts_with("...（选区共 400 行，已省略后面的 200 行）...\n000 "));
+        assert!(out.ends_with("\n...（选区过长，已截断）..."));
+        assert_eq!(out.chars().count(), 12_000);
+    }
+
+    #[test]
+    fn test_format_context_text_truncates_huge_selection_as_fallback() {
+        // 前端漏截时的后端兜底：超长选区不会原样进入提示词
+        let ctx = TerminalContext {
+            recent_output: None,
+            selection: Some("x".repeat(50_000)),
+            cwd: None,
+        };
+        let text = format_context_text(&ctx);
+        assert!(text.contains("<selected_text>"));
+        assert!(text.contains("（选区过长，已截断）"));
+        assert!(text.chars().count() < 12_200);
     }
 
     #[test]

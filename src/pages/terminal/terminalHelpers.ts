@@ -39,6 +39,42 @@ export function readBufferLine(term: { buffer: { active: { getLine(line: number)
 export const AI_OUTPUT_MAX_LINES = 150
 export const AI_OUTPUT_MAX_CHARS = 12000
 
+/** 交给 AI 的选中文本上限：行数与字符数（与命令输出同一量级） */
+export const AI_SELECTION_MAX_LINES = 150
+export const AI_SELECTION_MAX_CHARS = 12000
+
+/**
+ * 按字符数截断，不把代理对（emoji 等）从中间劈开：半截的代理项经 IPC 传给后端，会让整次请求在反序列化时失败
+ */
+export function truncateChars(text: string, maxChars: number): string {
+  const head = text.slice(0, maxChars)
+  const last = head.charCodeAt(head.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head
+}
+
+/** 选区被截断时的两条说明。长度计入上限，截断后的总长不会超过 AI_SELECTION_MAX_CHARS */
+const SELECTION_LINES_NOTE = (total: number, omitted: number) => `…（选区共 ${total} 行，已省略后面的 ${omitted} 行）\n`
+const SELECTION_CHARS_NOTE = '\n…（选区过长，已截断）'
+
+/**
+ * 选中文本过长时只保留开头一段，并注明省略了多少。
+ * 选区是用户在终端里划出来的，可能是全选（几万行），不设上限的话会原样进入请求；开头最可能是用户有意选中的重点。
+ * 所有把终端选区交给 AI 的入口都要经过这里（终端上下文、右键「发送到 AI 对话」「AI 分析」「格式化查看 → 交给 AI」）
+ */
+export function clipSelection(selection: string): string {
+  if (!selection.trim()) return ''
+  // Windows 上 xterm 的选区用 \r\n 换行，统一成 \n（后端也是按 \n 处理的）
+  const lines = selection.replace(/\r\n/g, '\n').split('\n')
+  let text = lines.slice(0, AI_SELECTION_MAX_LINES).join('\n')
+  if (lines.length > AI_SELECTION_MAX_LINES) {
+    text = SELECTION_LINES_NOTE(lines.length, lines.length - AI_SELECTION_MAX_LINES) + text
+  }
+  if (text.length > AI_SELECTION_MAX_CHARS) {
+    text = truncateChars(text, AI_SELECTION_MAX_CHARS - SELECTION_CHARS_NOTE.length) + SELECTION_CHARS_NOTE
+  }
+  return text
+}
+
 export type BufferReader = { buffer: { active: { length: number; baseY: number; cursorY: number; getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }
 
 /**
@@ -77,7 +113,7 @@ export function captureCommandOutput(term: BufferReader, outputStart: number): s
   if (lines.length === 0) return ''
   let text = lines.slice(-AI_OUTPUT_MAX_LINES).join('\n')
   if (lines.length > AI_OUTPUT_MAX_LINES) text = `…（前面省略 ${lines.length - AI_OUTPUT_MAX_LINES} 行）\n${text}`
-  if (text.length > AI_OUTPUT_MAX_CHARS) text = `${text.slice(0, AI_OUTPUT_MAX_CHARS)}\n…（已截断）`
+  if (text.length > AI_OUTPUT_MAX_CHARS) text = `${truncateChars(text, AI_OUTPUT_MAX_CHARS)}\n…（已截断）`
   return text
 }
 
@@ -167,7 +203,7 @@ export function readTerminalContext(
     lines.push(buf.getLine(i)?.translateToString(true) || '')
   }
   const recentOutput = lines.join('\n')
-  const selection = term.getSelection() || ''
+  const selection = clipSelection(term.getSelection() || '')
   const ctx: TerminalContext = {}
   if (selection.trim()) ctx.selection = selection
   const totalSize = recentOutput.length + selection.length
