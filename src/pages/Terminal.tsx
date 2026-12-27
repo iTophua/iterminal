@@ -1,30 +1,20 @@
 import React, { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from 'react'
-import { Tabs, App, Button, Tooltip, Input, Modal, List, Popconfirm, Spin } from 'antd'
+import { Tabs, App, Button, Tooltip, Spin } from 'antd'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
   CloseOutlined,
-  PlusOutlined,
   HolderOutlined,
   DisconnectOutlined,
-  CopyOutlined,
-  SnippetsOutlined,
-  CheckCircleOutlined,
-  SearchOutlined,
   BorderHorizontalOutlined,
   BorderVerticleOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
-  HistoryOutlined,
-  BulbOutlined,
-  CodeOutlined,
-  MessageOutlined,
   LeftOutlined,
   RightOutlined,
   CloseCircleOutlined,
   MinusCircleOutlined,
   ShrinkOutlined,
-  ExportOutlined,
 } from '@ant-design/icons'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -39,7 +29,7 @@ import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, us
 import { SortableContext, sortableKeyboardCoordinates, horizontalListSortingStrategy } from '@dnd-kit/sortable'
 import { Panel, Group, Separator } from 'react-resizable-panels'
 import '@xterm/xterm/css/xterm.css'
-import { useTerminalStore, DisconnectReason, SplitPane } from '../stores/terminalStore'
+import { useTerminalStore, DisconnectReason } from '../stores/terminalStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useHistoryStore } from '../stores/historyStore'
 import { useLicenseStore } from '../stores/licenseStore'
@@ -47,24 +37,30 @@ import { getTerminalColorsForAppTheme } from '../styles/themes/terminal-themes'
 
 
 import { RightSidebar } from '../components/RightSidebar'
-// 右侧重型面板懒加载：只有用户打开对应面板时才解析对应代码，减小启动内存。
-import { lazy, Suspense } from 'react'
-const MonitorPanel = lazy(() => import('../components/MonitorPanel'))
-const FileManagerPanel = lazy(() => import('../components/FileManagerPanel'))
-const SnippetsPanel = lazy(() => import('../components/SnippetsPanel'))
-const PortForwardPanel = lazy(() => import('../components/PortForwardPanel'))
-const AiChatPanel = lazy(() => import('../components/AiChatPanel'))
-const FormatViewerModal = lazy(() => import('../components/FormatViewerModal'))
+import { Suspense } from 'react'
 import { autoStartPortForwards } from '../services/portForward'
 import { prefetchContainers } from '../services/docker'
-const loadDockerPanel = () => import('../components/DockerPanel')
-const DockerPanel = lazy(loadDockerPanel)
-const AiAssistantModal = lazy(() => import('../components/AiAssistantModal'))
 import type { TerminalContext } from '../services/ai'
 import { useFullscreen, useContextMenu, useRightPanels } from './terminal/hooks'
 import { listenShellOutput } from './terminal/shellOutput'
+import {
+  MonitorPanel,
+  FileManagerPanel,
+  SnippetsPanel,
+  PortForwardPanel,
+  AiChatPanel,
+  FormatViewerModal,
+  loadDockerPanel,
+  DockerPanel,
+  AiAssistantModal,
+} from './terminal/lazyPanels'
+import { buildCockpitDrawerPanels, CockpitDockerPanel, CockpitAiPanel } from './terminal/cockpitDrawerPanels'
+import { TerminalContextMenu } from './terminal/components/TerminalContextMenu'
+import { HistoryCommandModal } from './terminal/components/HistoryCommandModal'
+import { EmptyTerminalView } from './terminal/components/EmptyTerminalView'
+import { SplitPaneTree, type SplitPaneViewCtx } from './terminal/components/SplitPaneTree'
 import { COCKPIT_THEMES } from '../styles/themes/cockpit-themes'
-import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader, QuickCommandBar, ConnectionUnreadBadge } from './terminal/components'
+import { SortableTab, TabContextMenu, ConnectionPaneHeader, QuickCommandBar, ConnectionUnreadBadge } from './terminal/components'
 import { ConnectionDot } from '../components/ConnectionDot'
 import { CockpitLayout } from './terminal/layouts/cockpit/CockpitLayout'
 import type { CockpitDrawerTab } from './terminal/layouts/cockpit/ToolDrawer'
@@ -82,7 +78,6 @@ import { xtermDisplayOptions } from '../utils/terminalOptions'
 import { decodeOsc52Payload, shouldAcceptOsc52 } from '../utils/terminalOsc52'
 import { useTerminalActivityStore, bottomGapOf } from '../stores/terminalActivityStore'
 import { matchShortcut } from '../utils/shortcutUtils'
-import { paletteShortcutLabel } from './terminal/shortcutDisplay'
 import { applyXtermImePatch } from '../utils/xtermImePatch'
 import { getXtermCellMetrics, isAlternateBuffer } from '../utils/xtermMetrics'
 import { GhostTextEngine, layoutGhostLines } from '../utils/ghostTextEngine'
@@ -110,30 +105,6 @@ interface TerminalProps {
   singleConnectionMode?: boolean
 }
 
-
-/** 终端右键菜单项：主题化的悬停 / 键盘聚焦样式，并补齐 menu 语义（键盘导航见 useContextMenu） */
-function TerminalContextMenuItem({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
-  return (
-    <div
-      role="menuitem"
-      tabIndex={-1}
-      style={{ padding: '6px 12px', cursor: 'pointer', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8, outline: 'none' }}
-      onClick={onClick}
-      onMouseEnter={e => { e.currentTarget.style.background = 'var(--color-bg-spotlight)' }}
-      onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
-      onFocus={e => {
-        e.currentTarget.style.background = 'var(--color-bg-spotlight)'
-        e.currentTarget.style.boxShadow = 'inset 2px 0 0 var(--color-primary)'
-      }}
-      onBlur={e => {
-        e.currentTarget.style.background = 'transparent'
-        e.currentTarget.style.boxShadow = ''
-      }}
-    >
-      {children}
-    </div>
-  )
-}
 
 
 function Terminal({ singleConnectionMode = false }: TerminalProps) {
@@ -2446,6 +2417,11 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [activeConnectionId, connectedConnections, shortcutSettings, splitPane, addSessionToPane, setActiveSessionInPane, handleCloseSession, handleToggleFullscreen, message, cockpitMode, cycleCockpitFocus])
 
+  /** 空状态里的「连接管理」入口 */
+  const openConnectionsPage = useCallback(() => {
+    void navigate('/connections')
+  }, [navigate])
+
   const handleQuickConnect = useCallback(async (conn: Connection) => {
     const isConnected = connectedConnections.some(c => c.connectionId === conn.id)
     if (isConnected) {
@@ -2492,80 +2468,33 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     closePane(connectionId, paneId)
   }, [teardownSession, closePane])
 
-  const renderSplitPane = (
-    pane: SplitPane,
-    connectionId: string
-  ): React.ReactNode => {
-    if (pane.children && pane.children.length > 0) {
-      const layout = pane.sizes || pane.children.map(() => 100 / pane.children!.length)
-      const isHorizontal = pane.splitDirection !== 'vertical'
-      return (
-        <Group
-          key={pane.id}
-          orientation={pane.splitDirection === 'vertical' ? 'vertical' : 'horizontal'}
-          style={{ height: '100%', width: '100%' }}
-        >
-          {pane.children.flatMap((child, index) => {
-            const elements: React.ReactNode[] = []
-            if (index > 0) {
-              elements.push(
-                <Separator
-                  key={`sep-${child.id}`}
-                  style={{
-                    background: 'var(--color-border)',
-                    width: isHorizontal ? 1 : undefined,
-                    height: isHorizontal ? undefined : 1,
-                  }}
-                />
-              )
-            }
-            elements.push(
-              <Panel key={child.id} defaultSize={layout[index]} minSize={20} onResize={() => {
-                requestAnimationFrame(() => {
-                  Object.values(fitAddons.current).forEach(fitQuietly)
-                })
-              }}>
-                {renderSplitPane(child, connectionId)}
-              </Panel>
-            )
-            return elements
-          })}
-        </Group>
-      )
-    }
-
-    const conn = connectedConnections.find(c => c.connectionId === connectionId)
-
-    return (
-      <LeafPane
-        pane={pane}
-        connectionId={connectionId}
-        connection={conn}
-        currentThemeColors={currentThemeColors}
-        activeSearchSessionKey={activeSearchSessionKey}
-        searchText={searchText}
-        searchMode={searchMode}
-        searchResult={searchResult}
-        dropTarget={dropTarget?.connectionId === connectionId ? dropTarget : null}
-        terminalRefs={terminalRefs}
-        ghostTextElementsRef={ghostTextElementsRef}
-        paneRefs={paneRefs}
-        searchAddons={searchAddons}
-        terminalInstances={terminalInstances}
-        onCloseSession={handleCloseSession}
-        onReconnect={handleReconnect}
-        onContextMenu={openContextMenu}
-        onSetActiveSearchSessionKey={setActiveSearchSessionKey}
-        onSetSearchText={setSearchText}
-        onSetSearchMode={setSearchMode}
-        onSessionDragStart={handleSessionDragStart}
-        onCloseSplitPane={handleCloseSplitPane}
-        onSessionTabContextMenu={handleSessionTabContextMenu}
-      />
-    )
+  // 右键菜单条目：连接 scope 提供 分屏/关闭类操作，会话 scope 提供 关闭类操作
+  // 分屏树渲染需要的 ref 与回调（见 SplitPaneTree.tsx）
+  const splitPaneView: SplitPaneViewCtx = {
+    fitAddons,
+    connectedConnections,
+    currentThemeColors,
+    activeSearchSessionKey,
+    searchText,
+    searchMode,
+    searchResult,
+    dropTarget,
+    terminalRefs,
+    ghostTextElementsRef,
+    paneRefs,
+    searchAddons,
+    terminalInstances,
+    handleCloseSession,
+    handleReconnect,
+    openContextMenu,
+    setActiveSearchSessionKey,
+    setSearchText,
+    setSearchMode,
+    handleSessionDragStart,
+    handleCloseSplitPane,
+    handleSessionTabContextMenu,
   }
 
-  // 右键菜单条目：连接 scope 提供 分屏/关闭类操作，会话 scope 提供 关闭类操作
   const tabMenuItems: TabMenuEntry[] = useMemo(() => {
     if (!tabMenu.visible) return []
 
@@ -2830,126 +2759,65 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
   }, [addSession, setActiveSession, message])
 
   // 驾驶舱工具抽屉面板：复用经典布局的面板组件，仅换宿主
-  const cockpitDrawerPanels = useMemo<Partial<Record<CockpitDrawerTab, React.ReactNode>>>(() => {
-    const hint = (text: string) => (
-      <div style={{ padding: 16, color: 'var(--ck-t3, #5E6577)', fontSize: 12 }}>{text}</div>
-    )
-    const runCb = (cmd: string) => insertIntoActiveSession(cmd + '\r')
-    return {
-      monitor: (
-        <Suspense fallback={null}>
-          <MonitorPanel visible connectionId={activeConnectionId || ''} onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
-        </Suspense>
+  // 驾驶舱工具抽屉面板：复用经典布局的面板组件，仅换宿主（见 cockpitDrawerPanels.tsx）
+  const cockpitDrawerPanels = useMemo(
+    () => buildCockpitDrawerPanels({
+      activeConnectionId,
+      aiEnabled,
+      portForwardEnabled,
+      closeDrawer: () => setCockpitDrawer(d => ({ ...d, open: false })),
+      dockerPanel: (
+        <CockpitDockerPanel
+          connectionId={activeConnectionId}
+          onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
+          aiEnabled={aiEnabled}
+          onRunCommand={(cmd) => insertIntoActiveSession(cmd + '\r')}
+          onSendToAi={(text) => {
+            setAiChatInitialText(text)
+            setCockpitDrawer({ open: true, tab: 'ai' })
+          }}
+        />
       ),
-      files: activeConnectionId ? (
-        <Suspense fallback={null}>
-          <FileManagerPanel connectionId={activeConnectionId} visible hideCloseButton onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
-        </Suspense>
-      ) : hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`),
-      docker: activeConnectionId ? (
-        <Suspense fallback={null}>
-          <DockerPanel
-            connectionId={activeConnectionId}
-            onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
-            onRunCommand={runCb}
-            onSendToAi={aiEnabled ? (text) => {
-              setAiChatInitialText(text)
-              setCockpitDrawer({ open: true, tab: 'ai' })
-            } : undefined}
-          />
-        </Suspense>
-      ) : hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`),
-      ports: !activeConnectionId
-        ? hint(`没有活动连接，先用 ${paletteShortcutLabel()} 或连接管理连接主机`)
-        : portForwardEnabled ? (
-          <Suspense fallback={null}>
-            <PortForwardPanel connectionId={activeConnectionId} onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))} />
-          </Suspense>
-        ) : hint('端口转发当前不可用'),
-      ai: aiEnabled ? (
-        <Suspense fallback={null}>
-          <AiChatPanel
-            connectionId={activeConnectionId}
-            onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
-            initialText={aiChatInitialText}
-            onInsertCommand={insertIntoActiveSession}
-            onRunCommand={runCb}
-            getTerminalContext={readActiveTerminalContext}
-          />
-        </Suspense>
-      ) : hint('AI 助手当前不可用'),
-    }
-  }, [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, insertIntoActiveSession, readActiveTerminalContext])
+      aiPanel: (
+        <CockpitAiPanel
+          connectionId={activeConnectionId}
+          onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
+          initialText={aiChatInitialText}
+          onInsertCommand={insertIntoActiveSession}
+          onRunCommand={(cmd) => insertIntoActiveSession(cmd + '\r')}
+          getTerminalContext={readActiveTerminalContext}
+        />
+      ),
+    }),
+    [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, insertIntoActiveSession, readActiveTerminalContext],
+  )
 
   // 两布局共享的浮层：终端右键菜单 / AI 弹窗 / 历史命令 / 快捷键帮助
   const sharedOverlays = (
     <>
-      {contextMenu.visible && createPortal(
-        <div
-          id="terminal-context-menu"
-          role="menu"
-          aria-label="终端右键菜单"
-          style={{
-            position: 'fixed',
-            left: contextMenu.x,
-            top: contextMenu.y,
-            zIndex: 1000,
-            background: 'var(--color-bg-elevated)',
-            borderRadius: 4,
-            boxShadow: 'var(--shadow-lg)',
-            overflow: 'hidden',
-            minWidth: 120,
-            fontSize: 13,
-          }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <TerminalContextMenuItem onClick={handleCopy}><CopyOutlined /> 复制</TerminalContextMenuItem>
-          <TerminalContextMenuItem onClick={handlePaste}><SnippetsOutlined /> 粘贴</TerminalContextMenuItem>
-          <TerminalContextMenuItem onClick={handleSelectAll}><CheckCircleOutlined /> 全选</TerminalContextMenuItem>
-          <TerminalContextMenuItem onClick={handleFindFromContextMenu}><SearchOutlined /> 查找</TerminalContextMenuItem>
-          <TerminalContextMenuItem onClick={handleFormatSelection}><CodeOutlined /> 格式化查看</TerminalContextMenuItem>
-          {aiEnabled && (
-            <TerminalContextMenuItem onClick={handleAiAnalyze}>
-              <BulbOutlined /> AI 分析{contextMenuHasSelection ? '选中内容' : ''}
-            </TerminalContextMenuItem>
-          )}
-          {aiEnabled && (
-            <TerminalContextMenuItem onClick={handleSendToChat}><MessageOutlined /> 发送到 AI 对话</TerminalContextMenuItem>
-          )}
-          <div role="separator" style={{ height: 1, background: 'var(--color-border)', margin: '3px 0' }} />
-          {cockpitMode ? (
-            <>
-              <TerminalContextMenuItem
-                onClick={() => {
-                  const [connId] = contextMenu.sessionKey.split('_')
-                  void handleCockpitNewSession(connId)
-                  hideContextMenu()
-                }}
-              >
-                <PlusOutlined /> 新建会话窗口
-              </TerminalContextMenuItem>
-              <TerminalContextMenuItem
-                onClick={() => {
-                  const [connId] = contextMenu.sessionKey.split('_')
-                  void handleDetachConnectionToNewWindow(connId)
-                  hideContextMenu()
-                }}
-              >
-                <ExportOutlined /> 在新窗口打开（迁移全部会话）
-              </TerminalContextMenuItem>
-            </>
-          ) : isContextMenuOnSplitPanel() ? (
-            <TerminalContextMenuItem onClick={handleCloseSplitFromContextMenu}><CloseOutlined /> 关闭分屏</TerminalContextMenuItem>
-          ) : (
-            <>
-              <TerminalContextMenuItem onClick={handleSplitHorizontalFromContextMenu}><BorderHorizontalOutlined /> 水平分屏</TerminalContextMenuItem>
-              <TerminalContextMenuItem onClick={handleSplitVerticalFromContextMenu}><BorderVerticleOutlined /> 垂直分屏</TerminalContextMenuItem>
-            </>
-          )}
-        </div>,
-        document.body
+      {contextMenu.visible && (
+        <TerminalContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          sessionKey={contextMenu.sessionKey}
+          hasSelection={contextMenuHasSelection}
+          aiEnabled={aiEnabled}
+          cockpitMode={cockpitMode}
+          onSplitPanel={isContextMenuOnSplitPanel()}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          onSelectAll={handleSelectAll}
+          onFind={handleFindFromContextMenu}
+          onFormatSelection={handleFormatSelection}
+          onAiAnalyze={handleAiAnalyze}
+          onSendToChat={handleSendToChat}
+          onSplitHorizontal={handleSplitHorizontalFromContextMenu}
+          onSplitVertical={handleSplitVerticalFromContextMenu}
+          onCloseSplit={handleCloseSplitFromContextMenu}
+          onCockpitNewSession={(connId) => { void handleCockpitNewSession(connId) }}
+          onDetachToNewWindow={(connId) => { void handleDetachConnectionToNewWindow(connId) }}
+          onClose={hideContextMenu}
+        />
       )}
 
       {aiModalVisible && (
@@ -2964,80 +2832,23 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
       )}
 
       {historyModalVisible && historyModalKey && (
-        <Modal
-          open={true}
+        <HistoryCommandModal
+          data={historyModalData}
+          searchText={historySearchText}
+          selectedIndex={historySelectedIndex}
           onCancel={hideHistoryModal}
-          footer={null}
-          mask={false}
-          title={
-            <span>
-              <HistoryOutlined style={{ marginRight: 8 }} />
-              历史命令
-              <Popconfirm
-                title="确定清空历史命令？"
-                description="此操作不可撤销"
-                onConfirm={() => {
-                  const [connId] = historyModalKey.split('_')
-                  clearConnectionHistory(connId)
-                  message.success('已清空历史命令')
-                }}
-                okText="确定"
-                cancelText="取消"
-              >
-                <Button 
-                  type="link" 
-                  size="small" 
-                  danger
-                  style={{ marginLeft: 12 }}
-                >
-                  清空
-                </Button>
-              </Popconfirm>
-            </span>
-          }
-          width={500}
-          centered
-        >
-          <Input
-            id="history-search-input"
-            placeholder="搜索..."
-            value={historySearchText}
-            onChange={(e) => {
-              setHistorySearchText(e.target.value)
-              setHistorySelectedIndex(0)
-            }}
-            prefix={<SearchOutlined />}
-            allowClear
-            style={{ marginBottom: 12 }}
-          />
-          <List
-            size="small"
-            dataSource={historyModalData}
-            style={{ maxHeight: 250, overflow: 'auto' }}
-            renderItem={(item: { text: string; count: number }, index: number) => (
-<List.Item
-                  onClick={() => selectHistoryCommand(item.text)}
-                  onMouseEnter={() => setHistorySelectedIndex(index)}
-                  style={{
-                    cursor: 'pointer',
-                    background: index === historySelectedIndex ? 'var(--color-primary)' : 'transparent',
-                    borderRadius: 4,
-                    padding: '8px 12px',
-                  }}
-                >
-                  <span style={{
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    color: index === historySelectedIndex ? 'var(--color-text-inverse)' : 'var(--color-text)',
-                    flex: 1,
-                  }}>
-                    {item.text}
-                  </span>
-                </List.Item>
-            )}
-          />
-        </Modal>
+          onSearchChange={(text) => {
+            setHistorySearchText(text)
+            setHistorySelectedIndex(0)
+          }}
+          onHoverItem={setHistorySelectedIndex}
+          onSelect={selectHistoryCommand}
+          onClearHistory={() => {
+            const [connId] = historyModalKey.split('_')
+            clearConnectionHistory(connId)
+            message.success('已清空历史命令')
+          }}
+        />
       )}
 
       <ShortcutHelpModal
@@ -3105,45 +2916,11 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
 
   return connectedConnections.length === 0 ? (
     singleConnectionMode ? null : (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', background: 'var(--color-bg-container)', gap: 16 }}>
-        <p style={{ color: 'var(--color-text-tertiary)', fontSize: 16 }}>没有活动的会话</p>
-        {recentConnections.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 400, width: '100%' }}>
-            <p style={{ color: 'var(--color-text-quaternary)', fontSize: 12, marginBottom: 4 }}>最近连接</p>
-            {recentConnections.map(conn => (
-              <Button
-                key={conn.id}
-                type="text"
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  background: 'var(--color-bg-elevated)',
-                  padding: '8px 12px',
-                  borderRadius: 6,
-                  width: '100%',
-                }}
-                onClick={() => handleQuickConnect(conn)}
-              >
-                <span className={getGroupClass(conn.group)} style={{ color: 'var(--group-accent-color, var(--color-text))' }}>
-                  {conn.name}
-                </span>
-                <span style={{ color: 'var(--color-text-tertiary)', fontSize: 12 }}>
-                  {conn.username}@{conn.host}
-                </span>
-              </Button>
-            ))}
-          </div>
-        )}
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => navigate('/connections')}
-          style={{ marginTop: 8 }}
-        >
-          连接管理
-        </Button>
-      </div>
+      <EmptyTerminalView
+        recentConnections={recentConnections}
+        onQuickConnect={handleQuickConnect}
+        onOpenConnections={openConnectionsPage}
+      />
     )
   ) : (
     <div style={{ height: '100%', position: 'relative', overflow: 'hidden', display: 'flex' }}>
@@ -3256,7 +3033,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                         onCloseConnection={() => handleCloseConnection(conn.connectionId)}
                       />
                       <div style={{ flex: 1, overflow: 'hidden' }}>
-                        {renderSplitPane(conn.rootPane, conn.connectionId)}
+                        <SplitPaneTree pane={conn.rootPane} connectionId={conn.connectionId} view={splitPaneView} />
                       </div>
                     </div>
                   </Panel>
@@ -3272,7 +3049,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
                   key={conn.connectionId}
                   style={{ height: '100%', display: 'flex', flexDirection: 'column' }}
                 >
-                  {renderSplitPane(conn.rootPane, conn.connectionId)}
+                  <SplitPaneTree pane={conn.rootPane} connectionId={conn.connectionId} view={splitPaneView} />
                 </div>
               ))
           )}
