@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { FitAddon } from '@xterm/addon-fit'
+import { fitQuietly } from '../terminalHelpers'
 
 export function useFullscreen(
   setSidebarCollapsed: (collapsed: boolean) => void,
@@ -35,7 +36,8 @@ export function useFullscreen(
   useEffect(() => {
     const timer = setTimeout(() => {
       Object.values(fitAddons.current).forEach(addon => {
-        try { addon?.fit() } catch { /* 全屏切换后的延迟重排：终端容器未挂载或不可见时 fit() 会抛错，跳过即可 */ }
+        // 全屏切换后的延迟重排：终端容器未挂载或不可见时 fit() 会抛错，fitQuietly 内部已跳过
+        fitQuietly(addon)
       })
     }, 200)
     return () => clearTimeout(timer)

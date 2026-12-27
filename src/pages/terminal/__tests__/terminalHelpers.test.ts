@@ -197,30 +197,103 @@ describe('terminalHelpers · getGroupClass', () => {
   })
 })
 
-describe('terminalHelpers · fitQuietly', () => {
-  it('有 addon 时调用 fit()', () => {
-    const addon = { fit: vi.fn() }
-    fitQuietly(addon as unknown as FitAddon)
-    expect(addon.fit).toHaveBeenCalledTimes(1)
-  })
+/**
+ * 按 xterm DOM 渲染器的行为伪造 FitAddon：字符格宽度由「当前列数」反推（round(8.4 × 列数) / 列数），
+ * fit() 只在提议的尺寸与当前不同时才 resize
+ */
+function makeFitAddon(startCols: number, availableWidth = 1196) {
+  const cellWidthOf = (cols: number) => Math.round(8.4 * cols) / cols
+  const state = { cols: startCols, resizes: [] as number[] }
+  const propose = () => ({ cols: Math.max(2, Math.floor(availableWidth / cellWidthOf(state.cols))), rows: 44 })
+  const addon = {
+    proposeDimensions: vi.fn(propose),
+    fit: vi.fn(() => {
+      const dims = propose()
+      if (dims.cols !== state.cols) {
+        state.cols = dims.cols
+        state.resizes.push(dims.cols)
+      }
+    }),
+  }
+  return { state, addon: addon as unknown as FitAddon }
+}
 
+describe('terminalHelpers · fitQuietly', () => {
   it('没有 addon 时什么都不做', () => {
     expect(() => fitQuietly(undefined)).not.toThrow()
   })
 
   it('fit() 抛错时静默；批量适配时一个失败不影响其余', () => {
-    const ok1 = { fit: vi.fn() }
-    const bad = {
-      fit: vi.fn(() => {
-        throw new Error('terminal is not mounted')
-      }),
-    }
-    const ok2 = { fit: vi.fn() }
-    const addons = [ok1, bad, undefined, ok2]
+    const ok1 = makeFitAddon(80)
+    const bad = { fit: vi.fn(() => { throw new Error('terminal is not mounted') }) }
+    const ok2 = makeFitAddon(80)
+    const addons = [ok1.addon, bad, undefined, ok2.addon]
     expect(() => addons.forEach(a => fitQuietly(a as unknown as FitAddon | undefined))).not.toThrow()
-    expect(ok1.fit).toHaveBeenCalledTimes(1)
     expect(bad.fit).toHaveBeenCalledTimes(1)
-    expect(ok2.fit).toHaveBeenCalledTimes(1)
+    expect(ok1.state.resizes).toEqual([142])
+    expect(ok2.state.resizes).toEqual([142])
+  })
+
+  it('首次适配已经正确时只 resize 一次（之后的核对不改尺寸）', () => {
+    const { state, addon } = makeFitAddon(80) // 80 列时反推的格宽 8.4，与实际一致
+    fitQuietly(addon)
+    expect(state.resizes).toEqual([142])
+  })
+
+  it('终端从 2 列放大：格宽被取整成 8.5，第一次算出 140 列，核对后纠正为 142 列', () => {
+    const { state, addon } = makeFitAddon(2)
+    fitQuietly(addon)
+    expect(state.resizes).toEqual([140, 142])
+  })
+
+  it('终端从 6 列放大：格宽被取整成 8.33，第一次多算出 143 列，核对后纠正为 142 列', () => {
+    const { state, addon } = makeFitAddon(6)
+    fitQuietly(addon)
+    expect(state.resizes).toEqual([143, 142])
+  })
+
+  it('提议一直是没出现过的尺寸时最多核对 3 轮就停，不会死循环', () => {
+    let calls = 0
+    const addon = {
+      fit: vi.fn(),
+      proposeDimensions: vi.fn(() => ({ cols: 100 + ++calls, rows: 44 })),
+    }
+    fitQuietly(addon as unknown as FitAddon)
+    expect(addon.fit).toHaveBeenCalledTimes(4) // 首次 + 3 轮
+    expect(addon.proposeDimensions).toHaveBeenCalledTimes(6)
+  })
+
+  it('提议回到出现过的尺寸（两个列数之间来回）时就停，不再反复 resize', () => {
+    let calls = 0
+    const addon = {
+      fit: vi.fn(),
+      proposeDimensions: vi.fn(() => ({ cols: ++calls % 2 ? 100 : 101, rows: 44 })),
+    }
+    fitQuietly(addon as unknown as FitAddon)
+    expect(addon.fit).toHaveBeenCalledTimes(2) // 首次 + 1 轮；第二轮发现 100 又出现就停
+    expect(addon.proposeDimensions).toHaveBeenCalledTimes(3)
+  })
+
+  it('真实映射下没有不动点的宽度（可用 832px：98 ↔ 99 来回）：在轮数上限内停下，结果与准确值至多差一列', () => {
+    const { state, addon } = makeFitAddon(80, 832)
+    fitQuietly(addon)
+    expect(state.resizes.length).toBeLessThanOrEqual(3)
+    expect([98, 99]).toContain(state.cols)
+  })
+
+  it('终端未挂载（提议不出尺寸）时不再核对，也不抛错', () => {
+    const addon = { fit: vi.fn(), proposeDimensions: vi.fn(() => undefined) }
+    expect(() => fitQuietly(addon as unknown as FitAddon)).not.toThrow()
+    expect(addon.fit).toHaveBeenCalledTimes(1)
+  })
+
+  it('核对阶段抛错（容器在适配途中被卸载）时静默', () => {
+    const addon = {
+      fit: vi.fn(),
+      proposeDimensions: vi.fn(() => { throw new Error('container removed') }),
+    }
+    expect(() => fitQuietly(addon as unknown as FitAddon)).not.toThrow()
+    expect(addon.fit).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -234,7 +234,8 @@ export function useTerminalInit({
             
             requestAnimationFrame(() => {
               try {
-                fitAddons.current[key]?.fit()
+                // 容器还没布局（宽度为 0）时不适配：xterm 最少给 2 列，PTY 会被改成 2 列；稍后的 ResizeObserver 会适配
+                if (existingContainer.clientWidth > 0 && existingContainer.clientHeight > 0) fitQuietly(fitAddons.current[key])
                 term.refresh(0, term.rows - 1)
                 term.focus()
               } catch { /* 终端刚搬回新容器，尺寸未定时 fit / 聚焦会抛错；稍后的 ResizeObserver 会再适配 */ }
@@ -710,7 +711,8 @@ export function useTerminalInit({
           resizeObserversRef.current[key] = resizeObserver
 
           requestAnimationFrame(() => {
-            fitQuietly(fitAddon)
+            // 容器还没布局（宽度为 0）时不适配：xterm 最少给 2 列，PTY 会被改成 2 列；稍后的 ResizeObserver 会适配
+            if (container.clientWidth > 0 && container.clientHeight > 0) fitQuietly(fitAddon)
             try { terminal.focus() } catch { /* 终端刚打开、尚未可聚焦时忽略 */ }
           })
 

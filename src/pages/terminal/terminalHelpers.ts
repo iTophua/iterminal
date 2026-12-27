@@ -94,11 +94,35 @@ export function getGroupClass(group: string): string {
 /** shell-output 事件载荷：正常是输出文本；输出流结束时后端发 { eof: true } */
 export type ShellOutputPayload = string | { eof: true }
 
-/** FitAddon.fit() 在终端未挂载到 DOM 或尺寸为 0 时会抛错；批量适配时单个失败不应影响其余终端 */
+/**
+ * 适配终端尺寸。FitAddon.fit() 在终端未挂载到 DOM 或尺寸为 0 时会抛错；批量适配时单个失败不应影响其余终端。
+ *
+ * 适配之后还要再核对一次。DOM 渲染器里的字符格宽度不是字体度量值，而是按「当前列数」反推出来的
+ * （round(格宽 × 列数) / 列数）：列数多时误差可以忽略，列数很少时偏差明显——14px 的 Maple Mono 实测 2 列时 8.5px
+ * （实际 8.4px）、6 列时 8.33px。终端刚从很小的尺寸放大时（窗口缩窄再放大、极窄的分屏拖宽、页面刚挂载时容器
+ * 还没布局），fit() 按旧列数下的格宽算列数，会少算（140 列而不是 142 列，右边空出一截）或多算（143 列，最后一列
+ * 溢出被裁掉）；之后容器尺寸不再变化，不会再自动修正。
+ *
+ * fit() 之后格宽已按新列数重新取整，这时再提议一次尺寸，不一致就再适配，直到连续两次提议一致（最多 3 轮）。
+ * 少数宽度上这个取整映射本身没有不动点（两个列数之间来回，例如可用宽度 832px 时 98 ↔ 99）：提议回到出现过的
+ * 尺寸就停在那里，与准确值至多相差一列。
+ * 尺寸已经正确时，中间那次 fit() 不会 resize。
+ */
 export function fitQuietly(addon: FitAddon | undefined): void {
   if (!addon) return
   try {
     addon.fit()
+    const seen = new Set<string>()
+    for (let round = 0; round < 3; round++) {
+      const proposed = addon.proposeDimensions()
+      if (!proposed) break
+      const size = `${proposed.cols}x${proposed.rows}`
+      if (seen.has(size)) break
+      seen.add(size)
+      addon.fit()
+      const settled = addon.proposeDimensions()
+      if (!settled || (settled.cols === proposed.cols && settled.rows === proposed.rows)) break
+    }
   } catch {
     // 终端尚未挂载或容器尺寸为 0：没有可适配的尺寸，跳过
   }
