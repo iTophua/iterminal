@@ -62,6 +62,7 @@ const DockerPanel = lazy(loadDockerPanel)
 const AiAssistantModal = lazy(() => import('../components/AiAssistantModal'))
 import type { TerminalContext } from '../services/ai'
 import { useFullscreen, useContextMenu, useRightPanels } from './terminal/hooks'
+import { listenShellOutput } from './terminal/shellOutput'
 import { COCKPIT_THEMES } from '../styles/themes/cockpit-themes'
 import { SortableTab, LeafPane, TabContextMenu, ConnectionPaneHeader, QuickCommandBar, ConnectionUnreadBadge } from './terminal/components'
 import { ConnectionDot } from '../components/ConnectionDot'
@@ -75,103 +76,40 @@ import { getAllSessions, getActiveSessionInPane, findPaneBySessionId, hasSplitCh
 import { recordConnectionHistory } from '../services/database'
 import { connectSsh, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import { createCommandTracker, CommandTracker } from '../utils/shellOutputParser'
-import { highlightTerminalChunk, isHighlightEnabled, takeHeldTableText } from '../utils/terminalHighlight'
 import { type TerminalSearchResult } from '../utils/terminalSearch'
 import { ensureBundledFontLoaded } from '../utils/terminalFont'
 import { xtermDisplayOptions } from '../utils/terminalOptions'
 import { decodeOsc52Payload, shouldAcceptOsc52 } from '../utils/terminalOsc52'
-import { useTerminalActivityStore, noteSessionOutput, bottomGapOf } from '../stores/terminalActivityStore'
+import { useTerminalActivityStore, bottomGapOf } from '../stores/terminalActivityStore'
 import { matchShortcut } from '../utils/shortcutUtils'
 import { paletteShortcutLabel } from './terminal/shortcutDisplay'
 import { applyXtermImePatch } from '../utils/xtermImePatch'
 import { getXtermCellMetrics, isAlternateBuffer } from '../utils/xtermMetrics'
 import { GhostTextEngine, layoutGhostLines } from '../utils/ghostTextEngine'
-import { renderSnippet, cursorBackKeys, type RenderedSnippet } from '../utils/snippetVariables'
+import { cursorBackKeys } from '../utils/snippetVariables'
 import { createSessionLogger } from '../services/sessionLog'
 import type { SessionLogger } from '../utils/sessionLog'
 import { paintGhostText, hideGhostText as hideOverlayElement } from '../components/GhostTextOverlay'
 import { findSuggestions } from '../services/historyService'
 import type { Connection } from '../types/shared'
+import {
+  activeSessionsKey,
+  captureCommandOutput,
+  cursorBufferLine,
+  fitQuietly,
+  getGroupClass,
+  noteCommandStart,
+  paneLayoutKey,
+  paneTreeKey,
+  readTerminalContext,
+  snippetContextOf,
+  visibleSessionsKeyOf,
+} from './terminal/terminalHelpers'
 
 interface TerminalProps {
   singleConnectionMode?: boolean
 }
 
-// 获取分组 CSS 类名（用于环境标签主题适配）
-/** 片段里的 {{host}} 之类按这条连接展开 */
-const snippetContextOf = (connection: Pick<Connection, 'host' | 'port' | 'username' | 'name'>) =>
-  (command: string): RenderedSnippet =>
-    renderSnippet(command, { host: connection.host, port: connection.port, user: connection.username, name: connection.name })
-
-/** 所有分屏当前显示的会话 id。切换会话标签后它会变，用来驱动给新显示出来的会话补建终端 */
-function activeSessionsKey(pane: SplitPane): string {
-  if (pane.children && pane.children.length > 0) return pane.children.map(activeSessionsKey).join('|')
-  return pane.activeSessionId ?? ''
-}
-
-/** 终端缓冲区某一行的文本 */
-function readBufferLine(term: { buffer: { active: { getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }, line: number): string {
-  try {
-    return term.buffer.active.getLine(line)?.translateToString(true).trim() ?? ''
-  } catch {
-    return ''
-  }
-}
-
-/** 交给 AI 的命令输出上限：行数与字符数 */
-const AI_OUTPUT_MAX_LINES = 150
-const AI_OUTPUT_MAX_CHARS = 12000
-
-type BufferReader = { buffer: { active: { length: number; baseY: number; cursorY: number; getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }
-
-/**
- * 光标在缓冲区里的绝对行号。按「滚到底时视口顶部所在的行」算，而不是当前视口顶部：
- * 用户把视口滚上去以后，当前视口顶部不再对应光标所在的屏幕行
- */
-function cursorBufferLine(buf: { baseY: number; cursorY: number }): number {
-  return buf.baseY + buf.cursorY
-}
-
-/**
- * 命令开始（OSC 133;C）时光标所在的位置因 shell 集成的实现而异：
- * 多数是回车之后、输出之前，光标已停在命令行下一行的行首（那一行还是空的）；
- * 也有还在命令行行尾的。两种都归一成「命令行文本」和「输出从哪一行开始」。
- */
-function noteCommandStart(term: BufferReader, cursorLine: number): { command: string; outputStart: number } {
-  if (readBufferLine(term, cursorLine)) {
-    return { command: readBufferLine(term, cursorLine), outputStart: cursorLine + 1 }
-  }
-  return { command: readBufferLine(term, cursorLine - 1), outputStart: cursorLine }
-}
-
-/**
- * 读取一条命令的输出（输出起始行到光标当前位置的缓冲区内容）。
- * 输出很长时只保留最后一段，前面注明省略了多少行。
- */
-function captureCommandOutput(term: BufferReader, outputStart: number): string {
-  const buf = term.buffer.active
-  const end = Math.min(cursorBufferLine(buf), buf.length - 1)
-  const lines: string[] = []
-  for (let i = outputStart; i <= end; i++) {
-    lines.push(readBufferLine(term, i))
-  }
-  while (lines.length && !lines[0]) lines.shift()
-  while (lines.length && !lines[lines.length - 1]) lines.pop()
-  if (lines.length === 0) return ''
-  let text = lines.slice(-AI_OUTPUT_MAX_LINES).join('\n')
-  if (lines.length > AI_OUTPUT_MAX_LINES) text = `…（前面省略 ${lines.length - AI_OUTPUT_MAX_LINES} 行）\n${text}`
-  if (text.length > AI_OUTPUT_MAX_CHARS) text = `${text.slice(0, AI_OUTPUT_MAX_CHARS)}\n…（已截断）`
-  return text
-}
-
-function getGroupClass(group: string): string {
-  const map: Record<string, string> = {
-    '生产环境': 'group-accent-production',
-    '开发环境': 'group-accent-development',
-    '测试环境': 'group-accent-test',
-  }
-  return map[group] || 'group-accent-default'
-}
 
 /** 终端右键菜单项：主题化的悬停 / 键盘聚焦样式，并补齐 menu 语义（键盘导航见 useContextMenu） */
 function TerminalContextMenuItem({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
@@ -197,18 +135,6 @@ function TerminalContextMenuItem({ children, onClick }: { children: React.ReactN
   )
 }
 
-/** shell-output 事件载荷：正常是输出文本；输出流结束时后端发 { eof: true } */
-type ShellOutputPayload = string | { eof: true }
-
-/** FitAddon.fit() 在终端未挂载到 DOM 或尺寸为 0 时会抛错；批量适配时单个失败不应影响其余终端 */
-function fitQuietly(addon: FitAddon | undefined): void {
-  if (!addon) return
-  try {
-    addon.fit()
-  } catch {
-    // 终端尚未挂载或容器尺寸为 0：没有可适配的尺寸，跳过
-  }
-}
 
 function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const { message } = App.useApp()
@@ -328,8 +254,8 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   // 监听 xterm 根节点的鼠标模式开关（vim / less / tmux 等接管鼠标时会出现提示）
   const mouseObserversRef = useRef<Record<string, MutationObserver>>({})
 
-  /** 会话结束：释放终端实例，顺带把会话日志收尾 */
-  const disposeTerminal = (key: string) => {
+  /** 会话结束：释放终端实例，顺带把会话日志收尾。只动 ref 与 store，引用稳定 */
+  const disposeTerminal = useCallback((key: string) => {
     mouseObserversRef.current[key]?.disconnect()
     delete mouseObserversRef.current[key]
     delete cmdStartTimesRef.current[key]
@@ -344,7 +270,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     terminalInstances.current[key]?.dispose()
     void sessionLoggersRef.current.get(key)?.close()
     sessionLoggersRef.current.delete(key)
-  }
+  }, [])
 
   /** 终端输出 → 会话日志。设置里关着就不记录；文件在该会话第一条输出到达时才建 */
   const logSessionOutput = (key: string, chunk: string) => {
@@ -942,9 +868,7 @@ const handlePointerUp = () => {
     : connectionSplitActive && splitConnections.length >= 2
       ? splitConnections
       : (activeConnection ? [activeConnection] : [])
-  const visibleSessionsKey = renderedConnections
-    .flatMap(c => getVisibleSessions(c.rootPane).map(s => `${s.connectionId}_${s.id}_${s.shellId ?? ''}`))
-    .join('|')
+  const visibleSessionsKey = visibleSessionsKeyOf(renderedConnections)
   const visibleSessions = useMemo(
     () => renderedConnections.flatMap(c => getVisibleSessions(c.rootPane)),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 故意以会话签名（连接_会话_shellId）为依赖：结果只在可见会话集合变化时才换新引用，下游的初始化 effect 不会被连接状态的其它变化反复触发
@@ -957,13 +881,7 @@ const handlePointerUp = () => {
 
   const paneStructureKey = useMemo(() => {
     if (renderedConnections.length === 0) return ''
-    const getKey = (pane: SplitPane): string => {
-      if (pane.children && pane.children.length > 0) {
-        return `${pane.id}-[${pane.children.map(getKey).join(',')}]`
-      }
-      return pane.id
-    }
-    return renderedConnections.map(c => getKey(c.rootPane)).join('||')
+    return renderedConnections.map(c => paneTreeKey(c.rootPane)).join('||')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- renderedConnections 是每帧新建的派生数组，不能直接做依赖；它引用的连接列表 / 分屏列表 / 活动连接都已在依赖里，可见会话变化由 visibleSessionsKey 覆盖
   }, [visibleSessionsKey, connectionSplitActive, connectionSplitIds, activeConnectionId, connectedConnections])
   
@@ -996,14 +914,7 @@ const handlePointerUp = () => {
   useEffect(() => {
     if (!activeConnection) return
     
-    const getStructureKey = (pane: SplitPane): string => {
-      if (pane.children && pane.children.length > 0) {
-        return `${pane.id}-[${pane.children.map(getStructureKey).join(',')}]`
-      }
-      return `${pane.id}-${pane.sessions.length}`
-    }
-    
-    const structureKey = getStructureKey(activeConnection.rootPane)
+    const structureKey = paneLayoutKey(activeConnection.rootPane)
     if (paneStructureRef.current && paneStructureRef.current !== structureKey) {
       const timer1 = setTimeout(() => {
         Object.values(fitAddons.current).forEach(fitQuietly)
@@ -1126,40 +1037,18 @@ const handlePointerUp = () => {
         updateSessionShellId(connectionId, session.id, newShellId)
         shellIdsRef.current[key] = newShellId
 
-        const eventName = `shell-output-${newShellId}`
-        const unlisten = await listen<ShellOutputPayload>(eventName, (event) => {
-          const term = terminalInstances.current[key]
-          if (term && event.payload) {
-            // 对象载荷只有流结束的 { eof: true }：表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
-            if (typeof event.payload === 'object') {
-              const held = takeHeldTableText(term)
-              if (held) term.write(held)
-              return
-            }
 
-            const renderPayload =
-              typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
-                ? highlightTerminalChunk(event.payload, undefined, term)
-                : event.payload
-            term.write(renderPayload)
-
-            if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
-            const tracker = commandTrackersRef.current[key]
-            if (tracker && typeof event.payload === 'string') {
-              const result = tracker.processOutput(event.payload, term)
-              if (result.command) {
-                const [connId] = key.split('_')
-                void addCommand(connId, result.command)
-              }
-              if (result.cwd) {
-                const [connId] = key.split('_')
-                setCurrentPath(connId, result.cwd)
-              }
-            }
-          }
+        const unlisten = await listenShellOutput(newShellId, {
+          key,
+          logSessionOutput,
+          scheduleGhostRender,
+          terminalInstances,
+          terminalRefs,
+          commandTrackersRef,
+          addCommand,
+          setCurrentPath,
         })
         unlistenersRef.current[key] = unlisten
-
         await invoke('start_shell_reader', { id: newShellId })
       }
 
@@ -1206,7 +1095,7 @@ const handlePointerUp = () => {
       const nextDelay = getReconnectDelay(nextAttempt)
       setConnectionReconnecting(connectionId, false, nextAttempt, nextDelay)
     }
-  }, [setConnectionReconnecting, clearConnectionDisconnected, updateSessionShellId, addCommand, setCurrentPath, message, getReconnectDelay])
+  }, [setConnectionReconnecting, clearConnectionDisconnected, updateSessionShellId, addCommand, setCurrentPath, message, getReconnectDelay, scheduleGhostRender])
 
   useEffect(() => {
     // 在 singleConnectionMode 下等待 store 数据准备好
@@ -1748,49 +1637,6 @@ const handlePointerUp = () => {
           terminal.loadAddon(searchAddon)
           searchAddons.current[key] = searchAddon
 
-          const eventName = `shell-output-${shellId}`
-          const unlisten = await listen<ShellOutputPayload>(eventName, (event) => {
-            const term = terminalInstances.current[key]
-            if (term && event.payload) {
-              // 对象载荷只有流结束的 { eof: true }：表格里被切开的半行还扣在着色器里，等不到下一块了，原样补发
-              if (typeof event.payload === 'object') {
-                const held = takeHeldTableText(term)
-                if (held) term.write(held)
-                return
-              }
-
-              // 回调在数据解析完成时触发，此时缓冲区已更新，可以读屏；按帧合并，见 scheduleGhostRender
-              const renderPayload =
-                typeof event.payload === 'string' && isHighlightEnabled() && term.buffer.active.type !== 'alternate'
-                  ? highlightTerminalChunk(event.payload, undefined, term)
-                  : event.payload
-              // 写入前光标所在的绝对行；备用屏上不记未读
-              const buf = term.buffer.active
-              const cursorLineBefore = buf.type === 'normal' ? cursorBufferLine(buf) : -1
-              term.write(renderPayload, () => {
-                scheduleGhostRender(key)
-                // 输出会把内容往下推：同步「距底部行数」，终端不可见时累计未读
-                noteSessionOutput(key, term, terminalRefs.current[key], cursorLineBefore)
-              })
-
-              if (typeof event.payload === 'string') logSessionOutput(key, event.payload)
-              const tracker = commandTrackersRef.current[key]
-              if (tracker && typeof event.payload === 'string') {
-                const result = tracker.processOutput(event.payload, term)
-                if (result.command) {
-                  const [connId] = key.split('_')
-                  void addCommand(connId, result.command)
-                }
-                // OSC 7 上报了终端当前目录 → 更新 store，文件管理面板会跟随
-                if (result.cwd) {
-                  const [connId] = key.split('_')
-                  setCurrentPath(connId, result.cwd)
-                }
-              }
-            }
-          })
-
-          unlistenersRef.current[key] = unlisten
 
           let resizeTimer: ReturnType<typeof setTimeout> | null = null
           const resizeObserver = new ResizeObserver(() => {
@@ -1819,6 +1665,18 @@ const handlePointerUp = () => {
             fitQuietly(fitAddon)
             try { terminal.focus() } catch { /* 终端刚打开、尚未可聚焦时忽略 */ }
           })
+
+          const unlisten = await listenShellOutput(shellId, {
+            key,
+            logSessionOutput,
+            scheduleGhostRender,
+            terminalInstances,
+            terminalRefs,
+            commandTrackersRef,
+            addCommand,
+            setCurrentPath,
+          })
+          unlistenersRef.current[key] = unlisten
 
           initializedRef.current.add(key)
 
@@ -2008,28 +1866,21 @@ const handlePointerUp = () => {
     delete ghostRafIdRef.current[key]
   }, [])
 
-  const handleCloseSession = useCallback(async (connId: string, sessId: string, paneId?: string) => {
-    // 用 getState 实时读取：批量关闭（关所有/左侧/右侧/其他）时上一次关闭已改写 store，
-    // 闭包里的 connectedConnections 是旧引用，会导致“最后一个会话”判断失准
-    const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connId)
-    if (!conn) return
-
-    const allSessions = getAllSessions(conn.rootPane)
-    const sess = allSessions.find(s => s.id === sessId)
-    // 目标会话已被关闭（如菜单打开期间被 agent/其他窗口关闭）时直接返回；
-    // 否则下方"仅剩 1 个会话即断开连接"的分支会误杀剩下的无关会话
-    if (!sess) return
-    const key = `${connId}_${sessId}`
-
+  /**
+   * 关闭会话时释放它持有的全部资源：事件监听、远端 shell、xterm 实例及其插件、ResizeObserver，
+   * 以及命令追踪 / 命令提示等会话级 ref。关会话 / 关连接 / 关分屏三条路径共用——
+   * 此前各写一份，曾因漏写导致连接关闭后约 118M 内存不释放
+   */
+  const teardownSession = useCallback(async (key: string, shellId?: string | null) => {
     if (unlistenersRef.current[key]) {
       unlistenersRef.current[key]()
       delete unlistenersRef.current[key]
     }
 
-    if (sess?.shellId) {
-      await invoke(sess.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: sess.shellId }).catch(() => {})
+    if (shellId) {
+      await invoke(shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: shellId }).catch(() => {})
     }
-    
+
     if (terminalInstances.current[key]) {
       disposeTerminal(key)
       delete terminalInstances.current[key]
@@ -2043,6 +1894,22 @@ const handlePointerUp = () => {
     delete resizeObserversRef.current[key]
     cleanupSessionRef(key)
     initializedRef.current.delete(key)
+  }, [disposeTerminal, cleanupSessionRef])
+
+  const handleCloseSession = useCallback(async (connId: string, sessId: string, paneId?: string) => {
+    // 用 getState 实时读取：批量关闭（关所有/左侧/右侧/其他）时上一次关闭已改写 store，
+    // 闭包里的 connectedConnections 是旧引用，会导致“最后一个会话”判断失准
+    const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connId)
+    if (!conn) return
+
+    const allSessions = getAllSessions(conn.rootPane)
+    const sess = allSessions.find(s => s.id === sessId)
+    // 目标会话已被关闭（如菜单打开期间被 agent/其他窗口关闭）时直接返回；
+    // 否则下方"仅剩 1 个会话即断开连接"的分支会误杀剩下的无关会话
+    if (!sess) return
+    const key = `${connId}_${sessId}`
+
+    await teardownSession(key, sess?.shellId)
 
     if (allSessions.length === 1) {
       await invoke('disconnect_ssh', { id: connId }).catch(() => {})
@@ -2057,7 +1924,7 @@ const handlePointerUp = () => {
     } else {
       closeSession(connId, sessId)
     }
-  }, [closeSession, closeConnection, closeSessionInPane, closePane, cleanupSessionRef])
+  }, [teardownSession, closeSession, closeConnection, closeSessionInPane, closePane])
 
   const handleCloseConnection = useCallback(async (connId: string) => {
     const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connId)
@@ -2067,33 +1934,40 @@ const handlePointerUp = () => {
     for (const s of allSessions) {
       const key = `${connId}_${s.id}`
       
-      if (unlistenersRef.current[key]) {
-        unlistenersRef.current[key]()
-        delete unlistenersRef.current[key]
-      }
-      
-      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
-      if (terminalInstances.current[key]) {
-        disposeTerminal(key)
-        delete terminalInstances.current[key]
-      }
-      delete fitAddons.current[key]
-      delete searchAddons.current[key]
-      const resizeObserver = resizeObserversRef.current[key]
-      if (resizeObserver) {
-        resizeObserver.disconnect()
-      }
-      delete resizeObserversRef.current[key]
-      cleanupSessionRef(key)
-      initializedRef.current.delete(key)
+      await teardownSession(key, s.shellId)
     }
 
     await invoke('disconnect_ssh', { id: connId }).catch(() => {})
     closeConnection(connId)
     disconnectHandledRef.current.delete(connId)
-  }, [closeConnection, cleanupSessionRef])
+  }, [teardownSession, closeConnection])
 
   // ===== 连接 tab / 会话 tab 右键菜单 =====
+
+  /** 活动连接、活动会话的终端实例 key；没有活动连接 / 会话 / 实例时为 null */
+  const activeTerminalKey = useCallback((): string | null => {
+    const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === activeConnectionId)
+    if (!conn || !activeConnectionId) return null
+    const activeSess = getActiveSessionInPane(conn.rootPane)
+    return activeSess ? `${activeConnectionId}_${activeSess.id}` : null
+  }, [activeConnectionId])
+
+  /** 把一段文本写进活动会话的终端（AI 面板「插入命令」、Docker 面板「运行命令」共用） */
+  const insertIntoActiveSession = useCallback((cmd: string) => {
+    const key = activeTerminalKey()
+    if (!key) return
+    enqueueWrite(key, cmd)
+    noteExternalWrite(key, cmd)
+  }, [activeTerminalKey, enqueueWrite, noteExternalWrite])
+
+  /** 交给 AI 的终端上下文：活动会话的选区、最近输出与当前目录 */
+  const readActiveTerminalContext = useCallback((): TerminalContext | null => {
+    const key = activeTerminalKey()
+    if (!key || !activeConnectionId) return null
+    const term = terminalInstances.current[key]
+    if (!term) return null
+    return readTerminalContext(term, useTerminalStore.getState().currentPaths[activeConnectionId])
+  }, [activeTerminalKey, activeConnectionId])
 
   /** 把一段文字预填进 AI 对话面板并打开面板（两种布局各走各的入口） */
   const openAiChatWith = useCallback((text: string) => {
@@ -2406,28 +2280,11 @@ const handlePointerUp = () => {
     }
     for (const s of pane.sessions) {
       const key = `${connId}_${s.id}`
-      if (unlistenersRef.current[key]) {
-        unlistenersRef.current[key]()
-        delete unlistenersRef.current[key]
-      }
-      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
-      if (terminalInstances.current[key]) {
-        disposeTerminal(key)
-        delete terminalInstances.current[key]
-      }
-      delete fitAddons.current[key]
-      delete searchAddons.current[key]
-      const resizeObserver = resizeObserversRef.current[key]
-      if (resizeObserver) {
-        resizeObserver.disconnect()
-      }
-      delete resizeObserversRef.current[key]
-      cleanupSessionRef(key)
-      initializedRef.current.delete(key)
+      await teardownSession(key, s.shellId)
     }
     closePane(connId, pane.id)
     hideContextMenu()
-  }, [contextMenu.sessionKey, connectedConnections, closePane, cleanupSessionRef, hideContextMenu])
+  }, [contextMenu.sessionKey, connectedConnections, teardownSession, closePane, hideContextMenu])
 
   const isContextMenuOnSplitPanel = useCallback(() => {
     const [connId, sessId] = contextMenu.sessionKey.split('_')
@@ -2630,27 +2487,10 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
   const handleCloseSplitPane = useCallback(async (connectionId: string, paneId: string, paneSessions: { id: string; shellId?: string }[]) => {
     for (const s of paneSessions) {
       const key = `${connectionId}_${s.id}`
-      if (unlistenersRef.current[key]) {
-        unlistenersRef.current[key]()
-        delete unlistenersRef.current[key]
-      }
-      if (s.shellId) await invoke(s.shellId.startsWith('local-') ? 'close_local_shell' : 'close_shell', { id: s.shellId }).catch(() => {})
-      if (terminalInstances.current[key]) {
-        disposeTerminal(key)
-        delete terminalInstances.current[key]
-      }
-      delete fitAddons.current[key]
-      delete searchAddons.current[key]
-      const resizeObserver = resizeObserversRef.current[key]
-      if (resizeObserver) {
-        resizeObserver.disconnect()
-      }
-      delete resizeObserversRef.current[key]
-      cleanupSessionRef(key)
-      initializedRef.current.delete(key)
+      await teardownSession(key, s.shellId)
     }
     closePane(connectionId, paneId)
-  }, [closePane, cleanupSessionRef])
+  }, [teardownSession, closePane])
 
   const renderSplitPane = (
     pane: SplitPane,
@@ -2888,7 +2728,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     } catch (err) {
       message.error(`创建新窗口失败: ${err}`)
     }
-  }, [removeConnectionFromStore, message])
+  }, [removeConnectionFromStore, disposeTerminal, message])
 
   const handleConnectionDragStart = (event: DragStartEvent) => {
     connectionDragIdRef.current = String(event.active.id)
@@ -2994,16 +2834,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
     const hint = (text: string) => (
       <div style={{ padding: 16, color: 'var(--ck-t3, #5E6577)', fontSize: 12 }}>{text}</div>
     )
-    const insertCb = (cmd: string) => {
-      const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === activeConnectionId)
-      if (!conn || !activeConnectionId) return
-      const activeSess = getActiveSessionInPane(conn.rootPane)
-      if (!activeSess) return
-      const key = `${activeConnectionId}_${activeSess.id}`
-      enqueueWrite(key, cmd)
-      noteExternalWrite(key, cmd)
-    }
-    const runCb = (cmd: string) => insertCb(cmd + '\r')
+    const runCb = (cmd: string) => insertIntoActiveSession(cmd + '\r')
     return {
       monitor: (
         <Suspense fallback={null}>
@@ -3041,38 +2872,14 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
             connectionId={activeConnectionId}
             onClose={() => setCockpitDrawer(d => ({ ...d, open: false }))}
             initialText={aiChatInitialText}
-            onInsertCommand={insertCb}
+            onInsertCommand={insertIntoActiveSession}
             onRunCommand={runCb}
-            getTerminalContext={() => {
-              const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === activeConnectionId)
-              if (!conn || !activeConnectionId) return null
-              const activeSess = getActiveSessionInPane(conn.rootPane)
-              if (!activeSess) return null
-              const key = `${activeConnectionId}_${activeSess.id}`
-              const term = terminalInstances.current[key]
-              if (!term) return null
-              const N = 200
-              const buf = term.buffer.active
-              const start = Math.max(0, buf.length - N)
-              const lines: string[] = []
-              for (let i = start; i < buf.length; i++) {
-                lines.push(buf.getLine(i)?.translateToString(true) || '')
-              }
-              const recentOutput = lines.join('\n')
-              const selection = term.getSelection() || ''
-              const cwd = useTerminalStore.getState().currentPaths[activeConnectionId]
-              const ctx: TerminalContext = {}
-              if (selection.trim()) ctx.selection = selection
-              const totalSize = recentOutput.length + selection.length
-              if (totalSize < 8000 && recentOutput.trim()) ctx.recentOutput = recentOutput
-              if (cwd) ctx.cwd = cwd
-              return ctx
-            }}
+            getTerminalContext={readActiveTerminalContext}
           />
         </Suspense>
       ) : hint('AI 助手当前不可用'),
     }
-  }, [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, enqueueWrite, noteExternalWrite])
+  }, [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, insertIntoActiveSession, readActiveTerminalContext])
 
   // 两布局共享的浮层：终端右键菜单 / AI 弹窗 / 历史命令 / 快捷键帮助
   const sharedOverlays = (
@@ -3151,15 +2958,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
           visible={aiModalVisible}
           initialText={aiInitialText}
           onClose={() => setAiModalVisible(false)}
-          onInsertCommand={(cmd) => {
-            const conn = connectedConnections.find(c => c.connectionId === activeConnectionId)
-            if (!conn || !activeConnectionId) return
-            const activeSess = getActiveSessionInPane(conn.rootPane)
-            if (!activeSess) return
-            const key = `${activeConnectionId}_${activeSess.id}`
-            enqueueWrite(key, cmd)
-            noteExternalWrite(key, cmd)
-          }}
+          onInsertCommand={insertIntoActiveSession}
         />
         </Suspense>
       )}
@@ -3603,33 +3402,7 @@ if (matchShortcut(e, shortcutSettings.nextSession)) {
               enqueueWrite(key, cmd + '\r')
               noteExternalWrite(key, cmd + '\r')
             }}
-            getTerminalContext={() => {
-              const conn = connectedConnections.find(c => c.connectionId === activeConnectionId)
-              if (!conn || !activeConnectionId) return null
-              const activeSess = getActiveSessionInPane(conn.rootPane)
-              if (!activeSess) return null
-              const key = `${activeConnectionId}_${activeSess.id}`
-              const term = terminalInstances.current[key]
-              if (!term) return null
-              // 最近 200 行输出
-              const N = 200
-              const buf = term.buffer.active
-              const start = Math.max(0, buf.length - N)
-              const lines: string[] = []
-              for (let i = start; i < buf.length; i++) {
-                lines.push(buf.getLine(i)?.translateToString(true) || '')
-              }
-              const recentOutput = lines.join('\n')
-              const selection = term.getSelection() || ''
-              const cwd = useTerminalStore.getState().currentPaths[activeConnectionId]
-              // 体积控制：整体过大时只保留选中内容，避免 token 爆炸
-              const ctx: TerminalContext = {}
-              if (selection.trim()) ctx.selection = selection
-              const totalSize = recentOutput.length + selection.length
-              if (totalSize < 8000 && recentOutput.trim()) ctx.recentOutput = recentOutput
-              if (cwd) ctx.cwd = cwd
-              return ctx
-            }}
+            getTerminalContext={readActiveTerminalContext}
           />
           </Suspense>
         )}

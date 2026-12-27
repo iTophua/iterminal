@@ -1,0 +1,153 @@
+/**
+ * 终端页用到的纯函数与类型（不依赖 React 运行时，从 Terminal.tsx 抽出便于复用与单测）。
+ * 需要 hook 或组件上下文的逻辑请留在 Terminal.tsx / hooks 里。
+ */
+import type { FitAddon } from '@xterm/addon-fit'
+import type { SplitPane, ConnectedConnection } from '../../stores/terminalStore'
+import { getVisibleSessions } from '../../utils/paneUtils'
+import { renderSnippet, type RenderedSnippet } from '../../utils/snippetVariables'
+import type { TerminalContext } from '../../services/ai'
+import type { Connection } from '../../types/shared'
+
+/** readTerminalContext 只需要 xterm 缓冲区的这几个成员 */
+export interface TerminalBufferView {
+  length: number
+  getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined
+}
+
+/** 片段里的 {{host}} 之类按这条连接展开 */
+export const snippetContextOf = (connection: Pick<Connection, 'host' | 'port' | 'username' | 'name'>) =>
+  (command: string): RenderedSnippet =>
+    renderSnippet(command, { host: connection.host, port: connection.port, user: connection.username, name: connection.name })
+
+/** 所有分屏当前显示的会话 id。切换会话标签后它会变，用来驱动给新显示出来的会话补建终端 */
+export function activeSessionsKey(pane: SplitPane): string {
+  if (pane.children && pane.children.length > 0) return pane.children.map(activeSessionsKey).join('|')
+  return pane.activeSessionId ?? ''
+}
+
+/** 终端缓冲区某一行的文本 */
+export function readBufferLine(term: { buffer: { active: { getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }, line: number): string {
+  try {
+    return term.buffer.active.getLine(line)?.translateToString(true).trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** 交给 AI 的命令输出上限：行数与字符数 */
+export const AI_OUTPUT_MAX_LINES = 150
+export const AI_OUTPUT_MAX_CHARS = 12000
+
+export type BufferReader = { buffer: { active: { length: number; baseY: number; cursorY: number; getLine(line: number): { translateToString(trimRight?: boolean): string } | undefined } } }
+
+/**
+ * 光标在缓冲区里的绝对行号。按「滚到底时视口顶部所在的行」算，而不是当前视口顶部：
+ * 用户把视口滚上去以后，当前视口顶部不再对应光标所在的屏幕行
+ */
+export function cursorBufferLine(buf: { baseY: number; cursorY: number }): number {
+  return buf.baseY + buf.cursorY
+}
+
+/**
+ * 命令开始（OSC 133;C）时光标所在的位置因 shell 集成的实现而异：
+ * 多数是回车之后、输出之前，光标已停在命令行下一行的行首（那一行还是空的）；
+ * 也有还在命令行行尾的。两种都归一成「命令行文本」和「输出从哪一行开始」。
+ */
+export function noteCommandStart(term: BufferReader, cursorLine: number): { command: string; outputStart: number } {
+  if (readBufferLine(term, cursorLine)) {
+    return { command: readBufferLine(term, cursorLine), outputStart: cursorLine + 1 }
+  }
+  return { command: readBufferLine(term, cursorLine - 1), outputStart: cursorLine }
+}
+
+/**
+ * 读取一条命令的输出（输出起始行到光标当前位置的缓冲区内容）。
+ * 输出很长时只保留最后一段，前面注明省略了多少行。
+ */
+export function captureCommandOutput(term: BufferReader, outputStart: number): string {
+  const buf = term.buffer.active
+  const end = Math.min(cursorBufferLine(buf), buf.length - 1)
+  const lines: string[] = []
+  for (let i = outputStart; i <= end; i++) {
+    lines.push(readBufferLine(term, i))
+  }
+  while (lines.length && !lines[0]) lines.shift()
+  while (lines.length && !lines[lines.length - 1]) lines.pop()
+  if (lines.length === 0) return ''
+  let text = lines.slice(-AI_OUTPUT_MAX_LINES).join('\n')
+  if (lines.length > AI_OUTPUT_MAX_LINES) text = `…（前面省略 ${lines.length - AI_OUTPUT_MAX_LINES} 行）\n${text}`
+  if (text.length > AI_OUTPUT_MAX_CHARS) text = `${text.slice(0, AI_OUTPUT_MAX_CHARS)}\n…（已截断）`
+  return text
+}
+
+// 获取分组 CSS 类名（用于环境标签主题适配）
+export function getGroupClass(group: string): string {
+  const map: Record<string, string> = {
+    '生产环境': 'group-accent-production',
+    '开发环境': 'group-accent-development',
+    '测试环境': 'group-accent-test',
+  }
+  return map[group] || 'group-accent-default'
+}
+
+/** shell-output 事件载荷：正常是输出文本；输出流结束时后端发 { eof: true } */
+export type ShellOutputPayload = string | { eof: true }
+
+/** FitAddon.fit() 在终端未挂载到 DOM 或尺寸为 0 时会抛错；批量适配时单个失败不应影响其余终端 */
+export function fitQuietly(addon: FitAddon | undefined): void {
+  if (!addon) return
+  try {
+    addon.fit()
+  } catch {
+    // 终端尚未挂载或容器尺寸为 0：没有可适配的尺寸，跳过
+  }
+}
+
+/** 分屏树的结构键：只由 pane id 与嵌套关系决定（不含会话数），用作 Group 的 React key */
+export function paneTreeKey(pane: SplitPane): string {
+  if (pane.children && pane.children.length > 0) {
+    return `${pane.id}-[${pane.children.map(paneTreeKey).join(',')}]`
+  }
+  return pane.id
+}
+
+/** 活动连接的分屏结构键：叶子 pane 带上会话数，会话增减时也会变化 */
+export function paneLayoutKey(pane: SplitPane): string {
+  if (pane.children && pane.children.length > 0) {
+    return `${pane.id}-[${pane.children.map(paneLayoutKey).join(',')}]`
+  }
+  return `${pane.id}-${pane.sessions.length}`
+}
+
+/** 当前实际渲染的连接里，所有可见会话的签名（连接_会话_shellId）。可见会话集合一变它就变 */
+export function visibleSessionsKeyOf(connections: ConnectedConnection[]): string {
+  return connections
+    .flatMap(c => getVisibleSessions(c.rootPane).map(s => `${s.connectionId}_${s.id}_${s.shellId ?? ''}`))
+    .join('|')
+}
+
+/**
+ * 交给 AI 的终端上下文：选区、最近输出（有上限）、当前目录。
+ * 只在事件回调里调用（读的是终端缓冲区的当下内容），不参与渲染
+ */
+export function readTerminalContext(
+  term: { buffer: { active: TerminalBufferView }; getSelection(): string | undefined },
+  cwd: string | undefined,
+): TerminalContext {
+  const N = 200
+  const buf = term.buffer.active
+  const start = Math.max(0, buf.length - N)
+  const lines: string[] = []
+  for (let i = start; i < buf.length; i++) {
+    lines.push(buf.getLine(i)?.translateToString(true) || '')
+  }
+  const recentOutput = lines.join('\n')
+  const selection = term.getSelection() || ''
+  const ctx: TerminalContext = {}
+  if (selection.trim()) ctx.selection = selection
+  const totalSize = recentOutput.length + selection.length
+  if (totalSize < 8000 && recentOutput.trim()) ctx.recentOutput = recentOutput
+  if (cwd) ctx.cwd = cwd
+  return ctx
+}
