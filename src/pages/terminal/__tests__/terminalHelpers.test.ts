@@ -1,0 +1,350 @@
+import { describe, it, expect, vi } from 'vitest'
+import type { FitAddon } from '@xterm/addon-fit'
+import {
+  AI_OUTPUT_MAX_CHARS,
+  AI_OUTPUT_MAX_LINES,
+  activeSessionsKey,
+  captureCommandOutput,
+  cursorBufferLine,
+  fitQuietly,
+  getGroupClass,
+  noteCommandStart,
+  paneLayoutKey,
+  paneTreeKey,
+  readBufferLine,
+  readTerminalContext,
+  snippetContextOf,
+  visibleSessionsKeyOf,
+  type BufferReader,
+} from '../terminalHelpers'
+import type { ConnectedConnection, Session, SplitPane } from '../../../stores/terminalStore'
+
+// ---------- 伪造 xterm 缓冲区 ----------
+
+/** 用字符串数组伪造 xterm 缓冲区：getLine 越界返回 undefined、translateToString(trimRight) 去掉行尾空白，与真实实现一致 */
+function makeBuffer(lines: string[], cursor: { baseY: number; cursorY: number } = { baseY: 0, cursorY: 0 }): BufferReader {
+  const getLine = (line: number) => {
+    const text = lines[line]
+    if (text === undefined) return undefined
+    return { translateToString: (trimRight?: boolean) => (trimRight ? text.replace(/\s+$/, '') : text) }
+  }
+  return {
+    buffer: {
+      active: {
+        length: lines.length,
+        baseY: cursor.baseY,
+        cursorY: cursor.cursorY,
+        getLine,
+      },
+    },
+  }
+}
+
+// ---------- 分屏树 / 会话夹具 ----------
+
+const session = (id: string, shellId = `sh-${id}`, connectionId = 'c1'): Session => ({ id, connectionId, shellId, title: id })
+
+const leaf = (id: string, sessions: Session[] = []): SplitPane => ({ id, sessions, activeSessionId: sessions[0]?.id ?? null })
+
+const group = (id: string, children: SplitPane[]): SplitPane => ({ id, sessions: [], activeSessionId: null, children })
+
+const connected = (connectionId: string, rootPane: SplitPane): ConnectedConnection => ({
+  connectionId,
+  connection: { id: connectionId, name: connectionId, host: 'h', port: 22, username: 'u', group: '', tags: [], status: 'online' },
+  rootPane,
+})
+
+describe('terminalHelpers · snippetContextOf', () => {
+  it('片段里的 {{host}} / {{port}} / {{user}} / {{name}} 按连接展开，{{cursor}} 把片段切成前后两段', () => {
+    const render = snippetContextOf({ host: '10.0.0.8', port: 2222, username: 'deploy', name: 'web-01' })
+    expect(render('ssh -p {{port}} {{user}}@{{host}}')).toEqual({ before: 'ssh -p 2222 deploy@10.0.0.8', after: '' })
+    expect(render('tail -f /var/log/{{name}}.log{{cursor}} | grep ERROR')).toEqual({
+      before: 'tail -f /var/log/web-01.log',
+      after: ' | grep ERROR',
+    })
+  })
+
+  it('不认识的占位原样保留，$HOME 之类交给远端 shell 的变量不碰', () => {
+    const render = snippetContextOf({ host: 'h', port: 22, username: 'u', name: 'n' })
+    expect(render('echo {{unknown}} $HOME {{host}}')).toEqual({ before: 'echo {{unknown}} $HOME h', after: '' })
+  })
+})
+
+describe('terminalHelpers · activeSessionsKey', () => {
+  it('叶子 pane 返回活动会话 id；没有活动会话时是空串', () => {
+    expect(activeSessionsKey(leaf('p1', [session('s1'), session('s2')]))).toBe('s1')
+    expect(activeSessionsKey({ ...leaf('p1', [session('s1')]), activeSessionId: 's2' })).toBe('s2')
+    expect(activeSessionsKey(leaf('p1'))).toBe('')
+  })
+
+  it('有子 pane 时按子树顺序用 | 连接，嵌套逐层展开', () => {
+    const tree = group('root', [
+      leaf('a', [session('s1')]),
+      group('b', [leaf('c'), leaf('d', [session('s2'), session('s3')])]),
+    ])
+    expect(activeSessionsKey(tree)).toBe('s1||s2')
+  })
+
+  it('children 是空数组时按叶子处理', () => {
+    expect(activeSessionsKey({ ...leaf('p1', [session('s1')]), children: [] })).toBe('s1')
+  })
+})
+
+describe('terminalHelpers · readBufferLine / cursorBufferLine', () => {
+  it('readBufferLine 返回去掉首尾空白的行文本', () => {
+    const term = makeBuffer(['  $ ls -la  ', 'out'])
+    expect(readBufferLine(term, 0)).toBe('$ ls -la')
+    expect(readBufferLine(term, 1)).toBe('out')
+  })
+
+  it('readBufferLine 在行号越界或读取抛错时返回空串而不是抛出', () => {
+    const term = makeBuffer(['a'])
+    expect(readBufferLine(term, 5)).toBe('')
+    expect(readBufferLine(term, -1)).toBe('')
+    const disposed = {
+      buffer: {
+        active: {
+          getLine: () => {
+            throw new Error('terminal disposed')
+          },
+        },
+      },
+    }
+    expect(readBufferLine(disposed, 0)).toBe('')
+  })
+
+  it('cursorBufferLine 是滚屏偏移加上屏幕内的光标行', () => {
+    expect(cursorBufferLine({ baseY: 40, cursorY: 3 })).toBe(43)
+    expect(cursorBufferLine({ baseY: 0, cursorY: 0 })).toBe(0)
+  })
+})
+
+describe('terminalHelpers · noteCommandStart', () => {
+  it('光标还停在命令行上时：命令就是光标所在行，输出从下一行开始', () => {
+    const term = makeBuffer(['$ npm test', ''])
+    expect(noteCommandStart(term, 0)).toEqual({ command: '$ npm test', outputStart: 1 })
+  })
+
+  it('光标已到命令行下一行的行首时：命令取上一行，输出从光标行开始', () => {
+    const term = makeBuffer(['$', '$ npm test', ''])
+    expect(noteCommandStart(term, 2)).toEqual({ command: '$ npm test', outputStart: 2 })
+  })
+
+  it('上一行也是空的时命令为空串，不抛错', () => {
+    expect(noteCommandStart(makeBuffer(['', '']), 1)).toEqual({ command: '', outputStart: 1 })
+  })
+})
+
+describe('terminalHelpers · captureCommandOutput', () => {
+  it('取输出起始行到光标所在行的缓冲区内容，去掉首尾空行', () => {
+    const term = makeBuffer(['$ ls', '', 'a.txt', 'b.txt', '', ''], { baseY: 0, cursorY: 3 })
+    expect(captureCommandOutput(term, 1)).toBe('a.txt\nb.txt')
+  })
+
+  it('光标行号超过缓冲区末尾时按末尾截断；滚屏后按绝对行号读取', () => {
+    expect(captureCommandOutput(makeBuffer(['$ ls', 'x', 'y'], { baseY: 0, cursorY: 10 }), 1)).toBe('x\ny')
+    // baseY=2、cursorY=1 → 光标绝对行 3，读取第 2..3 行
+    expect(captureCommandOutput(makeBuffer(['old', '$ ls', 'x', 'y', 'z'], { baseY: 2, cursorY: 1 }), 2)).toBe('x\ny')
+  })
+
+  it('没有输出时返回空串：全是空行，或光标在输出起始行之上', () => {
+    expect(captureCommandOutput(makeBuffer(['$ ls', '', ''], { baseY: 0, cursorY: 2 }), 1)).toBe('')
+    expect(captureCommandOutput(makeBuffer(['$ ls', 'x'], { baseY: 0, cursorY: 0 }), 1)).toBe('')
+  })
+
+  it('超过行数上限时只保留最后一段，并注明前面省略了多少行', () => {
+    const lines = ['$ for i in $(seq 1 160); do echo line-$i; done', ...Array.from({ length: 160 }, (_, i) => `line-${i + 1}`)]
+    const out = captureCommandOutput(makeBuffer(lines, { baseY: 0, cursorY: lines.length - 1 }), 1)
+    const prefix = `…（前面省略 ${lines.length - 1 - AI_OUTPUT_MAX_LINES} 行）\n`
+    expect(out.slice(0, prefix.length)).toBe(prefix)
+    const body = out.slice(prefix.length).split('\n')
+    expect(body).toHaveLength(AI_OUTPUT_MAX_LINES)
+    expect(body[0]).toBe('line-11')
+    expect(body[body.length - 1]).toBe('line-160')
+  })
+
+  it('不超过行数上限时不加省略提示', () => {
+    const lines = Array.from({ length: AI_OUTPUT_MAX_LINES }, (_, i) => `line-${i + 1}`)
+    const out = captureCommandOutput(makeBuffer(lines, { baseY: 0, cursorY: lines.length - 1 }), 0)
+    expect(out.split('\n')).toHaveLength(AI_OUTPUT_MAX_LINES)
+    expect(out).not.toContain('省略')
+  })
+
+  it('超过字符数上限时截断并注明', () => {
+    const out = captureCommandOutput(makeBuffer(['$ cat big', 'x'.repeat(13000)], { baseY: 0, cursorY: 1 }), 1)
+    expect(out).toBe(`${'x'.repeat(AI_OUTPUT_MAX_CHARS)}\n…（已截断）`)
+  })
+
+  it('行数与字符数上限先后生效，两条提示都保留', () => {
+    const lines = Array.from({ length: 160 }, (_, i) => `${String(i).padStart(4, '0')}-${'y'.repeat(100)}`)
+    const out = captureCommandOutput(makeBuffer(lines, { baseY: 0, cursorY: 159 }), 0)
+    expect(out.slice(0, '…（前面省略 10 行）\n'.length)).toBe('…（前面省略 10 行）\n')
+    expect(out.slice(-'\n…（已截断）'.length)).toBe('\n…（已截断）')
+    // 截断发生在拼接省略提示之后：总长 = 字符上限 + 截断提示
+    expect(out).toHaveLength(AI_OUTPUT_MAX_CHARS + '\n…（已截断）'.length)
+  })
+})
+
+describe('terminalHelpers · getGroupClass', () => {
+  it.each([
+    ['生产环境', 'group-accent-production'],
+    ['开发环境', 'group-accent-development'],
+    ['测试环境', 'group-accent-test'],
+    ['自定义分组', 'group-accent-default'],
+    ['', 'group-accent-default'],
+  ])('「%s」→ %s', (group, expected) => {
+    expect(getGroupClass(group)).toBe(expected)
+  })
+})
+
+describe('terminalHelpers · fitQuietly', () => {
+  it('有 addon 时调用 fit()', () => {
+    const addon = { fit: vi.fn() }
+    fitQuietly(addon as unknown as FitAddon)
+    expect(addon.fit).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有 addon 时什么都不做', () => {
+    expect(() => fitQuietly(undefined)).not.toThrow()
+  })
+
+  it('fit() 抛错时静默；批量适配时一个失败不影响其余', () => {
+    const ok1 = { fit: vi.fn() }
+    const bad = {
+      fit: vi.fn(() => {
+        throw new Error('terminal is not mounted')
+      }),
+    }
+    const ok2 = { fit: vi.fn() }
+    const addons = [ok1, bad, undefined, ok2]
+    expect(() => addons.forEach(a => fitQuietly(a as unknown as FitAddon | undefined))).not.toThrow()
+    expect(ok1.fit).toHaveBeenCalledTimes(1)
+    expect(bad.fit).toHaveBeenCalledTimes(1)
+    expect(ok2.fit).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('terminalHelpers · paneTreeKey / paneLayoutKey', () => {
+  it('paneTreeKey：叶子是 pane id，有子 pane 时只由 id 与嵌套关系决定', () => {
+    expect(paneTreeKey(leaf('p1'))).toBe('p1')
+    const tree = group('root', [leaf('p1'), group('p2', [leaf('p3'), leaf('p4')])])
+    expect(paneTreeKey(tree)).toBe('root-[p1,p2-[p3,p4]]')
+  })
+
+  it('paneTreeKey 不含会话数；paneLayoutKey 的叶子带会话数', () => {
+    const before = leaf('p1', [session('s1')])
+    const after = leaf('p1', [session('s1'), session('s2')])
+    expect(paneTreeKey(before)).toBe('p1')
+    expect(paneTreeKey(before)).toBe(paneTreeKey(after))
+    expect(paneLayoutKey(before)).toBe('p1-1')
+    expect(paneLayoutKey(after)).toBe('p1-2')
+  })
+
+  it('paneLayoutKey：嵌套结构里每个叶子都带会话数', () => {
+    const tree = group('root', [leaf('p1', [session('s1')]), group('p2', [leaf('p3', [session('s1'), session('s2'), session('s3')]), leaf('p4')])])
+    expect(paneLayoutKey(tree)).toBe('root-[p1-1,p2-[p3-3,p4-0]]')
+  })
+
+  it('children 是空数组时两者都按叶子处理', () => {
+    const pane = { ...leaf('p1', [session('s1')]), children: [] }
+    expect(paneTreeKey(pane)).toBe('p1')
+    expect(paneLayoutKey(pane)).toBe('p1-1')
+  })
+})
+
+describe('terminalHelpers · visibleSessionsKeyOf', () => {
+  it('按「连接_会话_shellId」拼出所有可见会话的签名，嵌套分屏按顺序展开', () => {
+    const key = visibleSessionsKeyOf([
+      connected('c1', leaf('p1', [session('s1', 'sh-a')])),
+      connected('c2', group('root', [leaf('p2', [session('s2', 'sh-b', 'c2')]), leaf('p3', [session('s3', 'sh-c', 'c2')])])),
+    ])
+    expect(key).toBe('c1_s1_sh-a|c2_s2_sh-b|c2_s3_sh-c')
+  })
+
+  it('签名里的连接 id 取自会话对象自身的 connectionId 字段', () => {
+    // 会话挂在 c2 的分屏树下、但自身 connectionId 仍是 c1：签名按会话自带的字段算
+    expect(visibleSessionsKeyOf([connected('c2', leaf('p1', [session('s1', 'sh-a', 'c1')]))])).toBe('c1_s1_sh-a')
+  })
+
+  it('没有可见会话时是空串', () => {
+    expect(visibleSessionsKeyOf([])).toBe('')
+    expect(visibleSessionsKeyOf([connected('c1', leaf('p1'))])).toBe('')
+  })
+
+  it('shellId 还没拿到时以空串占位', () => {
+    const pending = { ...session('s1'), shellId: undefined as unknown as string }
+    expect(visibleSessionsKeyOf([connected('c1', leaf('p1', [pending]))])).toBe('c1_s1_')
+  })
+})
+
+describe('terminalHelpers · readTerminalContext', () => {
+  function makeContextTerm(lines: string[], selection?: string) {
+    return {
+      buffer: {
+        active: {
+          length: lines.length,
+          getLine: (line: number) => {
+            const text = lines[line]
+            if (text === undefined) return undefined
+            return { translateToString: (trimRight?: boolean) => (trimRight ? text.replace(/\s+$/, '') : text) }
+          },
+        },
+      },
+      getSelection: () => selection,
+    }
+  }
+
+  it('没有选区时只带最近输出与当前目录', () => {
+    expect(readTerminalContext(makeContextTerm(['$ ls', 'a.txt']), '/srv/app')).toEqual({
+      recentOutput: '$ ls\na.txt',
+      cwd: '/srv/app',
+    })
+  })
+
+  it('有选区时原样带上 selection；只有空白的选区不算选区', () => {
+    expect(readTerminalContext(makeContextTerm(['out'], '  ERROR timeout  '), '/')).toEqual({
+      recentOutput: 'out',
+      selection: '  ERROR timeout  ',
+      cwd: '/',
+    })
+    const blank = readTerminalContext(makeContextTerm(['out'], '   '), '/')
+    expect(blank).toEqual({ recentOutput: 'out', cwd: '/' })
+    expect('selection' in blank).toBe(false)
+  })
+
+  it('只取最近 200 行', () => {
+    const lines = Array.from({ length: 250 }, (_, i) => `line-${i}`)
+    const ctx = readTerminalContext(makeContextTerm(lines), undefined)
+    expect(Object.keys(ctx)).toEqual(['recentOutput'])
+    const recent = ctx.recentOutput?.split('\n') ?? []
+    expect(recent).toHaveLength(200)
+    expect(recent[0]).toBe('line-50')
+    expect(recent[199]).toBe('line-249')
+  })
+
+  it('输出加选区达到 8000 字符就不再附带 recentOutput，选区与目录照常', () => {
+    const justUnder = 'a'.repeat(7999)
+    expect(readTerminalContext(makeContextTerm([justUnder]), '/').recentOutput).toBe(justUnder)
+    const atLimit = 'a'.repeat(8000)
+    expect(readTerminalContext(makeContextTerm([atLimit]), '/')).toEqual({ cwd: '/' })
+    // 输出 7000 + 选区 1000 = 8000：同样不带
+    const selection = 'c'.repeat(1000)
+    const ctx = readTerminalContext(makeContextTerm(['b'.repeat(7000)], selection), '/')
+    expect(ctx).toEqual({ selection, cwd: '/' })
+  })
+
+  it('没有 cwd、或输出全是空白时省略对应字段；读不到的行按空串', () => {
+    expect(readTerminalContext(makeContextTerm(['   ', '\t']), undefined)).toEqual({})
+    expect(readTerminalContext(makeContextTerm(['out']), '')).toEqual({ recentOutput: 'out' })
+    const sparse = makeContextTerm(['l0', 'l1', 'l2'])
+    sparse.buffer.active.getLine = (line: number) => (line === 1 ? undefined : { translateToString: () => `l${line}` })
+    expect(readTerminalContext(sparse, '/')).toEqual({ recentOutput: 'l0\n\nl2', cwd: '/' })
+  })
+
+  it('行内容原样保留行首缩进（不做 trim），与 readBufferLine 不同', () => {
+    const lines = ['    indented', 'plain']
+    const ctx = readTerminalContext(makeContextTerm(lines), undefined)
+    expect(ctx.recentOutput).toBe('    indented\nplain')
+    expect(readBufferLine(makeBuffer(lines), 0)).toBe('indented')
+  })
+})
