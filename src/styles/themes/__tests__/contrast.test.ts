@@ -51,6 +51,11 @@ describe.each(Object.values(themes))('主题 $name 的可读性', (theme) => {
     expect(weakest(v['--color-border'], v)).toBeGreaterThanOrEqual(BORDER)
   })
 
+  it.each(MODES)('%s 模式：最弱文字层（占位/空态/禁用图标）仍然看得见', (mode) => {
+    const v = theme.colors[mode]
+    expect(weakest(v['--color-text-quaternary'], v)).toBeGreaterThanOrEqual(2.5)
+  })
+
   it.each(MODES)('%s 模式：antd 主色与 CSS 主色是同一个值', (mode) => {
     const v = theme.colors[mode]
     expect(theme.antdPrimary[mode].toLowerCase()).toBe(v['--color-primary'].toLowerCase())

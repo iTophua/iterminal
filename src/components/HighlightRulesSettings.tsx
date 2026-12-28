@@ -106,7 +106,7 @@ export default function HighlightRulesSettings() {
             <div style={{ minWidth: 0, flex: 1 }}>
               <Text style={{ fontSize: 13, color: 'var(--color-text)', display: 'block' }}>命令输出语义着色</Text>
               <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 2, lineHeight: 1.5 }}>
-                docker ps / kubectl get 表格按状态上色；git status、systemctl status、npm / pnpm 日志按语义着色（沿用终端 16 色调色板，随主题适配）
+                docker ps / kubectl get 表格按状态上色；git status、systemctl status、npm / pnpm 日志与带时间戳的日志级别按语义着色（沿用终端 16 色调色板，随主题适配）
               </Text>
             </div>
             <Switch size="small" checked={dockerPs} onChange={handleToggleDockerPs} />

@@ -1238,7 +1238,7 @@ const handlePointerUp = () => {
     }
   }, [activeConnectionId, connectionSplitIds, cockpitMode])
 
-  const { isContextMenuOnSplitPanel, handleCopy, handlePaste, handleSelectAll, handleFindFromContextMenu, handleFormatSelection, handleAiAnalyze, handleSendToChat, handleSplitHorizontalFromContextMenu, handleSplitVerticalFromContextMenu, handleCloseSplitFromContextMenu } = useContextMenuActions({
+  const { isContextMenuOnSplitPanel, handleCopy, handleCopyWithColor, handlePaste, handleSelectAll, handleFindFromContextMenu, handleFormatSelection, handleAiAnalyze, handleSendToChat, handleSplitHorizontalFromContextMenu, handleSplitVerticalFromContextMenu, handleCloseSplitFromContextMenu } = useContextMenuActions({
     terminalInstances,
     contextMenu,
     message,
@@ -1677,6 +1677,7 @@ const handlePointerUp = () => {
           cockpitMode={cockpitMode}
           onSplitPanel={isContextMenuOnSplitPanel()}
           onCopy={handleCopy}
+          onCopyWithColor={handleCopyWithColor}
           onPaste={handlePaste}
           onSelectAll={handleSelectAll}
           onFind={handleFindFromContextMenu}

@@ -69,9 +69,14 @@ export function DraggableSessionTab({
         />
       )}
       <span
+        title={title}
         style={{
           lineHeight: '16px',
           color: isDisconnected ? 'var(--color-warning)' : undefined,
+          maxWidth: 180,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         }}
       >
         {title}

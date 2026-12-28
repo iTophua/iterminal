@@ -12,6 +12,7 @@ function makeProps(overrides: Partial<TerminalContextMenuProps> = {}): TerminalC
     cockpitMode: false,
     onSplitPanel: false,
     onCopy: vi.fn(),
+    onCopyWithColor: vi.fn(),
     onPaste: vi.fn(),
     onSelectAll: vi.fn(),
     onFind: vi.fn(),
@@ -47,23 +48,24 @@ describe('TerminalContextMenu · 挂载与语义', () => {
     expect(within(menu()).getAllByRole('menuitem').length).toBeGreaterThan(0)
   })
 
-  it('固定项：复制 / 粘贴 / 全选 / 查找 / 格式化查看，点击各调各的回调', () => {
+  it('固定项：复制 / 复制（保留颜色） / 粘贴 / 全选 / 查找 / 格式化查看，点击各调各的回调', () => {
     const props = makeProps()
     render(<TerminalContextMenu {...props} />)
     const cases = [
       ['复制', props.onCopy],
+      ['复制（保留颜色）', props.onCopyWithColor],
       ['粘贴', props.onPaste],
       ['全选', props.onSelectAll],
       ['查找', props.onFind],
       ['格式化查看', props.onFormatSelection],
     ] as const
     for (const [label, callback] of cases) {
-      fireEvent.click(item(new RegExp(label)))
+      fireEvent.click(within(menu()).getByText(label))
       expect(callback).toHaveBeenCalledTimes(1)
     }
     // 固定项与布局相关项之间有一条分隔线
     expect(screen.getAllByRole('separator')).toHaveLength(1)
-    expect(screen.getAllByRole('menuitem')).toHaveLength(9)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(10)
   })
 
   it('菜单里的 click / mousedown 不向外冒泡（终端容器不会再收到一次），菜单上的右键被阻止默认行为', () => {
@@ -74,8 +76,8 @@ describe('TerminalContextMenu · 挂载与语义', () => {
         <TerminalContextMenu {...makeProps()} />
       </div>,
     )
-    fireEvent.click(item(/复制/))
-    fireEvent.mouseDown(item(/复制/))
+    fireEvent.click(within(menu()).getByText('复制'))
+    fireEvent.mouseDown(within(menu()).getByText('复制'))
     expect(outerClick).not.toHaveBeenCalled()
     expect(outerMouseDown).not.toHaveBeenCalled()
     // fireEvent 的返回值：被 preventDefault 时为 false
@@ -100,7 +102,7 @@ describe('TerminalContextMenu · 经典布局', () => {
     expect(props.onSplitVertical).toHaveBeenCalledTimes(1)
     // 收尾（关闭菜单）由 Terminal 负责
     expect(props.onClose).not.toHaveBeenCalled()
-    expect(screen.getAllByRole('menuitem')).toHaveLength(9)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(10)
   })
 
   it('已在分屏面板里：只提供「关闭分屏」', () => {
@@ -114,7 +116,7 @@ describe('TerminalContextMenu · 经典布局', () => {
     expect(props.onCloseSplit).toHaveBeenCalledTimes(1)
     expect(props.onSplitHorizontal).not.toHaveBeenCalled()
     expect(props.onSplitVertical).not.toHaveBeenCalled()
-    expect(screen.getAllByRole('menuitem')).toHaveLength(8)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(9)
   })
 })
 
@@ -147,8 +149,8 @@ describe('TerminalContextMenu · AI 项', () => {
     render(<TerminalContextMenu {...makeProps({ aiEnabled: false })} />)
     expect(queryItem(/AI/)).toBeNull()
     expect(queryItem(/AI 对话/)).toBeNull()
-    // 5 个固定项 + 2 个分屏项
-    expect(screen.getAllByRole('menuitem')).toHaveLength(7)
+    // 6 个固定项 + 2 个分屏项
+    expect(screen.getAllByRole('menuitem')).toHaveLength(8)
   })
 
   it('aiEnabled=true 时有「AI 分析」与「发送到 AI 对话」，点击各调各的回调', () => {

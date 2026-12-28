@@ -101,6 +101,44 @@ describe('terminalStore', () => {
     })
   })
 
+  describe('updateSessionTitle', () => {
+    it('更新目标会话标题，其它会话与原标题不变；标题没变时不触发更新', () => {
+      useTerminalStore.getState().addConnection(mockConnection, 'shell-1')
+      const firstId = useTerminalStore.getState().connectedConnections[0].rootPane.sessions[0].id
+      vi.useFakeTimers()
+      vi.advanceTimersByTime(100)
+      const secondId = useTerminalStore.getState().addSession('conn-1', 'shell-2')
+      vi.useRealTimers()
+
+      useTerminalStore.getState().updateSessionTitle('conn-1', secondId, 'admin@host: ~/app')
+      const conn = useTerminalStore.getState().connectedConnections[0]
+      expect(conn.rootPane.sessions.find(s => s.id === secondId)?.title).toBe('admin@host: ~/app')
+      expect(conn.rootPane.sessions.find(s => s.id === firstId)?.title).toBe('会话1')
+
+      const paneBefore = conn.rootPane
+      useTerminalStore.getState().updateSessionTitle('conn-1', secondId, 'admin@host: ~/app')
+      expect(useTerminalStore.getState().connectedConnections[0].rootPane).toBe(paneBefore)
+    })
+
+    it('分屏里的会话与不存在的会话', () => {
+      useTerminalStore.getState().addConnection(mockConnection, 'shell-1')
+      const firstId = useTerminalStore.getState().connectedConnections[0].rootPane.sessions[0].id
+      useTerminalStore.getState().splitPane('conn-1', useTerminalStore.getState().connectedConnections[0].rootPane.id, 'horizontal', 'p2', 'shell-2')
+      useTerminalStore.getState().updateSessionTitle('conn-1', 'p2', 'new title')
+      const conn2 = useTerminalStore.getState().connectedConnections[0]
+      const all = (conn2.rootPane.children ?? []).flatMap(c => [...c.sessions, ...(c.children ?? []).flatMap(cc => cc.sessions)])
+      expect(all.find(s => s.id === 'p2')?.title).toBe('new title')
+      // 相邻会话不受影响
+      expect(all.find(s => s.id === firstId)?.title).toBe('会话1')
+      // 空标题不覆盖原值；未知连接不报错
+      useTerminalStore.getState().updateSessionTitle('conn-1', 'p2', '   ')
+      const conn3 = useTerminalStore.getState().connectedConnections[0]
+      const all3 = (conn3.rootPane.children ?? []).flatMap(c => [...c.sessions])
+      expect(all3.find(s => s.id === 'p2')?.title).toBe('new title')
+      useTerminalStore.getState().updateSessionTitle('nope', 'p2', 'x')
+    })
+  })
+
   describe('closeSession', () => {
     it('should remove session from connection', () => {
       useTerminalStore.getState().addConnection(mockConnection, 'shell-1')

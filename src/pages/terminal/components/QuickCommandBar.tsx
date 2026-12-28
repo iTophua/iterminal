@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal, Switch, Tooltip, Typography } from 'antd'
 import {
   DownOutlined,
@@ -9,6 +9,7 @@ import {
   CloseOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
+import { useTerminalStore } from '../../../stores/terminalStore'
 
 const { Text } = Typography
 
@@ -100,6 +101,79 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
   const [command, setCommand] = useState('')
   const [autoEnter, setAutoEnter] = useState(true)
 
+  // 靠底才显示：平时收起把高度让给终端，鼠标移到窗口底部（或光标在栏上）时滑出
+  const autoHide = useTerminalStore(s => s.quickBarAutoHide)
+  const [revealed, setRevealed] = useState(false)
+  const barRef = useRef<HTMLDivElement>(null)
+  const revealedRef = useRef(false)
+  const modalOpenRef = useRef(false)
+  useEffect(() => {
+    revealedRef.current = revealed
+    modalOpenRef.current = modalOpen
+  }, [revealed, modalOpen])
+
+  useEffect(() => {
+    if (!autoHide) {
+      setRevealed(false)
+      return
+    }
+    let hideTimer: number | null = null
+    const clearHideTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer)
+        hideTimer = null
+      }
+    }
+    const show = () => {
+      clearHideTimer()
+      if (!revealedRef.current) {
+        revealedRef.current = true
+        setRevealed(true)
+      }
+    }
+    const scheduleHide = () => {
+      if (hideTimer !== null || !revealedRef.current) return
+      hideTimer = window.setTimeout(() => {
+        hideTimer = null
+        if (!modalOpenRef.current) {
+          revealedRef.current = false
+          setRevealed(false)
+        }
+      }, 280)
+    }
+    const onPointerMove = (e: PointerEvent) => {
+      const bar = barRef.current
+      if (!bar) return
+      const rect = bar.getBoundingClientRect()
+      const nearBottom = e.clientY >= rect.bottom - 44 && e.clientX >= rect.left - 24 && e.clientX <= rect.right + 24
+      if (nearBottom) {
+        show()
+      } else if (!(e.target instanceof Node && bar.contains(e.target))) {
+        scheduleHide()
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (modalOpenRef.current) return
+      const bar = barRef.current
+      if (bar && e.target instanceof Node && bar.contains(e.target)) return
+      // 在终端里打字时把栏收起来，哪怕鼠标刚好停在底部
+      clearHideTimer()
+      if (revealedRef.current) {
+        revealedRef.current = false
+        setRevealed(false)
+      }
+    }
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      clearHideTimer()
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [autoHide])
+
+  const hidden = autoHide && !revealed
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(commands))
@@ -166,15 +240,22 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
   return (
     <>
       <div
+        ref={barRef}
         className="quick-command-bar"
+        data-auto-hide={autoHide ? (revealed ? 'shown' : 'hidden') : undefined}
         style={{
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '2px 8px',
-          minHeight: collapsed ? 22 : 30,
-          overflow: 'visible',
+          padding: hidden ? 0 : '2px 8px',
+          ...(autoHide
+            ? { height: hidden ? 0 : (collapsed ? 22 : 30), minHeight: 0 }
+            : { minHeight: collapsed ? 22 : 30 }),
+          overflow: hidden ? 'hidden' : 'visible',
+          opacity: hidden ? 0 : 1,
+          pointerEvents: hidden ? 'none' : undefined,
+          transition: 'opacity 0.14s ease',
         }}
       >
         {/* 悬浮胶囊：半透明毛玻璃底 + 圆角，居中浮在终端底部上方（占位高度不变，不遮住终端行） */}

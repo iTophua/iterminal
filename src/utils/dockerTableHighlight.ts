@@ -473,7 +473,65 @@ export function semanticLineSpans(line: string): Span[] {
   m = /^(Done in .+)$/.exec(line)
   if (m) spans.push({ start: 0, end: line.length, sgr: SGR.dim })
 
+  if (spans.length > 0) return spans
+
+  // ── 带时间戳的日志行（Docker / systemd / 应用日志）──
+  // 只在「行首时间戳 + 后面跟着日志级别词」时动，普通输出原样不动
+  const logs = logLineSpans(line)
+  if (logs.length > 0) return logs
+
   return spans
+}
+
+/** 日志行首的时间戳：ISO 8601（含毫秒/时区）、syslog `Dec 28 10:00:00`；允许 docker compose 的 `web-1 | ` 前缀和行首空白 */
+const LOG_TIME_RE = /^(\s*(?:[A-Za-z0-9_.-]+\s+\|\s*)?)(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/
+
+const LOG_LEVEL_WORD = '(?:TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL|PANIC)'
+const LOG_LEVEL_BRACKET_RE = new RegExp(`\\[(${LOG_LEVEL_WORD})\\]`, 'i')
+const LOG_LEVEL_BARE_RE = new RegExp(`\\b(${LOG_LEVEL_WORD})\\b`)
+const LOG_LEVEL_KV_RE = new RegExp(
+  `(?:"(?:level|severity)"\\s*:\\s*"(${LOG_LEVEL_WORD})"|\\b(?:level|severity)=(${LOG_LEVEL_WORD})\\b)`,
+  'i',
+)
+
+function logLevelSgr(word: string): string {
+  const level = word.toLowerCase()
+  if (level === 'warn' || level === 'warning') return SGR.yellowBold
+  if (level === 'info' || level === 'notice') return SGR.cyan
+  if (level === 'debug' || level === 'trace') return SGR.dim
+  return SGR.red // error / err / fatal / critical / panic
+}
+
+/** 行首时间戳 + 日志级别词：时间戳压暗、级别词按级别上色；不匹配返回空数组 */
+function logLineSpans(line: string): Span[] {
+  const tm = LOG_TIME_RE.exec(line)
+  if (!tm) return []
+  const tsStart = tm[1].length
+  const tsEnd = tm[0].length
+  // 级别词通常紧跟时间戳（后面可能有 host/unit/容器前缀），只往后找一段，避免把正文里的 ERROR 当级别
+  const rest = line.slice(tsEnd, tsEnd + 200)
+
+  const candidates: { start: number; end: number; word: string }[] = []
+  const bm = LOG_LEVEL_BRACKET_RE.exec(rest)
+  if (bm) candidates.push({ start: bm.index + 1, end: bm.index + 1 + bm[1].length, word: bm[1] })
+  const bare = LOG_LEVEL_BARE_RE.exec(rest)
+  if (bare) candidates.push({ start: bare.index, end: bare.index + bare[1].length, word: bare[1] })
+  const kv = LOG_LEVEL_KV_RE.exec(rest)
+  if (kv) {
+    const word = kv[1] ?? kv[2]
+    const wordStart = kv.index + kv[0].lastIndexOf(word)
+    candidates.push({ start: wordStart, end: wordStart + word.length, word })
+  }
+  if (candidates.length === 0) return []
+  candidates.sort((a, b) => a.start - b.start)
+  const levelStart = tsEnd + candidates[0].start
+  const levelEnd = tsEnd + candidates[0].end
+  const levelWord = candidates[0].word
+
+  return [
+    { start: tsStart, end: tsEnd, sgr: SGR.dim },
+    { start: levelStart, end: levelEnd, sgr: logLevelSgr(levelWord) },
+  ]
 }
 
 /** 按 spans 拼出 ChunkPart；lead 是行首已经输出过的字符数，这部分不再输出、也不上色 */
@@ -540,7 +598,7 @@ function colorizeLine(line: string, lead: number, complete: boolean, state: Tabl
 const PENDING_MAX = 1024
 
 // 语义高亮的行首标记：命中了才逐行拆，大段普通输出走快路径
-const SEMANTIC_HINT_RE = /(?:^|\n)\s*(?:NAME\s|CONTAINER ID|On branch |Your branch is |Changes to be committed|Changes not staged|Untracked files|modified:|deleted:|new file:|renamed:|Active:\s|Loaded:\s|npm (?:ERR!|error|WARN|warn|notice|info)|ERR_PNPM_|added \d+ packages?|removed \d+ packages?|changed \d+ packages?|audited \d+ packages?|Packages: |Done in \d)/
+const SEMANTIC_HINT_RE = /(?:^|\n)\s*(?:NAME\s|CONTAINER ID|On branch |Your branch is |Changes to be committed|Changes not staged|Untracked files|modified:|deleted:|new file:|renamed:|Active:\s|Loaded:\s|npm (?:ERR!|error|WARN|warn|notice|info)|ERR_PNPM_|added \d+ packages?|removed \d+ packages?|changed \d+ packages?|audited \d+ packages?|Packages: |Done in \d|(?:[A-Za-z0-9_.-]+\s+\|\s*)?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}))/
 
 /** 这块文本里有没有可能藏着表头或语义行（它们只会出现在行首） */
 function mayStartHeader(text: string): boolean {

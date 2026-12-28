@@ -267,6 +267,8 @@ interface TerminalState {
   sidebarCollapsed: boolean
   // 经典布局右侧图标栏：默认靠边滑出（平时收起，鼠标移到右边缘时滑出）；关闭则始终显示
   rightSidebarAutoHide: boolean
+  // 经典布局底部快捷命令栏：默认鼠标靠底才显示（平时收起，把高度让给终端）；关闭则始终显示
+  quickBarAutoHide: boolean
   // 输入广播：开启后，在一个终端的输入会同步发送到所有其它活跃终端
   broadcastEnabled: boolean
   // 文件管理面板显示状态（按连接ID）
@@ -308,6 +310,8 @@ interface TerminalState {
   restoreConnection: (connection: Connection, rootPane: SplitPane) => void
   // 更新会话的 shellId（用于新窗口重建 shell）
   updateSessionShellId: (connectionId: string, sessionId: string, shellId: string) => void
+  // 更新会话标题（远端 shell 通过 OSC 0/2 上报窗口标题时同步）
+  updateSessionTitle: (connectionId: string, sessionId: string, title: string) => void
   // 添加会话
   addSession: (connectionId: string, shellId: string) => string
   // 关闭会话
@@ -341,6 +345,8 @@ interface TerminalState {
   setSidebarCollapsed: (collapsed: boolean) => void
   // 设置右侧图标栏「靠边滑出」
   setRightSidebarAutoHide: (autoHide: boolean) => void
+  // 设置底部快捷命令栏「靠底显示」
+  setQuickBarAutoHide: (autoHide: boolean) => void
   // 切换输入广播开关
   toggleBroadcast: () => void
   setBroadcastEnabled: (enabled: boolean) => void
@@ -535,6 +541,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       return true
     }
   })(),
+  quickBarAutoHide: (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.QUICK_BAR_AUTO_HIDE)
+      return raw === null ? true : raw === 'true'
+    } catch {
+      return true
+    }
+  })(),
   broadcastEnabled: false,
   fileManagerVisible: {},
   transferManagerVisible: {},
@@ -701,6 +715,33 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           : c
       ),
     }))
+  },
+
+  updateSessionTitle: (connectionId, sessionId, title) => {
+    const clean = title.trim()
+    if (!clean) return
+    set((state) => {
+      let changed = false
+      const updatePaneTitle = (pane: SplitPane): SplitPane => {
+        let paneChanged = false
+        const sessions = pane.sessions.map(s => {
+          if (s.id !== sessionId || s.title === clean) return s
+          paneChanged = true
+          return { ...s, title: clean }
+        })
+        const children = pane.children?.map(updatePaneTitle)
+        const childrenChanged = !!children && children.some((child, i) => child !== pane.children![i])
+        if (!paneChanged && !childrenChanged) return pane
+        changed = true
+        return { ...pane, sessions, ...(children ? { children } : {}) }
+      }
+      const connectedConnections = state.connectedConnections.map(c => {
+        if (c.connectionId !== connectionId) return c
+        const rootPane = updatePaneTitle(c.rootPane)
+        return rootPane === c.rootPane ? c : { ...c, rootPane }
+      })
+      return changed ? { connectedConnections } : state
+    })
   },
 
   addSession: (connectionId, shellId) => {
@@ -1004,6 +1045,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ rightSidebarAutoHide: autoHide })
     try {
       localStorage.setItem(STORAGE_KEYS.RIGHT_SIDEBAR_AUTO_HIDE, String(autoHide))
+    } catch {
+      // ignore
+    }
+  },
+  setQuickBarAutoHide: (autoHide: boolean) => {
+    set({ quickBarAutoHide: autoHide })
+    try {
+      localStorage.setItem(STORAGE_KEYS.QUICK_BAR_AUTO_HIDE, String(autoHide))
     } catch {
       // ignore
     }

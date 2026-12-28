@@ -139,6 +139,48 @@ describe('npm / pnpm 日志语义着色', () => {
   })
 })
 
+describe('日志级别语义着色', () => {
+  it('ISO 时间戳压暗，ERROR/WARN/INFO/DEBUG 按级别上色', () => {
+    const out = run([
+      '2026-12-28T10:00:01.123Z ERROR failed to connect upstream\r\n' +
+      '2026-12-28 10:00:02 [WARN] retrying in 2s\r\n' +
+      '2026-12-28 10:00:03 INFO service started\r\n' +
+      '2026-12-28 10:00:04 DEBUG cache hit\r\n',
+    ])
+    expectColored(out, '2026-12-28T10:00:01.123Z', '\x1b[2m')
+    expectColored(out, 'ERROR', '\x1b[1;31m')
+    expectColored(out, 'WARN', '\x1b[1;33m')
+    expectColored(out, 'INFO', '\x1b[36m')
+    expectColored(out, 'DEBUG', '\x1b[2m')
+  })
+
+  it('docker compose 的 service 前缀、syslog 时间戳与 JSON level 也认', () => {
+    const compose = run(['web-1  | 2026-12-28 10:00:05 FATAL boom\r\n'])
+    expectColored(compose, '2026-12-28 10:00:05', '\x1b[2m')
+    expectColored(compose, 'FATAL', '\x1b[1;31m')
+
+    const syslog = run(['Dec 28 10:00:06 host app[42]: ERROR disk full\r\n'])
+    expectColored(syslog, 'Dec 28 10:00:06', '\x1b[2m')
+    expectColored(syslog, 'ERROR', '\x1b[1;31m')
+
+    const json = run(['2026-12-28T10:00:07Z {"level":"warn","msg":"slow query"}\r\n'])
+    expectColored(json, 'warn', '\x1b[1;33m')
+  })
+
+  it('没有时间戳的普通文本（哪怕带 ERROR 字样）原样不动', () => {
+    // 只看语义着色本身（关键字规则本来就会把 ERROR 标红）
+    const semantic = (text: string) => colorizeDockerTables([{ text, isAnsi: false }], createTableHighlightState()).map(p => p.text).join('')
+    const text = 'ERROR: something happened\r\nplease check the error log\r\n'
+    expect(semantic(text)).toBe(text)
+  })
+
+  it('只有时间戳没有级别词的行原样不动', () => {
+    const semantic = (text: string) => colorizeDockerTables([{ text, isAnsi: false }], createTableHighlightState()).map(p => p.text).join('')
+    const text = '2026-12-28 10:00:08 ls -la /tmp\r\n'
+    expect(semantic(text)).toBe(text)
+  })
+})
+
 describe('不误伤普通输出', () => {
   it('普通文本原样返回，绝不加 ANSI', () => {
     const text = 'hello world\r\nbuild finished in 3.2s\r\ntotal 42 files\r\n'

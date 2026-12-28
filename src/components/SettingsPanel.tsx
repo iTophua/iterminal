@@ -71,6 +71,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   const setCockpitFontSize = useTerminalStore(state => state.setCockpitFontSize)
   const rightSidebarAutoHide = useTerminalStore(state => state.rightSidebarAutoHide)
   const setRightSidebarAutoHide = useTerminalStore(state => state.setRightSidebarAutoHide)
+  const quickBarAutoHide = useTerminalStore(state => state.quickBarAutoHide)
+  const setQuickBarAutoHide = useTerminalStore(state => state.setQuickBarAutoHide)
 
   const appThemeMode = useThemeStore(state => state.appThemeMode)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
@@ -1007,6 +1009,20 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           </Text>
         </div>
         <Switch checked={rightSidebarAutoHide} onChange={setRightSidebarAutoHide} />
+      </div>
+
+      <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div>
+          <Text style={{ color: 'var(--color-text-secondary)', display: 'block' }}>
+            底部快捷命令栏鼠标靠底才显示
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+            开启后平时收起，把高度让给终端，鼠标移到窗口底部时滑出；关闭则始终显示（经典布局）
+          </Text>
+        </div>
+        <Switch checked={quickBarAutoHide} onChange={setQuickBarAutoHide} />
       </div>
       </>
     </div>

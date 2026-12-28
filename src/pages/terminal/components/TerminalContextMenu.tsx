@@ -14,6 +14,7 @@ import {
   CodeOutlined,
   CopyOutlined,
   ExportOutlined,
+  FormatPainterOutlined,
   MessageOutlined,
   PlusOutlined,
   SearchOutlined,
@@ -57,6 +58,7 @@ export interface TerminalContextMenuProps {
   /** 经典布局：右键的会话位于分屏面板里，此时提供「关闭分屏」而不是「分屏」 */
   onSplitPanel: boolean
   onCopy: () => void
+  onCopyWithColor: () => void
   onPaste: () => void
   onSelectAll: () => void
   onFind: () => void
@@ -75,7 +77,7 @@ export interface TerminalContextMenuProps {
 
 export function TerminalContextMenu(props: TerminalContextMenuProps) {
   const { x, y, sessionKey, hasSelection, aiEnabled, cockpitMode, onSplitPanel } = props
-  const { onCopy, onPaste, onSelectAll, onFind, onFormatSelection, onAiAnalyze, onSendToChat } = props
+  const { onCopy, onCopyWithColor, onPaste, onSelectAll, onFind, onFormatSelection, onAiAnalyze, onSendToChat } = props
   const { onSplitHorizontal, onSplitVertical, onCloseSplit, onCockpitNewSession, onDetachToNewWindow, onClose } = props
   const connectionId = sessionKey.split('_')[0]
   return createPortal(
@@ -100,6 +102,7 @@ export function TerminalContextMenu(props: TerminalContextMenuProps) {
       onContextMenu={(e) => e.preventDefault()}
     >
       <TerminalContextMenuItem onClick={onCopy}><CopyOutlined /> 复制</TerminalContextMenuItem>
+      <TerminalContextMenuItem onClick={onCopyWithColor}><FormatPainterOutlined /> 复制（保留颜色）</TerminalContextMenuItem>
       <TerminalContextMenuItem onClick={onPaste}><SnippetsOutlined /> 粘贴</TerminalContextMenuItem>
       <TerminalContextMenuItem onClick={onSelectAll}><CheckCircleOutlined /> 全选</TerminalContextMenuItem>
       <TerminalContextMenuItem onClick={onFind}><SearchOutlined /> 查找</TerminalContextMenuItem>

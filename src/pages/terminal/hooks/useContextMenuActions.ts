@@ -3,12 +3,13 @@ import type { ConnectedConnection } from '../../../stores/terminalStore'
 import { findPaneBySessionId, getAllSessions, hasSplitChildren } from '../../../utils/paneUtils'
 import type { useContextMenu } from '../hooks'
 import { invoke } from '@tauri-apps/api/core'
-import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { readText, writeHtml, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import type { Terminal as XTerm } from '@xterm/xterm'
 import type { MessageInstance } from 'antd/es/message/interface'
 import type React from 'react'
 import { useCallback } from 'react'
 import { clipSelection } from '../terminalHelpers'
+import { buildSelectionHtml, paletteFromTheme } from '../../../utils/terminalSelectionHtml'
 
 /** useContextMenuActions 需要的、由组件每次渲染提供的值（类型取自 Terminal.tsx 里原声明的类型）。名字与原组件里一致，函数体逐字保留 */
 export interface ContextMenuActionsDeps {
@@ -62,6 +63,41 @@ export function useContextMenuActions({
         message.info('请先选择要复制的内容')
       }
     }
+    hideContextMenu()
+  }, [contextMenu.sessionKey, hideContextMenu, message, terminalInstances])
+
+  // 复制选中内容（保留颜色）：写 text/html（外加纯文本兜底），粘贴到聊天 / 文档时保留终端配色
+  const handleCopyWithColor = useCallback(async () => {
+    const term = terminalInstances.current[contextMenu.sessionKey]
+    if (!term || !term.hasSelection()) {
+      message.info('请先选择要复制的内容')
+      hideContextMenu()
+      return
+    }
+    const selection = term.getSelection()
+    const range = term.getSelectionPosition()
+    if (range && selection) {
+      const { html, text } = buildSelectionHtml(
+        term.buffer.active,
+        range,
+        paletteFromTheme(term.options.theme),
+        term.cols,
+      )
+      if (html) {
+        try {
+          await writeHtml(html, text || selection)
+          message.success('已复制（保留颜色）')
+        } catch {
+          // 系统剪贴板不支持 HTML 时退回纯文本
+          await writeText(text || selection)
+          message.success('已复制为纯文本')
+        }
+        hideContextMenu()
+        return
+      }
+    }
+    await writeText(selection)
+    message.success('已复制')
     hideContextMenu()
   }, [contextMenu.sessionKey, hideContextMenu, message, terminalInstances])
   
@@ -215,5 +251,5 @@ export function useContextMenuActions({
     const pane = findPaneBySessionId(conn.rootPane, sessId)
     return pane !== null && hasSplitChildren(conn.rootPane)
   }, [contextMenu.sessionKey, connectedConnections])
-  return { isContextMenuOnSplitPanel, handleCopy, handlePaste, handleSelectAll, handleFindFromContextMenu, handleFormatSelection, handleAiAnalyze, handleSendToChat, handleSplitHorizontalFromContextMenu, handleSplitVerticalFromContextMenu, handleCloseSplitFromContextMenu }
+  return { isContextMenuOnSplitPanel, handleCopy, handleCopyWithColor, handlePaste, handleSelectAll, handleFindFromContextMenu, handleFormatSelection, handleAiAnalyze, handleSendToChat, handleSplitHorizontalFromContextMenu, handleSplitVerticalFromContextMenu, handleCloseSplitFromContextMenu }
 }

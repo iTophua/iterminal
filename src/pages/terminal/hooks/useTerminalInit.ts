@@ -12,6 +12,7 @@ import { matchShortcut } from '../../../utils/shortcutUtils'
 import { ensureBundledFontLoaded } from '../../../utils/terminalFont'
 import { xtermDisplayOptions } from '../../../utils/terminalOptions'
 import { decodeOsc52Payload, shouldAcceptOsc52 } from '../../../utils/terminalOsc52'
+import { sanitizeTerminalTitle } from '../../../utils/terminalTitle'
 import type { TerminalSearchResult } from '../../../utils/terminalSearch'
 import { applyXtermImePatch } from '../../../utils/xtermImePatch'
 import { isAlternateBuffer } from '../../../utils/xtermMetrics'
@@ -321,6 +322,12 @@ export function useTerminalInit({
 
           const fitAddon = new FitAddon()
           terminal.loadAddon(fitAddon)
+          // 远端 shell 通过 OSC 0/2 上报窗口标题（常见为「user@host: 当前目录」或正在运行的命令）：
+          // 同步到会话标题，多分屏 / 驾驶舱一眼能认出哪个窗口在跑什么
+          terminal.onTitleChange((rawTitle) => {
+            const clean = sanitizeTerminalTitle(rawTitle)
+            if (clean) useTerminalStore.getState().updateSessionTitle(connId, session.id, clean)
+          })
           // Shell 集成（OSC 133）：命令开始（C）时记下命令行所在位置，结束（D;退出码）时提示耗时。
           // 非零退出时把这条命令的输出留下来，角标上可以一键交给 AI 解释。
           // 序列由远端 shell 自己发出（precmd / preexec 钩子），这里只识别，不改远端配置
