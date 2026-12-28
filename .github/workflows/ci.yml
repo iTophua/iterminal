@@ -4,7 +4,7 @@ name: CI
 # 打 v* tag 时由 release.yml 以 workflow_call 复用本 workflow 做发版门禁：
 # CI 不过，release.yml 的 build 不会开始。本 workflow 不再直接监听 tag，
 # 避免同一个 tag 上重复跑两遍。
-# macOS 的 Rust 测试只在 PR、定时和手动触发时跑，见 rust job 的 if。
+# macOS 的 Rust 测试只在 PR、定时和手动触发时跑，见 rust-macos job 的 if。
 
 on:
   push:
@@ -69,57 +69,35 @@ jobs:
       - name: 生产构建
         run: pnpm run build
 
+  # 两个 job 的名字别改：仓库规则集把它们列为 main 的必需状态检查。步骤共用 .github/actions/rust-tests
   rust:
-    name: Rust 测试（${{ matrix.os }}）
-    runs-on: ${{ matrix.os }}
-    # macOS 测试只在 PR、每日定时和手动触发时跑；推到 main 和被发版调用时跳过（跳过的 job 按成功计）。
-    # 原因：GitHub 托管的 macOS runner 容量紧张——发 v0.1.6 那天（2026-12-28）排队 15 分钟拿不到 runner
-    # 就被平台取消，重试 4 次才排到，而同一天每次推 main 起的 CI 里也各有一个 macOS job 在抢同一个池子。
-    # 发版门禁由 release.yml 传 skipMacos: true（手动触发发版时事件名不是 push，光看事件名区分不出来）
-    if: matrix.os != 'macos-latest' || (github.event_name != 'push' && !inputs.skipMacos)
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS 一并跑：窗口主题等代码只在 macos 下参与编译（什么时候跑见上面的 if）
-        os: [ubuntu-22.04, macos-latest]
+    name: Rust 测试（ubuntu-22.04）
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
+      - uses: ./.github/actions/rust-tests
 
-      - uses: dtolnay/rust-toolchain@stable
+  # macOS 一并测：窗口主题等代码只在 macos 下参与编译
+  rust-macos:
+    name: Rust 测试（macos-latest）
+    runs-on: macos-latest
+    # 只在 PR、每日定时和手动触发时跑；推到 main 和被发版调用时跳过（跳过的 job 按成功计，必需检查仍然满足）。
+    # 原因：GitHub 托管的 macOS runner 容量紧张——发 v0.1.6 那天（2026-12-28）排队 15 分钟拿不到 runner 就被平台取消，
+    # 重试 4 次才排到，而同一天每次推 main 起的 CI 里也各有一个 macOS job 在抢同一个池子。
+    # 发版门禁由 release.yml 传 skipMacos: true（手动触发发版时事件名不是 push，光看事件名区分不出来）。
+    # 单独成 job 而不是放进矩阵：job 级 if 在矩阵展开之前求值，读不到 matrix
+    if: github.event_name != 'push' && !inputs.skipMacos
+    steps:
+      - uses: actions/checkout@v5
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: 安装系统依赖（Ubuntu）
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-
-      # tauri::generate_context!() 编译期只检查 frontendDist 目录存在，Rust 单测与 MCP 契约测试不依赖前端产物
-      - name: 准备占位前端目录
-        run: mkdir -p dist
-
-      - name: 测试
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      # 原生 MCP 的契约测试：起一个假的应用 API，把构建出的 iTerminal 当 MCP server 跑（stdio 与 SSE），
-      # 核对它实际发出的每个请求。cargo test 不产出普通二进制，所以要先 cargo build
-      - name: MCP 契约测试
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml
-          node scripts/mcp-contract.mjs
+      - uses: ./.github/actions/rust-tests
 
   # 运行记录在收尾 job 里清理，不单独做成 workflow（那样每清理一次就多一条它自己的记录）。
   # 清理失败不影响结论；PR（尤其 fork 的）token 只读，直接跳过
   cleanup:
     name: 清理旧的运行记录
-    needs: [frontend, rust]
+    needs: [frontend, rust, rust-macos]
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
