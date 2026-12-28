@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { contrastRatio, readableOn, themes } from '../app-themes'
 import type { AppTheme, ThemeVariableSet } from '../../../types/theme'
-import { COCKPIT_THEME_LIST, buildCockpitThemeDefinition } from '../cockpit-themes'
+import { COCKPIT_THEME_LIST, buildCockpitThemeDefinition, buildFollowCockpitVars } from '../cockpit-themes'
 
 /**
  * 主题配色的可读性底线。阈值对应 WCAG AA：普通文字对背景 4.5:1；
@@ -137,6 +137,38 @@ describe('index.html 的回退值', () => {
     const v = themes.default.colors[mode]
     for (const token of compared) {
       expect(fallback[mode][token], `${mode} ${token}`).toBe(v[token].replace(/\s+/g, '').toLowerCase())
+    }
+  })
+})
+
+describe('驾驶舱跟随应用主题', () => {
+  const CK_KEYS = [
+    '--ck-bg', '--ck-canvas', '--ck-panel', '--ck-panel2', '--ck-card', '--ck-card2',
+    '--ck-accent', '--ck-accent-dim', '--ck-accent-tint', '--ck-accent-tint2',
+    '--ck-glow1', '--ck-glow2', '--ck-term-bg', '--ck-win-bg',
+    '--ck-line', '--ck-line-soft', '--ck-t1', '--ck-t2', '--ck-t3',
+    '--ck-danger', '--ck-danger-dim', '--ck-warn',
+  ] as const
+
+  it.each(Object.values(themes).flatMap((theme) => MODES.map((mode) => [theme.id, mode] as const)))(
+    '%s %s：所有 --ck-* 变量都从应用主题派生出来且非空',
+    (themeName, mode) => {
+      const vars = buildFollowCockpitVars(themeName, mode)
+      for (const key of CK_KEYS) {
+        expect(vars[key], `${themeName} ${mode} ${key}`).toBeTruthy()
+      }
+      // 驾驶舱底色与终端背景都取应用主题，而不是写死的暗色
+      expect(vars['--ck-bg']).toBe(themes[themeName].colors[mode]['--color-bg-base'])
+      expect(vars['--ck-accent']).toBe(themes[themeName].colors[mode]['--color-primary'])
+    },
+  )
+
+  it('亮色/暗色两套变量确实不同（明暗跟随应用）', () => {
+    for (const theme of Object.values(themes)) {
+      const light = buildFollowCockpitVars(theme.id, 'light')
+      const dark = buildFollowCockpitVars(theme.id, 'dark')
+      expect(light['--ck-panel']).not.toBe(dark['--ck-panel'])
+      expect(light['--ck-t1']).not.toBe(dark['--ck-t1'])
     }
   })
 })

@@ -1,7 +1,10 @@
-import { primaryDerivedVariables, readableOn, type ThemeDefinition } from './app-themes'
-import { withExtendedPalette } from './terminal-themes'
+import { primaryDerivedVariables, readableOn, themes, type ThemeDefinition } from './app-themes'
+import { withExtendedPalette, getTerminalColorsForAppTheme } from './terminal-themes'
 import type { CockpitThemeName } from '../../stores/terminalStore'
-import type { TerminalThemeColors, ThemeVariableSet } from '../../types/theme'
+import type { AppTheme, TerminalThemeColors, ThemeName, ThemeVariableSet } from '../../types/theme'
+
+/** 驾驶舱专属预设主题（不含「跟随应用主题」） */
+export type CockpitPresetName = Exclude<CockpitThemeName, 'follow'>
 
 /** '#4CC9E8' → [76, 201, 232] */
 function hexToRgb(hex: string): [number, number, number] {
@@ -16,7 +19,7 @@ function mixHex(hex: string, toward: 0 | 255, k: number): string {
 }
 
 export interface CockpitTheme {
-  id: CockpitThemeName
+  id: CockpitPresetName
   name: string
   desc: string
   /** 主题色预览（弹层色板用） */
@@ -59,11 +62,11 @@ function termColors(base: {
  * 驾驶舱布局专属主题：只作用于驾驶舱 chrome（窗口/停靠栏/抽屉），
  * 终端区配色继续走全局终端主题。辉光/焦点色在 CSS 里用 color-mix 从 accent 派生。
  */
-export const COCKPIT_THEMES: Record<CockpitThemeName, CockpitTheme> = {
+export const COCKPIT_THEMES: Record<CockpitPresetName, CockpitTheme> = {
   force: {
     id: 'force',
     name: '原力绿',
-    desc: '终端绿 · 中性深黑（默认）',
+    desc: '终端绿 · 中性深黑',
     swatch: '#32D583',
     terminal: termColors({ fg: '#E8EAF0', bg: '#0B0D12', cursor: '#32D583', green: '#32D583', blue: '#4CC9E8', amber: '#F5B950', red: '#F4576C' }),
     vars: {
@@ -148,6 +151,46 @@ export const COCKPIT_THEMES: Record<CockpitThemeName, CockpitTheme> = {
 
 export const COCKPIT_THEME_LIST = [COCKPIT_THEMES.force, COCKPIT_THEMES.aurora, COCKPIT_THEMES.ember]
 
+
+/**
+ * 「跟随应用主题」：由当前应用配色主题 + 明暗模式派生驾驶舱的 --ck-* 变量。
+ * 背景/文字/边框/主色全部取应用主题对应的语义槽位，暗色与亮色都直接跟应用走，不再强制暗色。
+ */
+export function buildFollowCockpitVars(themeName: ThemeName, mode: AppTheme): Record<string, string> {
+  const def = themes[themeName] ?? themes.default
+  const v = def.colors[mode]
+  const isDark = mode === 'dark'
+  const primary = v['--color-primary']
+  const [r, g, b] = hexToRgb(primary)
+  const info = v['--color-info']
+  const [ir, ig, ib] = hexToRgb(info)
+  const error = v['--color-error']
+  const termBg = getTerminalColorsForAppTheme(themeName, mode).background
+  return {
+    '--ck-bg': v['--color-bg-base'],
+    '--ck-canvas': v['--color-bg-base'],
+    '--ck-panel': v['--color-bg-container'],
+    '--ck-panel2': v['--color-bg-elevated'],
+    '--ck-card': v['--color-bg-elevated'],
+    '--ck-card2': v['--color-bg-floating'],
+    '--ck-accent': primary,
+    '--ck-accent-dim': v['--color-text-inverse'],
+    '--ck-accent-tint': v['--color-primary-subtle'],
+    '--ck-accent-tint2': `rgba(${r}, ${g}, ${b}, ${isDark ? 0.22 : 0.14})`,
+    '--ck-glow1': `rgba(${r}, ${g}, ${b}, ${isDark ? 0.13 : 0.07})`,
+    '--ck-glow2': `rgba(${ir}, ${ig}, ${ib}, ${isDark ? 0.06 : 0.035})`,
+    '--ck-term-bg': termBg,
+    '--ck-win-bg': v['--color-bg-container'],
+    '--ck-line': v['--color-border'],
+    '--ck-line-soft': v['--color-border-secondary'],
+    '--ck-t1': v['--color-text'],
+    '--ck-t2': v['--color-text-secondary'],
+    '--ck-t3': v['--color-text-tertiary'],
+    '--ck-danger': error,
+    '--ck-danger-dim': readableOn(error),
+    '--ck-warn': v['--color-warning'],
+  }
+}
 
 /**
  * 驾驶舱主题 → 全局 --color-* 变量覆盖集。

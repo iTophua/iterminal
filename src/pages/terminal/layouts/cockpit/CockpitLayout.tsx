@@ -31,7 +31,6 @@ import {
   type TerminalSpacing,
 } from '../../../../stores/terminalStore'
 import { useTerminalActivityStore } from '../../../../stores/terminalActivityStore'
-import { ConnectionDot } from '../../../../components/ConnectionDot'
 import { useHistoryStore } from '../../../../stores/historyStore'
 import { useLicenseStore } from '../../../../stores/licenseStore'
 import { useUpdateStore } from '../../../../stores/updateStore'
@@ -39,7 +38,9 @@ import { useTransferStore } from '../../../../stores/transferStore'
 import { listSnippets } from '../../../../services/snippets'
 import { prefetchContainers } from '../../../../services/docker'
 import { getAllSessions } from '../../../../utils/paneUtils'
-import { COCKPIT_THEMES, COCKPIT_THEME_LIST } from '../../../../styles/themes/cockpit-themes'
+import { COCKPIT_THEMES, COCKPIT_THEME_LIST, buildFollowCockpitVars } from '../../../../styles/themes/cockpit-themes'
+import { themes } from '../../../../styles/themes/app-themes'
+import { useThemeStore } from '../../../../stores/themeStore'
 import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../../utils/terminalSearch'
 import { matchShortcut } from '../../../../utils/shortcutUtils'
 import type { TerminalThemeColors } from '../../../../types/theme'
@@ -144,6 +145,8 @@ export function CockpitLayout({
 }: CockpitLayoutProps) {
   const cockpitTheme = useTerminalStore(s => s.cockpitTheme)
   const setCockpitTheme = useTerminalStore(s => s.setCockpitTheme)
+  const selectedTheme = useThemeStore(s => s.selectedTheme)
+  const appTheme = useThemeStore(s => s.appTheme)
   const cockpitWindowGeometry = useTerminalStore(s => s.cockpitWindowGeometry)
   const cockpitFocusKey = useTerminalStore(s => s.cockpitFocusKey)
   const setCockpitWindowGeometry = useTerminalStore(s => s.setCockpitWindowGeometry)
@@ -289,7 +292,15 @@ export function CockpitLayout({
         : ''
   const paletteLabel = paletteShortcutLabel()
 
-  const themeVars = COCKPIT_THEMES[cockpitTheme].vars as React.CSSProperties
+  const appThemeDef = themes[selectedTheme] ?? themes.default
+  // 跟随应用主题：由当前应用配色主题 + 明暗模式派生 --ck-* 变量；预设主题直接取自带变量
+  const themeVars = useMemo(
+    () => (cockpitTheme === 'follow'
+      ? buildFollowCockpitVars(selectedTheme, appTheme)
+      : COCKPIT_THEMES[cockpitTheme].vars) as React.CSSProperties,
+    [cockpitTheme, selectedTheme, appTheme],
+  )
+  const followSwatch = appThemeDef.colors[appTheme]['--color-primary']
 
   const applyTheme = useCallback((t: CockpitThemeName) => {
     setCockpitTheme(t)
@@ -432,10 +443,6 @@ export function CockpitLayout({
         <div className="ck-logo">&gt;_</div>
         <div className="ck-crumb">
           <span className={`ck-dot${focusedDotClass}`} />
-          <b style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <ConnectionDot color={focusedConn?.connection.color} size={8} />
-            {focusedConn?.connection.name ?? '未连接'}
-          </b>
           {focusedCwd && <span className="cwd">{focusedCwd}</span>}
         </div>
         <button
@@ -503,6 +510,16 @@ export function CockpitLayout({
             {themePopOpen && (
               <div className="ck-themepop" onClick={e => e.stopPropagation()}>
                 <div className="ck-tp-h">驾驶舱主题</div>
+                <button
+                  className={`ck-tp-item${cockpitTheme === 'follow' ? ' on' : ''}`}
+                  onClick={() => applyTheme('follow')}
+                >
+                  <span className="sw" style={{ background: followSwatch, boxShadow: `0 0 8px ${followSwatch}80` }} />
+                  <span>
+                    <span className="n">跟随应用主题<b>默认</b></span>
+                    <span className="d">{appThemeDef.name} · {appTheme === 'dark' ? '深色' : '浅色'}</span>
+                  </span>
+                </button>
                 {COCKPIT_THEME_LIST.map(t => (
                   <button
                     key={t.id}
@@ -511,7 +528,7 @@ export function CockpitLayout({
                   >
                     <span className="sw" style={{ background: t.swatch, boxShadow: `0 0 8px ${t.swatch}80` }} />
                     <span>
-                      <span className="n">{t.name}{t.id === 'force' && <b>默认</b>}</span>
+                      <span className="n">{t.name}</span>
                       <span className="d">{t.desc}</span>
                     </span>
                   </button>
@@ -533,7 +550,7 @@ export function CockpitLayout({
         )}
 
         {sessions.map(({ conn, sess, key }, i) => {
-          const geo = cockpitWindowGeometry[key] || defaultGeometry(i, bounds)
+          const geo = cockpitWindowGeometry[key] || defaultGeometry(i, sessions.length, bounds)
           // 最小化：窗口隐藏（会话与输出保留），从停靠栏点击还原
           if (geo.minimized) return null
           const clamped = clampGeometry(geo, bounds)
@@ -589,7 +606,6 @@ export function CockpitLayout({
             <span className={`ck-dot${focusedDotClass}`} />
             <span>{focusedConn.connection.username}@{focusedConn.connection.host}</span>
             {focusedCwd && <span style={{ color: 'var(--ck-t3)' }}>{focusedCwd}</span>}
-            <span style={{ color: 'var(--ck-t3)' }}>{sessions.filter(s => s.conn.connectionId === focusConnId).length} 会话</span>
           </div>
         )}
 
@@ -695,7 +711,7 @@ export function CockpitLayout({
             <button className={`ck-smode${searchMode === 'wholeWord' ? ' on' : ''}`} onClick={() => { setSearchMode('wholeWord'); requestAnimationFrame(() => doSearch('next', undefined, 'wholeWord')) }}>整词</button>
             <button
               className="ck-smode"
-              style={{ color: '#F4576C', fontWeight: 600 }}
+              style={{ color: 'var(--ck-danger, #F4576C)', fontWeight: 600 }}
               title="一键定位报错（ERROR / FAILED / PANIC / CRASH）"
               onClick={() => {
                 setSearchMode('regex')
@@ -766,11 +782,22 @@ export function CockpitLayout({
   )
 }
 
-function defaultGeometry(index: number, bounds: { minX: number; minY: number; maxX: number; maxY: number }): CockpitWindowGeometry {
-  const n = index % 5
-  // 默认尺寸按可用区自适应：约 62%，上限 620x400，下限 360x240（小窗口也能完整放下）
+function defaultGeometry(index: number, total: number, bounds: { minX: number; minY: number; maxX: number; maxY: number }): CockpitWindowGeometry {
   const availW = bounds.maxX - bounds.minX
   const availH = bounds.maxY - bounds.minY
+  // 只有一个会话时窗口默认占画布约 70%，水平居中、垂直偏上（画布大时窗口不再缩在左上角）
+  if (total <= 1) {
+    const w = Math.max(360, Math.round(availW * 0.7))
+    const h = Math.max(240, Math.round(availH * 0.7))
+    return {
+      x: bounds.minX + Math.round((availW - w) / 2),
+      y: bounds.minY + Math.max(12, Math.round((availH - h) * 0.25)),
+      w,
+      h,
+    }
+  }
+  const n = index % 5
+  // 多会话：默认尺寸按可用区自适应，上限 620x400，下限 360x240，逐个层叠错开
   const w = Math.max(360, Math.min(620, Math.round(availW * 0.62)))
   const h = Math.max(240, Math.min(400, Math.round(availH * 0.62)))
   return {

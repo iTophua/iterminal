@@ -72,6 +72,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
   const appThemeMode = useThemeStore(state => state.appThemeMode)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
+  const appTheme = useThemeStore(state => state.appTheme)
   const setAppThemeMode = useThemeStore(state => state.setAppThemeMode)
   const setSelectedTheme = useThemeStore(state => state.setSelectedTheme)
   
@@ -707,8 +708,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         外观设置
       </Text>
 
-      {/* 界面布局：经典 / 驾驶舱。经典布局下面还有配色主题和明暗模式，驾驶舱布局到这就完了 */}
-      <div style={{ marginBottom: layoutMode === 'classic' ? 24 : 0 }}>
+      {/* 界面布局：经典 / 驾驶舱。两种布局下面都有配色主题和明暗模式（驾驶舱默认跟随应用主题） */}
+      <div style={{ marginBottom: 24 }}>
         <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 12 }}>
           界面布局
         </Text>
@@ -745,7 +746,23 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
               驾驶舱主题
             </Text>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div
+                onClick={() => setCockpitTheme('follow')}
+                title="跟随当前应用配色主题与明暗模式"
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+                  padding: '4px 12px', borderRadius: 999,
+                  border: `1px solid ${cockpitTheme === 'follow' ? 'var(--color-primary)' : 'var(--color-border)'}`,
+                  color: cockpitTheme === 'follow' ? 'var(--color-primary)' : 'var(--color-text-secondary)',
+                }}
+              >
+                <span style={{
+                  width: 10, height: 10, borderRadius: '50%',
+                  background: (themeList.find(th => th.id === selectedTheme) ?? themeList[0]).colors[appTheme]['--color-primary'],
+                }} />
+                跟随应用主题
+              </div>
               {COCKPIT_THEME_LIST.map(t => (
                 <div
                   key={t.id}
@@ -767,13 +784,17 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         )}
       </div>
 
-      {/* 经典布局专属：应用配色主题（终端配色跟随它；驾驶舱布局由驾驶舱主题接管整条主题管线） */}
-      {layoutMode === 'classic' && (
+      {/* 应用配色主题：经典布局直接生效；驾驶舱布局默认「跟随应用主题」也用它，选了专属驾驶舱主题时被覆盖 */}
       <>
       <div style={{ marginBottom: 24 }}>
         <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 12 }}>
           配色主题
         </Text>
+        {layoutMode === 'cockpit' && cockpitTheme !== 'follow' && (
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
+            驾驶舱正在使用专属主题，配色主题与明暗模式在切回「跟随应用主题」后生效
+          </Text>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
           {themeList.map((theme) => {
             const isActive = selectedTheme === theme.id
@@ -972,7 +993,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
         </Radio.Group>
       </div>
       </>
-      )}
     </div>
   )
 

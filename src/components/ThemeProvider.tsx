@@ -81,21 +81,22 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   const layoutMode = useTerminalStore(s => s.layoutMode)
   const cockpitThemeName = useTerminalStore(s => s.cockpitTheme)
 
-  // 驾驶舱布局：用驾驶舱主题接管整条主题管线（CSS 变量 / antd tokens / 窗口底色），
-  // 应用主页面、设置弹窗、工具面板全量换肤；驾驶舱为暗色系，强制 dark 模式。
+  // 驾驶舱布局：默认「跟随应用主题」，整条主题管线（CSS 变量 / antd tokens / 窗口底色）直接走应用主题，
+  // 明暗也跟随应用；选了专属预设主题（原力绿/极光/余烬）时由预设接管，沿用原来的暗色换肤。
   // 独立终端窗口（#/terminal-window）跟随布局设置：驾驶舱模式下同样由驾驶舱主题接管
   const cockpitActive = layoutMode === 'cockpit'
+  const cockpitPresetActive = cockpitActive && cockpitThemeName !== 'follow'
   // 基础配色：模块级常量表按 selectedTheme 查表，同一个 selectedTheme 下引用稳定
   const baseThemeDef = themes[selectedTheme] ?? themes.default
   // memo：合成对象保持稳定引用，避免主题 effect 每次渲染重跑。
   // baseThemeDef 随 selectedTheme 查表得到，两者同进同退，依赖里写 baseThemeDef 即可
   const currentThemeDef = useMemo(
-    () => cockpitActive
+    () => cockpitPresetActive
       ? buildCockpitThemeDefinition(COCKPIT_THEMES[cockpitThemeName], baseThemeDef)
       : baseThemeDef,
-    [cockpitActive, cockpitThemeName, baseThemeDef]
+    [cockpitPresetActive, cockpitThemeName, baseThemeDef]
   )
-  const colorMode: AppTheme = cockpitActive ? 'dark' : appTheme
+  const colorMode: AppTheme = cockpitPresetActive ? 'dark' : appTheme
   
   useIsomorphicLayoutEffect(() => {
     hydrate()

@@ -55,9 +55,9 @@
 .ck-crumb b { color: var(--ck-t1); font-weight: 600; white-space: nowrap; }
 .ck-crumb .cwd { color: var(--ck-t3); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
 .ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ck-accent); flex: none; }
-.ck-dot.off { background: #F4576C; }
-.ck-dot.disconnected { background: #F4576C; box-shadow: 0 0 0 2px color-mix(in srgb, #F4576C 24%, transparent); }
-.ck-dot.warn { background: #F5B950; animation: ck-pulse 1.4s ease-in-out infinite; }
+.ck-dot.off { background: var(--ck-danger, #F4576C); }
+.ck-dot.disconnected { background: var(--ck-danger, #F4576C); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ck-danger, #F4576C) 24%, transparent); }
+.ck-dot.warn { background: var(--ck-warn, #F5B950); animation: ck-pulse 1.4s ease-in-out infinite; }
 @keyframes ck-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .ck-top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .ck-icon-btn {
@@ -104,7 +104,7 @@
 }
 .ck-win-h {
   flex: 0 0 32px; display: flex; align-items: center; gap: 9px; padding: 0 12px;
-  border-bottom: 1px solid rgba(255,255,255,.06); background: var(--ck-panel); cursor: grab;
+  border-bottom: 1px solid var(--ck-line-soft); background: var(--ck-panel); cursor: grab;
   user-select: none; touch-action: none;
 }
 .ck-win-h:active { cursor: grabbing; }
@@ -113,12 +113,12 @@
 .ck-win-h .meta { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: color-mix(in srgb, var(--ck-t2) 82%, var(--ck-t3)); white-space: nowrap; }
 .ck-win-h .ops { margin-left: auto; display: flex; gap: 2px; flex: none; }
 .ck-win-h .ops button { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; font-size: 11px; }
-.ck-win-h .ops button:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
+.ck-win-h .ops button:hover { color: var(--ck-t1); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
 .ck-fdot { width: 7px; height: 7px; border-radius: 50%; background: var(--ck-accent); opacity: 0; flex: none; transition: opacity 0.15s ease; }
 .ck-win.focus .ck-fdot { opacity: 1; box-shadow: 0 0 8px color-mix(in srgb, var(--ck-accent) 70%, transparent); }
 /* 设了颜色标记的连接：标题前常显它的色点，聚焦时加光晕（代替上面的聚焦点） */
 .ck-win.focus .ck-ldot { box-shadow: 0 0 7px currentColor; }
-.ck-bcast { color: #F5B950; display: flex; font-size: 11px; }
+.ck-bcast { color: var(--ck-warn, #F5B950); display: flex; font-size: 11px; }
 .ck-win-body { flex: 1; position: relative; background: var(--ck-term-bg); min-height: 0; }
 /* xterm 容器铺满（inset:0）保证滚动条贴右贴底。注意 xterm 6 根元素 class 只有 .xterm
    （没有 .terminal）；fit 插件会把 overviewRuler 的宽度（useTerminalInit 设为 6px）当作右侧预留
@@ -145,10 +145,10 @@
 .ck-win:hover .ck-rsz, .ck-rsz:hover { opacity: 1; }
 .ck-win-banner {
   position: absolute; left: 0; right: 0; top: 0; z-index: 4;
-  background: rgba(244,87,60,.14); border-bottom: 1px solid rgba(244,87,60,.4);
-  color: #F4576C; font-size: 11px; padding: 4px 10px; display: flex; gap: 10px; align-items: center;
+  background: color-mix(in srgb, var(--ck-danger, #F4576C) 14%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--ck-danger, #F4576C) 40%, transparent);
+  color: var(--ck-danger, #F4576C); font-size: 11px; padding: 4px 10px; display: flex; gap: 10px; align-items: center;
 }
-.ck-win-banner button { color: #F4576C; border: 1px solid rgba(244,87,60,.5); border-radius: 6px; padding: 1px 8px; font-size: 11px; }
+.ck-win-banner button { color: var(--ck-danger, #F4576C); border: 1px solid color-mix(in srgb, var(--ck-danger, #F4576C) 50%, transparent); border-radius: 6px; padding: 1px 8px; font-size: 11px; }
 .ck-win-init {
   position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 10px; background: var(--ck-term-bg); color: var(--ck-t3); font-size: 12px;
@@ -157,17 +157,23 @@
 /* 停靠栏 */
 .ck-dock {
   position: absolute; left: 12px; right: 66px; bottom: 12px; height: 58px;
-  background: var(--ck-panel); border: 1px solid color-mix(in srgb, var(--ck-t2) 18%, var(--ck-line));
+  background: var(--ck-panel);
   border-radius: 14px; display: flex; align-items: center; gap: 10px; padding: 6px;
   z-index: 40; box-shadow: 0 -8px 40px rgba(0,0,0,.5); overflow-x: auto;
 }
+.ck-dock-count {
+  flex: none; height: 44px; padding: 0 10px 0 4px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 1px;
+  color: var(--ck-t3); font-size: 11px; line-height: 1.2; white-space: nowrap;
+}
+.ck-dock-count b { font-size: 14px; font-weight: 600; color: var(--ck-t1); font-family: ui-monospace, Menlo, monospace; }
 .ck-dk {
   width: 158px; height: 44px; flex: none; position: relative; overflow: hidden;
   background: color-mix(in srgb, var(--ck-term-bg) 92%, #000); border: 1px solid color-mix(in srgb, var(--ck-t2) 16%, var(--ck-line));
   border-radius: 10px; padding: 6px 9px; text-align: left;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
-.ck-dk:hover { border-color: rgba(255,255,255,.28); }
+.ck-dk:hover { border-color: color-mix(in srgb, var(--ck-t1) 28%, transparent); }
 .ck-dk.on {
   border-color: color-mix(in srgb, var(--ck-accent) 75%, transparent);
   background: color-mix(in srgb, var(--ck-accent) 8%, var(--ck-term-bg));
@@ -180,22 +186,22 @@
 /* 最小化窗口的未读输出角标（右上角） */
 .ck-dk-unread {
   position: absolute; right: 5px; top: 5px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
-  border-radius: 999px; background: #F4576C; color: #fff; font-size: 11px; line-height: 16px; font-weight: 600;
+  border-radius: 999px; background: var(--ck-danger, #F4576C); color: var(--ck-danger-dim, #fff); font-size: 11px; line-height: 16px; font-weight: 600;
   text-align: center; font-variant-numeric: tabular-nums;
 }
 .ck-dk .close { position: absolute; right: 4px; bottom: 4px; width: 18px; height: 18px; border-radius: 6px; color: var(--ck-t3); display: flex; align-items: center; justify-content: center; font-size: 11px; opacity: 0; }
 .ck-dk:hover .close { opacity: 1; }
-.ck-dk .close:hover { color: #F4576C; background: rgba(255,255,255,.07); }
+.ck-dk .close:hover { color: var(--ck-danger, #F4576C); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
 .ck-dk-new {
   width: 96px; height: 44px; flex: none; border: 1px dashed var(--ck-line); border-radius: 10px;
   display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ck-t2); font-size: 11px;
 }
-.ck-dk-new:hover { color: var(--ck-t2); border-color: rgba(255,255,255,.22); }
+.ck-dk-new:hover { color: var(--ck-t2); border-color: color-mix(in srgb, var(--ck-t1) 22%, transparent); }
 
 /* 右侧 rail */
 .ck-rail {
   position: absolute; right: 12px; top: 12px; bottom: 80px; width: 46px;
-  background: var(--ck-panel); border: 1px solid color-mix(in srgb, var(--ck-t2) 18%, var(--ck-line)); border-radius: 14px;
+  background: var(--ck-panel); border-radius: 14px;
   display: flex; flex-direction: column; align-items: center; padding-top: 12px; gap: 4px; z-index: 41;
 }
 /* rail 内分隔线：抽屉入口与页面浮层入口（传输管理 / MCP 日志）之间 */
@@ -248,7 +254,7 @@
 }
 .ck-tp-h { font-size: 11px; color: var(--ck-t3); padding: 6px 10px 4px; }
 .ck-tp-item { width: 100%; display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: 10px; text-align: left; }
-.ck-tp-item:hover { background: rgba(255,255,255,.05); }
+.ck-tp-item:hover { background: color-mix(in srgb, var(--ck-t1) 8%, transparent); }
 .ck-tp-item .sw { width: 14px; height: 14px; border-radius: 50%; flex: none; margin-top: 2px; }
 .ck-tp-item .n { font-size: 12px; color: var(--ck-t1); font-weight: 500; display: flex; gap: 6px; align-items: center; }
 .ck-tp-item .n b { font-size: 11px; color: var(--ck-t3); font-weight: 400; border: 1px solid var(--ck-line); border-radius: 6px; padding: 0 4px; }
@@ -296,7 +302,7 @@
 .ck-hpreview .msub { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--ck-t3); margin-top: 7px; }
 .ck-hpreview .acts { display: flex; gap: 6px; margin-top: 10px; }
 .ck-hpreview .acts button { flex: 1; font-size: 11px; padding: 5px 0; border-radius: 6px; border: 1px solid var(--ck-line-soft); color: var(--ck-t2); }
-.ck-hpreview .acts button:hover { color: var(--ck-t1); border-color: rgba(255,255,255,.25); }
+.ck-hpreview .acts button:hover { color: var(--ck-t1); border-color: color-mix(in srgb, var(--ck-t1) 25%, transparent); }
 .ck-hpreview .acts button.pri { background: var(--ck-accent); color: var(--ck-accent-dim); border: none; font-weight: 600; }
 
 /* 终端搜索浮条 */
@@ -311,7 +317,7 @@
 /* 搜索结果计数：当前第几个 / 共多少个 */
 .ck-scount { font-size: 11px; color: var(--ck-t2); padding: 0 4px 0 2px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ck-snav { width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; }
-.ck-snav:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
+.ck-snav:hover { color: var(--ck-t1); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
 
 /* ⌘K 命令面板 */
 .ck-palette-mask {
@@ -355,7 +361,7 @@
 .ck-manage-h b { font-size: 14px; color: var(--ck-t1); flex: none; }
 .ck-manage-sub { font-size: 11px; color: var(--ck-t3); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ck-manage-x { width: 28px; height: 28px; border-radius: 6px; color: var(--ck-t2); display: flex; align-items: center; justify-content: center; flex: none; }
-.ck-manage-x:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
+.ck-manage-x:hover { color: var(--ck-t1); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
 .ck-manage-body { flex: 1; min-height: 0; overflow: auto; }
 
 /* 驾驶舱连接管理 */
@@ -399,8 +405,8 @@
   width: 22px; height: 22px; border-radius: 6px; color: var(--ck-t3);
   display: flex; align-items: center; justify-content: center;
 }
-.ck-conn-acts button:hover { color: var(--ck-t1); background: rgba(255,255,255,.07); }
-.ck-conn-acts button.danger:hover { color: #F4576C; background: rgba(244,87,108,.12); }
+.ck-conn-acts button:hover { color: var(--ck-t1); background: color-mix(in srgb, var(--ck-t1) 10%, transparent); }
+.ck-conn-acts button.danger:hover { color: var(--ck-danger, #F4576C); background: color-mix(in srgb, var(--ck-danger, #F4576C) 12%, transparent); }
 .ck-conn-empty { grid-column: 1 / -1; text-align: center; color: var(--ck-t3); font-size: 12px; padding: 48px 0; }
 
 /* 连接管理工具按钮 / 批量条 */
@@ -409,7 +415,7 @@
   border: 1px solid var(--ck-line-soft); border-radius: 6px;
   color: var(--ck-t2); font-size: 11px; padding: 5px 10px;
 }
-.ck-conn-tool:hover { color: var(--ck-t1); border-color: rgba(255,255,255,.22); }
+.ck-conn-tool:hover { color: var(--ck-t1); border-color: color-mix(in srgb, var(--ck-t1) 22%, transparent); }
 .ck-conn-tool.on { color: var(--ck-accent); border-color: color-mix(in srgb, var(--ck-accent) 45%, transparent); background: var(--ck-accent-tint); }
 .ck-conn-tool:disabled { opacity: .45; cursor: default; }
 .ck-conn-batch {
@@ -426,3 +432,22 @@
 /* 最小化窗口的停靠卡：降低存在感，点击还原 */
 .ck-dk.mini .t, .ck-dk.mini .p { opacity: .5; }
 .ck-dk.mini .fd { background: var(--ck-t3); }
+
+/* ===== 跟随应用主题（亮色）时的阴影与遮罩 =====
+   上面的阴影/遮罩是按暗色驾驶舱调的（黑 0.5~0.7 不透明度），亮色下太重；data-theme=light 时换轻量阴影。
+   预设主题强制暗色（data-theme=dark），不会命中这一组规则 */
+[data-theme='light'] .ck-win { box-shadow: 0 16px 40px rgba(0,0,0,.16); }
+[data-theme='light'] .ck-win.focus {
+  box-shadow: 0 16px 40px rgba(0,0,0,.16), 0 0 30px color-mix(in srgb, var(--ck-accent) 12%, transparent),
+    inset 0 0 0 0.5px color-mix(in srgb, var(--ck-accent) 25%, transparent);
+}
+[data-theme='light'] .ck-dock { box-shadow: 0 8px 28px rgba(0,0,0,.10); }
+[data-theme='light'] .ck-pill { box-shadow: 0 8px 24px rgba(0,0,0,.10); }
+[data-theme='light'] .ck-drawer { box-shadow: 0 12px 32px rgba(0,0,0,.14); }
+[data-theme='light'] .ck-themepop,
+[data-theme='light'] .ck-hpreview { box-shadow: 0 12px 32px rgba(0,0,0,.16); }
+[data-theme='light'] .ck-searchbar { box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+[data-theme='light'] .ck-palette,
+[data-theme='light'] .ck-manage { box-shadow: 0 18px 48px rgba(0,0,0,.22); }
+[data-theme='light'] .ck-palette-mask,
+[data-theme='light'] .ck-manage-mask { background: rgba(15, 23, 42, .28); }

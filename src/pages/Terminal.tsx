@@ -817,8 +817,9 @@ const handlePointerUp = () => {
     }
   }, [connectedConnections, splitPaneWithPosition, moveSessionToSplitPane, message])
 
+  // 驾驶舱默认跟随应用主题：终端配色也走应用主题；选了专属预设主题时由预设的调色板接管
   const currentThemeColors = useMemo(
-    () => cockpitMode
+    () => (cockpitMode && cockpitTheme !== 'follow')
       ? COCKPIT_THEMES[cockpitTheme].terminal
       : getTerminalColorsForAppTheme(selectedTheme, appTheme),
     [cockpitMode, cockpitTheme, selectedTheme, appTheme]

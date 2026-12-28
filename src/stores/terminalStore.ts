@@ -46,8 +46,8 @@ export type DisconnectReason = 'write_failed' | 'channel_closed' | 'server_close
 // 布局模式：classic 经典（tab+分栏）/ cockpit 驾驶舱（浮动窗口）
 export type LayoutMode = 'classic' | 'cockpit'
 
-// 驾驶舱主题
-export type CockpitThemeName = 'force' | 'aurora' | 'ember'
+// 驾驶舱主题：follow 跟随应用配色主题与明暗；其余三个是专属预设，选中后覆盖应用主题
+export type CockpitThemeName = 'follow' | 'force' | 'aurora' | 'ember'
 
 // 驾驶舱浮动窗口几何信息（key = `${connectionId}_${sessionId}`）
 export interface CockpitWindowGeometry {
@@ -391,10 +391,10 @@ interface TerminalState {
 
 // ===== 驾驶舱布局持久化（布局模式 / 主题 / 窗口几何） =====
 const COCKPIT_STORAGE_KEY = 'iterminal_cockpit'
-const COCKPIT_THEMES: CockpitThemeName[] = ['force', 'aurora', 'ember']
-// 驾驶舱默认字号：12px 在深色浮动窗口里偏小，默认 13px；老状态里没标版本的 12 是旧默认值，加载时升级一次
+const COCKPIT_THEMES: CockpitThemeName[] = ['follow', 'force', 'aurora', 'ember']
+// 驾驶舱默认字号：12px 在深色浮动窗口里偏小，默认 13px；老状态里没标版本（或 v1）的 12 是旧默认值，加载时升级一次
 const DEFAULT_COCKPIT_FONT_SIZE = 13
-const COCKPIT_STATE_VERSION = 2
+const COCKPIT_STATE_VERSION = 3
 
 function loadCockpitPersist(): {
   layoutMode: LayoutMode
@@ -408,15 +408,21 @@ function loadCockpitPersist(): {
     if (!raw) return null
     const p = JSON.parse(raw)
     if (p && (p.layoutMode === 'classic' || p.layoutMode === 'cockpit')) {
+      const version = typeof p.version === 'number' ? p.version : 0
       let fontSize = typeof p.cockpitFontSize === 'number' && p.cockpitFontSize >= 10 && p.cockpitFontSize <= 18
         ? p.cockpitFontSize
         : DEFAULT_COCKPIT_FONT_SIZE
-      if (p.version !== COCKPIT_STATE_VERSION && fontSize === 12) {
+      if (version < 2 && fontSize === 12) {
         fontSize = DEFAULT_COCKPIT_FONT_SIZE
+      }
+      let cockpitTheme: CockpitThemeName = COCKPIT_THEMES.includes(p.cockpitTheme) ? p.cockpitTheme : 'follow'
+      // v3 起驾驶舱默认跟随应用主题；老状态里的 force 是当时的默认值（无法区分是否手动选过），迁移到 follow
+      if (version < 3 && cockpitTheme === 'force') {
+        cockpitTheme = 'follow'
       }
       return {
         layoutMode: p.layoutMode,
-        cockpitTheme: COCKPIT_THEMES.includes(p.cockpitTheme) ? p.cockpitTheme : 'force',
+        cockpitTheme,
         cockpitFontSize: fontSize,
         geometry: p.geometry && typeof p.geometry === 'object' ? p.geometry : {},
       }
@@ -509,7 +515,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   connectionSplitIds: [],
   connectionSplitDirection: 'horizontal',
   layoutMode: cockpitInitial?.layoutMode ?? 'classic',
-  cockpitTheme: cockpitInitial?.cockpitTheme ?? 'force',
+  cockpitTheme: cockpitInitial?.cockpitTheme ?? 'follow',
   cockpitFontSize: cockpitInitial?.cockpitFontSize ?? DEFAULT_COCKPIT_FONT_SIZE,
   cockpitWindowGeometry: cockpitInitial?.geometry ?? {},
   cockpitFocusKey: null,

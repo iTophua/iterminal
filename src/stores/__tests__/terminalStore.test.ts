@@ -1112,10 +1112,11 @@ describe('驾驶舱持久化状态的迁移', () => {
     return (await import('../terminalStore')).useTerminalStore.getState()
   }
 
-  it('没存过：默认经典布局、字号 13', async () => {
+  it('没存过：默认经典布局、字号 13、驾驶舱跟随应用主题', async () => {
     const state = await loadFresh()
     expect(state.layoutMode).toBe('classic')
     expect(state.cockpitFontSize).toBe(13)
+    expect(state.cockpitTheme).toBe('follow')
   })
 
   it('没带版本号的旧状态里，12 是当时的默认字号，升级到 13', async () => {
@@ -1131,8 +1132,14 @@ describe('驾驶舱持久化状态的迁移', () => {
   })
 
   it('带版本号的状态里，12 是用户的选择，保留', async () => {
-    const state = await loadFresh({ version: 2, layoutMode: 'cockpit', cockpitTheme: 'force', cockpitFontSize: 12 })
+    const state = await loadFresh({ version: 3, layoutMode: 'cockpit', cockpitTheme: 'force', cockpitFontSize: 12 })
     expect(state.cockpitFontSize).toBe(12)
+  })
+
+  it('老版本里的默认主题 force 迁到跟随应用主题；v3 里选过的 force 保留', async () => {
+    expect((await loadFresh({ version: 2, layoutMode: 'cockpit', cockpitTheme: 'force' })).cockpitTheme).toBe('follow')
+    expect((await loadFresh({ version: 3, layoutMode: 'cockpit', cockpitTheme: 'force' })).cockpitTheme).toBe('force')
+    expect((await loadFresh({ version: 3, layoutMode: 'cockpit', cockpitTheme: 'aurora' })).cockpitTheme).toBe('aurora')
   })
 
   it('保存时带上版本号：升过级的用户再选 12 不会被改回去', async () => {
@@ -1140,7 +1147,7 @@ describe('驾驶舱持久化状态的迁移', () => {
     const fresh = await import('../terminalStore')
     fresh.useTerminalStore.getState().setCockpitFontSize(12)
     const saved = JSON.parse(mockLocalStorage.getItem('iterminal_cockpit') || '{}')
-    expect(saved.version).toBe(2)
+    expect(saved.version).toBe(3)
     expect(saved.cockpitFontSize).toBe(12)
     expect((await loadFresh(saved)).cockpitFontSize).toBe(12)
   })

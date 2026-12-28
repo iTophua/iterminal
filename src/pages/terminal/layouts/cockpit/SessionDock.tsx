@@ -83,6 +83,11 @@ export const SessionDock = React.memo(function SessionDock({ items, onFocus, onC
   return (
     <>
       <div className="ck-dock">
+        {/* 会话总数：原来在右下角状态胶囊里，挪到停靠栏左侧，和会话卡片放一起 */}
+        <div className="ck-dock-count" title="当前会话数">
+          <b>{items.length}</b>
+          <span>会话</span>
+        </div>
         {items.map((item, index) => (
           <div
             key={item.sessionKey}
@@ -101,7 +106,7 @@ export const SessionDock = React.memo(function SessionDock({ items, onFocus, onC
             ) : (
               <span className="fd" />
             )}
-            <div className="t" style={{ color: item.disconnected ? '#F4576C' : undefined }}>
+            <div className="t" style={{ color: item.disconnected ? 'var(--ck-danger, #F4576C)' : undefined }}>
               <ConnectionDot color={item.color} size={6} style={{ marginRight: 4, verticalAlign: 1 }} />
               {item.title} · {item.sub}
             </div>
