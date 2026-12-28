@@ -1402,6 +1402,72 @@ body {
   display: none;
 }
 
+/* 会话标签（LeafPane 的 Tabs）：不画卡片框，激活项用主色文字 + 2px 下划线。
+   连接标签（.connection-tabs-bar）保留卡片样式 */
+.ant-tabs-card.session-tabs > .ant-tabs-nav {
+  border-bottom: none !important;
+  background: transparent !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav::before {
+  border-bottom: none !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0 2px 0 0 !important;
+  padding: 2px 6px !important;
+  box-shadow: none !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab::after {
+  content: '';
+  display: block;
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab-active::after {
+  background: var(--color-primary);
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab-active {
+  background: transparent !important;
+  border: none !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--color-primary) !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover {
+  background: transparent !important;
+  color: var(--color-text) !important;
+}
+
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover::after {
+  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
+}
+
+/* 极简主题的卡片标签底色规则优先级更高，单独盖掉 */
+[data-color-theme='zen'] .ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab {
+  background: transparent !important;
+}
+
+/* 独立窗口（singleConnectionMode）没有侧栏：macOS 红绿灯悬浮在会话标签栏左上角，
+   标签栏左侧留出红绿灯位置（与主窗口收起侧栏时连接标签栏的避让一致） */
+.terminal-single-window.is-mac .session-tabs > .ant-tabs-nav {
+  padding-left: 78px !important;
+}
+
 /* ============================================
    Tab 关闭按钮 hover 效果
    ============================================ */
@@ -2705,6 +2771,30 @@ body {
   --hairline-border: color-mix(in srgb, var(--color-border) 28%, transparent);
 }
 
+/* 经典布局右侧面板浮层（监控 / 文件 / Docker / 片段 / 端口 / AI）：
+   绝对定位盖在终端右侧，不再挤窄终端；右侧留出 RightSidebar 的 34px。
+   top 由 Terminal.tsx 给（连接标签栏下方 33px，独立窗口为 0） */
+.classic-panel-overlay {
+  position: absolute;
+  right: 34px;
+  bottom: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: var(--color-bg-container);
+  border-left: 1px solid var(--hairline-border);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
+  animation: classic-panel-slide-in 0.18s ease-out;
+}
+
+[data-theme="dark"] .classic-panel-overlay {
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+}
+
+@keyframes classic-panel-slide-in {
+  from { transform: translateX(28px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
 .classic-shell {
   background: var(--color-bg-elevated);
   border-radius: 10px;
@@ -2911,6 +3001,27 @@ body {
 }
 
 .classic-sidebar-toggle:hover {
+  background: var(--color-bg-spotlight);
+  color: var(--color-text);
+}
+
+/* 侧栏底部图标按钮（设置 / GitHub） */
+.sidebar-icon-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.sidebar-icon-btn:hover {
   background: var(--color-bg-spotlight);
   color: var(--color-text);
 }

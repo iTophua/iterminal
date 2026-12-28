@@ -173,8 +173,6 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
           alignItems: 'center',
           gap: 6,
           padding: collapsed ? '2px 8px' : '4px 8px',
-          background: 'color-mix(in srgb, var(--color-bg-elevated) 55%, var(--color-bg-container))',
-          borderTop: '1px solid var(--hairline-border)',
           minHeight: collapsed ? 22 : 32,
           overflow: 'hidden',
         }}

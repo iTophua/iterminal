@@ -338,6 +338,7 @@ export const LeafPane = React.memo(function LeafPane({
       />
 
       <Tabs
+        className="session-tabs"
         activeKey={activeSess.id}
         onChange={sid => {
           if (sid === '__add__') return

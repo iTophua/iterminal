@@ -5,7 +5,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useTerminalStore, type SplitPane } from '../stores/terminalStore'
 import { getAllSessions } from '../utils/paneUtils'
 import { ThemeProvider } from '../components/ThemeProvider'
-import { TitleBar } from '../components/TitleBar'
 const SettingsPanel = lazy(() => import('../components/SettingsPanel'))
 import Terminal from './Terminal'
 
@@ -39,8 +38,6 @@ function TerminalWindow() {
   const acquiredShellIdsRef = useRef<string[]>([])
 
   const restoreConnection = useTerminalStore(s => s.restoreConnection)
-  // 布局选择必须在 early return 之前读取（Hook 顺序稳定）
-  const layoutMode = useTerminalStore(s => s.layoutMode)
   const settingsVisible = useTerminalStore(s => s.settingsVisible)
 
   useEffect(() => {
@@ -161,11 +158,10 @@ function TerminalWindow() {
     )
   }
 
-  // macOS Overlay 窗口：经典布局渲染自定义标题条（红绿灯区），
-  // 驾驶舱布局由驾驶舱顶条自行避让（含 78px 红绿灯留白）
+  // 独立窗口与主窗口一致：不画标题条，内容直接从窗口顶部开始
+  // （macOS 的红绿灯由 Terminal 的 singleConnectionMode 在会话标签栏左侧留白避让，标签栏空白处可拖动窗口）
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {layoutMode !== 'cockpit' && <TitleBar />}
       <div style={{ flex: 1, minHeight: 0 }}>
         <Terminal singleConnectionMode />
       </div>

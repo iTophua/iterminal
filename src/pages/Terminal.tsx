@@ -97,6 +97,9 @@ import {
   visibleSessionsKeyOf,
 } from './terminal/terminalHelpers'
 
+/** 与 Sidebar / App 保持一致：独立窗口在 mac 上要给红绿灯留位置 */
+const IS_MAC = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().indexOf('MAC') >= 0
+
 interface TerminalProps {
   singleConnectionMode?: boolean
 }
@@ -1712,6 +1715,42 @@ const handlePointerUp = () => {
     )
   }
 
+  // 经典布局右侧面板（监控 / 文件 / Docker / 片段 / 端口 / AI）：绝对定位浮层盖在终端右侧，不再挤窄终端。
+  // 宽度沿用各面板自己的设置：AI 可拖拽，双栏文件管理可拖拽或全宽，其余固定 360
+  const rightPanelOpen = Boolean(
+    monitorVisible
+    || (activeConnectionId && fileManagerVisible[activeConnectionId])
+    || snippetsVisible
+    || portForwardVisible
+    || aiChatVisible
+    || dockerVisible,
+  )
+  const rightPanelExpanded = Boolean(
+    activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && fileManagerExpanded,
+  )
+  const rightPanelWidth: number | string = (aiChatVisible && aiEnabled)
+    ? aiPanelWidth
+    : (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane)
+      ? (fileManagerExpanded ? 'calc(100% - 34px)' : dualPaneWidth)
+      : 360
+  // 面板从连接标签栏下方开始（独立窗口没有标签栏，铺满高度），不挡住标签栏右侧的全屏按钮
+  const rightPanelTop = singleConnectionMode ? 0 : 33
+
+  // 独立窗口没有标题栏：顶部会话标签栏那一行的空白处按住可拖动窗口、双击最大化（与主窗口的连接标签栏一致）
+  const handleSingleWindowDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!singleConnectionMode || e.button !== 0) return
+    const target = e.target as HTMLElement
+    if (target.closest('button, a, input, textarea, .ant-tabs-tab')) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (e.clientY - rect.top > 24) return
+    e.preventDefault()
+    if (e.detail === 2) {
+      void getCurrentWindow().toggleMaximize()
+      return
+    }
+    void getCurrentWindow().startDragging()
+  }
+
   return connectedConnections.length === 0 ? (
     singleConnectionMode ? null : (
       <EmptyTerminalView
@@ -1721,12 +1760,17 @@ const handlePointerUp = () => {
       />
     )
   ) : (
-    <div style={{ height: '100%', position: 'relative', overflow: 'hidden', display: 'flex' }}>
-      <div style={{
+    <div
+      className={singleConnectionMode ? `terminal-single-window${IS_MAC ? ' is-mac' : ''}` : undefined}
+      style={{ height: '100%', position: 'relative', overflow: 'hidden', display: 'flex' }}
+    >
+      <div
+        onMouseDown={singleConnectionMode ? handleSingleWindowDrag : undefined}
+        style={{
         flex: 1,
         minWidth: 0,
         height: '100%',
-        display: (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && fileManagerExpanded) ? 'none' : 'flex',
+        display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
       }}>
@@ -1868,27 +1912,15 @@ const handlePointerUp = () => {
         />
       </div>
 
-      <div style={{
-        width: (() => {
-          const anyOpen = monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible
-          if (!anyOpen) return 0
-          // AI 面板用可拖拽宽度，双栏文件管理支持全宽/可拖拽，其他面板固定 360
-          if (aiChatVisible && aiEnabled) return aiPanelWidth
-          if (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane) {
-            return fileManagerExpanded ? '100%' : dualPaneWidth
-          }
-          return 360
-        })(),
-        flex: activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && fileManagerExpanded ? 1 : undefined,
-        height: '100%',
-        flexShrink: 0,
-        overflow: 'hidden',
-        transition: aiResizing ? 'none' : 'width 0.2s ease',
-        borderLeft: (monitorVisible || (activeConnectionId && fileManagerVisible[activeConnectionId]) || snippetsVisible || portForwardVisible || aiChatVisible || dockerVisible) && !fileManagerExpanded
-          ? '1px solid var(--hairline-border)'
-          : 'none',
-        position: 'relative',
-      }}>
+      {rightPanelOpen && (
+      <div
+        className="classic-panel-overlay"
+        style={{
+          top: rightPanelExpanded ? 0 : rightPanelTop,
+          width: rightPanelWidth,
+          transition: aiResizing ? 'none' : 'width 0.2s ease',
+        }}
+      >
         {/* AI 面板 / 双栏文件管理面板左侧拖拽手柄 */}
         {((aiChatVisible && aiEnabled) || (activeConnectionId && fileManagerVisible[activeConnectionId] && fileManagerDualPane && !fileManagerExpanded)) && (
           <div
@@ -2000,6 +2032,7 @@ const handlePointerUp = () => {
           </Suspense>
         )}
       </div>
+      )}
 
       <RightSidebar
         connectionId={activeConnectionId}

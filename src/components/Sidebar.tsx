@@ -117,20 +117,6 @@ function Sidebar() {
     },
   ], [groups, groupCounts, connectedCount, transferringCount])
 
-  const bottomMenuItems = useMemo(() => [
-    {
-      key: 'settings',
-      icon: <SettingOutlined />,
-      label: '设置',
-    },
-    { key: 'bottom-divider', type: 'divider' as const },
-    {
-      key: 'github',
-      icon: <GithubOutlined />,
-      label: 'GitHub',
-    },
-  ], [])
-
   const handleMainMenuClick = (key: string) => {
     if (key.startsWith('/connections')) {
       const url = new URLSearchParams(key.split('?')[1] || '')
@@ -293,15 +279,28 @@ function Sidebar() {
           </div>
         )}
 
-        {/* 底部菜单：设置 + GitHub */}
-        <div style={{ flexShrink: 0, padding: '4px 4px 8px' }}>
-          <Menu
-            mode="inline"
-            selectedKeys={[]}
-            style={{ ...menuBaseStyle, background: 'transparent' }}
-            items={bottomMenuItems}
-            onClick={(e) => handleBottomMenuClick(e.key)}
-          />
+        {/* 底部：设置 / GitHub 收成图标按钮 */}
+        <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px 10px' }}>
+          <Tooltip title="设置" placement="top">
+            <button
+              type="button"
+              className="sidebar-icon-btn"
+              aria-label="设置"
+              onClick={() => handleBottomMenuClick('settings')}
+            >
+              <SettingOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title="GitHub" placement="top">
+            <button
+              type="button"
+              className="sidebar-icon-btn"
+              aria-label="GitHub"
+              onClick={() => handleBottomMenuClick('github')}
+            >
+              <GithubOutlined />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
