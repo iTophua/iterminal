@@ -402,6 +402,7 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
           {!dualPane && (
             <Tooltip title={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}>
               <Button
+                type="text"
                 size="small"
                 icon={viewMode === 'tree' ? <UnorderedListOutlined /> : <PartitionOutlined />}
                 aria-label={viewMode === 'tree' ? '切换到列表视图' : '切换到树形视图'}
@@ -411,18 +412,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                   setViewMode(newMode)
                   localStorage.setItem('iterminal_file_view_mode', newMode)
                 }}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-tertiary)',
-                }}
+                style={{ color: 'var(--color-text-tertiary)' }}
               />
             </Tooltip>
           )}
           <Tooltip title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}>
             <Button
               size="small"
-              type={dualPane ? 'primary' : 'default'}
+              type={dualPane ? 'primary' : 'text'}
               icon={<ColumnWidthOutlined />}
               aria-label={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}
               title={dualPane ? '切回单栏视图' : '本地-远程双栏视图'}
@@ -440,8 +437,6 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                 dualPane
                   ? undefined
                   : {
-                      background: 'transparent',
-                      border: '1px solid var(--color-border)',
                       color: 'var(--color-text-tertiary)',
                     }
               }
@@ -542,20 +537,18 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
       >
         <Tooltip title="Home目录">
           <Button
+            type="text"
             size="small"
             icon={<HomeOutlined />}
             aria-label="Home目录"
             title="Home目录"
             onClick={goHome}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title="返回上级">
           <Button
+            type="text"
             size="small"
             icon={<ArrowLeftOutlined />}
             aria-label="返回上级目录"
@@ -565,104 +558,83 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
               store.setCurrentPath(connectionId, parent)
               void loadDirectory(parent, true)
             }}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title="刷新当前文件夹">
           <Button
+            type="text"
             size="small"
             icon={<ReloadOutlined />}
             aria-label="刷新当前文件夹"
             title="刷新当前文件夹"
             onClick={refreshCurrent}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <div style={{ flex: 1 }} />
         <Tooltip title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}>
           <Button
+            type="text"
             size="small"
             icon={showHidden ? <EyeOutlined /> : <EyeInvisibleOutlined />}
             aria-label={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
             title={showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
             aria-pressed={showHidden}
             onClick={() => setShowHidden(!showHidden)}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title="上传文件">
           <Button
+            type="text"
             size="small"
             icon={<UploadOutlined />}
             aria-label="上传文件"
             title="上传文件"
             onClick={transfer.handleUploadFile}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title="上传文件夹">
           <Button
+            type="text"
             size="small"
             icon={<CloudUploadOutlined />}
             aria-label="上传文件夹"
             title="上传文件夹"
             onClick={transfer.handleUploadFolder}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title={selectedNode ? '下载选中文件' : '请先选择要下载的文件'}>
           <span style={{ display: 'inline-flex', cursor: selectedNode ? undefined : 'not-allowed' }}>
             <Button
+              type="text"
               size="small"
               icon={<DownloadOutlined />}
               disabled={!selectedNode}
               aria-label="下载选中文件"
               title={selectedNode ? '下载选中文件' : '请先选择要下载的文件'}
               onClick={transfer.handleDownloadSelected}
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text-tertiary)',
-              }}
+              style={{ color: 'var(--color-text-tertiary)' }}
             />
           </span>
         </Tooltip>
         <Tooltip title="新建文件夹">
           <Button
+            type="text"
             size="small"
             icon={<FolderAddOutlined />}
             aria-label="新建文件夹"
             title="新建文件夹"
             onClick={() => fileOps.setNewFolderVisible(true)}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </Tooltip>
         <Tooltip title="搜索文件">
           <Button
+            type="text"
             size="small"
             icon={<SearchOutlined />}
             aria-label="搜索文件"
@@ -671,7 +643,6 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             onClick={() => fileOps.setSearchVisible(!fileOps.searchVisible)}
             style={{
               background: fileOps.searchVisible ? 'color-mix(in srgb, var(--color-primary) 15%, transparent)' : 'transparent',
-              border: '1px solid var(--color-border)',
               color: fileOps.searchVisible ? 'var(--color-primary)' : 'var(--color-text-tertiary)',
             }}
           />
@@ -714,16 +685,13 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
             搜索
           </Button>
           <Button
+            type="text"
             size="small"
             icon={<CloseOutlined />}
             aria-label="关闭搜索"
             title="关闭搜索并清空结果"
             onClick={fileOps.clearSearch}
-            style={{
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-tertiary)',
-            }}
+            style={{ color: 'var(--color-text-tertiary)' }}
           />
         </div>
       )}

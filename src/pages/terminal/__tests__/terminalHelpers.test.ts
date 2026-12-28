@@ -17,6 +17,7 @@ import {
   readBufferLine,
   readTerminalContext,
   snippetContextOf,
+  terminalRowPlan,
   truncateChars,
   visibleSessionsKeyOf,
   type BufferReader,
@@ -308,6 +309,35 @@ describe('terminalHelpers · fitQuietly', () => {
     }
     expect(() => fitQuietly(addon as unknown as FitAddon)).not.toThrow()
     expect(addon.fit).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('terminalHelpers · terminalRowPlan', () => {
+  // 可用高度 = 父容器高 - 上下 padding；余量 = 可用高度 - 行数 × 行高；向上多算一行，超出的像素从顶部裁掉
+  it('有余量时多算一行，clip 等于多出来的像素', () => {
+    expect(terminalRowPlan(492, 28, 17)).toEqual({ rows: 29, clip: 1 }) // 29×17=493，超出 1
+    expect(terminalRowPlan(500, 29, 17)).toEqual({ rows: 30, clip: 10 }) // 30×17=510，超出 10
+  })
+
+  it('刚好整除时不多行、不裁', () => {
+    expect(terminalRowPlan(493, 29, 17)).toEqual({ rows: 29, clip: 0 })
+  })
+
+  it('小数行高的 clip 取整（CSS 位移像素对齐，避免亚像素文字模糊）', () => {
+    // 余量 2，向上加一行后 29×17.5=507.5，超出 15.5 → 16
+    expect(terminalRowPlan(492, 28, 17.5)).toEqual({ rows: 29, clip: 16 })
+  })
+
+  it('余量不到半个像素当作刚好整除', () => {
+    expect(terminalRowPlan(490.4, 28, 17.5)).toEqual({ rows: 28, clip: 0 })
+  })
+
+  it('尺寸异常（余量为负 / 超出一行 / 非法值 / 行数为 0）时不动', () => {
+    expect(terminalRowPlan(500, 30, 17)).toEqual({ rows: 30, clip: 0 }) // 行数比可用高度能放下的还多
+    expect(terminalRowPlan(492, 28, 15)).toEqual({ rows: 28, clip: 0 }) // 余量 72 ≥ 一行，说明尺寸还没稳定
+    expect(terminalRowPlan(500, 0, 17)).toEqual({ rows: 0, clip: 0 })
+    expect(terminalRowPlan(500, 28, 0)).toEqual({ rows: 28, clip: 0 })
+    expect(terminalRowPlan(Number.NaN, 28, 17)).toEqual({ rows: 28, clip: 0 })
   })
 })
 

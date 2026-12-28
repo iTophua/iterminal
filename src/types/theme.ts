@@ -409,6 +409,8 @@ export interface TerminalThemeColors {
   brightMagenta: string
   brightCyan: string
   brightWhite: string
+  /** 16-255 号色（xterm 的 extendedAnsi），由主题调色板派生，让 256 色 TUI 程序也跟随主题 */
+  extendedAnsi?: string[]
 }
 
 // ============================================================================

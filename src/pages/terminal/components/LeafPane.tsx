@@ -223,14 +223,14 @@ export const LeafPane = React.memo(function LeafPane({
           // 上下留白不放在这个容器上，而是放在它里面的 .xterm 上（global.css 的 .term-inner .xterm）：
           // FitAddon 算行数时只扣终端元素自己的 padding，容器带上下 padding 会让它多算，最后一行被裁掉。
           // 左右留白留在容器上（列数与改动前一致）：算列数时 FitAddon 会从容器总宽里预留 overviewRuler 的宽度
-          // （useTerminalInit 设为 6px），只要左 padding 不超过这个预留，文字就不会越过容器的裁切边；
+          // （useTerminalInit 设为 8px），只要左 padding 不超过这个预留，文字就不会越过容器的裁切边；
           // 把左右留白也挪到 .xterm 上则几乎所有宽度都少一列
           className="term-inner"
           style={{
             height: '100%',
             background: 'var(--color-bg-container)',
             overflow: 'hidden',
-            padding: '0 4px',
+            padding: '0 8px',
           }}
           onContextMenu={(e) => onContextMenu(e, `${connectionId}_${s.id}`)}
           onClick={() => setActiveSessionInPane(connectionId, pane.id, s.id)}
@@ -287,7 +287,7 @@ export const LeafPane = React.memo(function LeafPane({
         <div
           style={{
             position: 'absolute',
-            background: 'rgba(0, 185, 107, 0.3)',
+            background: 'color-mix(in srgb, var(--color-primary) 30%, transparent)',
             border: '2px dashed var(--color-primary)',
             zIndex: 10,
             pointerEvents: 'none',

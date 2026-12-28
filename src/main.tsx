@@ -75,7 +75,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
               padding: '8px 24px',
               borderRadius: 6,
               border: 'none',
-              background: 'var(--color-primary, #00b96b)',
+              background: 'var(--color-primary, #2fd39b)',
               color: 'var(--color-text-inverse, #fff)',
               fontSize: 14,
               cursor: 'pointer',

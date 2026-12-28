@@ -209,7 +209,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const ghostEnginesRef = useRef<{ [key: string]: GhostTextEngine }>({})
   const ghostTextElementsRef = useRef<{ [key: string]: HTMLDivElement | null }>({})
   // 缓存终端单元格尺寸和偏移，避免每次按键都调用 getBoundingClientRect（触发强制重排）
-  const cellMetricsCacheRef = useRef<{ [key: string]: { cellWidth: number; cellHeight: number; offsetX: number; screenOffsetTop: number; cols: number; rows: number } }>({})
+  const cellMetricsCacheRef = useRef<{ [key: string]: { cellWidth: number; cellHeight: number; offsetX: number; screenOffsetTop: number; cols: number; rows: number; topClip: string } }>({})
   const commandTrackersRef = useRef<{ [key: string]: CommandTracker }>({})
   const initializingTimeoutRef = useRef<{ [key: string]: ReturnType<typeof setTimeout> }>({})
   const xtermDomRefs = useRef<{ [key: string]: { screen: HTMLElement | null } }>({})
@@ -301,13 +301,15 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
 
       // 使用缓存的单元格尺寸，仅在首次测量或尺寸变化时重新计算
       // 避免每次按键都调用 getBoundingClientRect（强制同步重排）
+      // 顶部裁切（--xterm-top-clip）会把整块屏幕上移，行数不变时 screenOffsetTop 也会变，所以一并比对
       const cached = cellMetricsCacheRef.current[key]
+      const topClip = term.element?.style.getPropertyValue('--xterm-top-clip') ?? ''
       let cellWidth: number
       let cellHeight: number
       let offsetX: number
       let screenOffsetTop: number
 
-      if (cached && cached.cols === term.cols && cached.rows === term.rows) {
+      if (cached && cached.cols === term.cols && cached.rows === term.rows && cached.topClip === topClip) {
         cellWidth = cached.cellWidth
         cellHeight = cached.cellHeight
         offsetX = cached.offsetX
@@ -344,6 +346,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
           screenOffsetTop,
           cols: term.cols,
           rows: term.rows,
+          topClip,
         }
       }
 

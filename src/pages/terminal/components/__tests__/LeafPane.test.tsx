@@ -77,9 +77,9 @@ describe('LeafPane · 终端容器的留白', () => {
     expect(container.style.overflow).toBe('hidden')
   })
 
-  it('左右仍由容器留白（列数与改动前一致）', () => {
+  it('左右仍由容器留白（与 overviewRuler 的 8px 右侧预留对称）', () => {
     const container = renderPane()
-    expect(parseFloat(container.style.paddingLeft)).toBe(4)
-    expect(parseFloat(container.style.paddingRight)).toBe(4)
+    expect(parseFloat(container.style.paddingLeft)).toBe(8)
+    expect(parseFloat(container.style.paddingRight)).toBe(8)
   })
 })

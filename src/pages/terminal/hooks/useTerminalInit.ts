@@ -17,7 +17,7 @@ import { applyXtermImePatch } from '../../../utils/xtermImePatch'
 import { isAlternateBuffer } from '../../../utils/xtermMetrics'
 import type { CockpitDrawerTab } from '../layouts/cockpit/ToolDrawer'
 import { listenShellOutput } from '../shellOutput'
-import { captureCommandOutput, cursorBufferLine, fitQuietly, noteCommandStart } from '../terminalHelpers'
+import { captureCommandOutput, cursorBufferLine, fitQuietly, noteCommandStart, syncTerminalTopClip } from '../terminalHelpers'
 import { invoke } from '@tauri-apps/api/core'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
@@ -308,9 +308,9 @@ export function useTerminalInit({
             // 程序接管鼠标（vim / less / tmux 开了鼠标模式）时，按住 ⌥ 拖动仍然走普通选中。
             // 不开的话 ⌥+点击会被当成鼠标事件发给程序，这些程序里就没法用鼠标选文字
             macOptionClickForcesSelection: true,
-            // fit 插件把这个宽度当作右侧预留、从可用宽度里扣掉（不设时：有回滚缓冲的话默认 14px，scrollback 为 0 时不预留）。与驾驶舱左侧 padding
-            // （cockpit.css 的 .ck-term-inner .xterm）相同，文本区左右对称；经典布局容器的左 padding 不能超过它（见 LeafPane）
-            overviewRuler: { width: 6 },
+            // fit 插件把这个宽度当作右侧预留、从可用宽度里扣掉（不设时：有回滚缓冲的话默认 14px，scrollback 为 0 时不预留）。与两套布局左侧的 8px padding
+            // （经典容器 .term-inner、驾驶舱 cockpit.css 的 .ck-term-inner .xterm）相同，文本区左右对称
+            overviewRuler: { width: 8 },
           })
 
           const fitAddon = new FitAddon()
@@ -658,6 +658,13 @@ export function useTerminalInit({
             useTerminalActivityStore.getState().setBottomGap(key, bottomGapOf(terminal))
             // 视口滚离底部时提示要隐藏，滚回底部后按光标位置重画
             scheduleGhostRender(key)
+            // 滚动可能让最底下一行变成/不再是内容行，重新判断顶部裁切
+            syncTerminalTopClip(terminal)
+          })
+
+          // 输出解析完（含清屏、换行滚屏、光标移动等）后按屏上最底下一行是否有内容决定顶部是否裁切
+          terminal.onWriteParsed(() => {
+            syncTerminalTopClip(terminal)
           })
 
           // xterm 6 没有焦点事件：监听它那个接收键盘输入的 textarea
@@ -668,9 +675,11 @@ export function useTerminalInit({
           // 缓冲区切换（normal <-> alternate）：进入 vi/nano/less/tmux 等全屏程序时
           // 主动清掉残留的 ghost 状态，避免提示浮层在编辑器/分页器里错位显示；
           // 回到 normal 时也重置输入起点，因为光标位置已变。
-          // 返回的 disposable 由 terminal.dispose() 统一释放，无需手动管理。
+          // 备用屏与正常屏的行数策略不同（正常屏会把整数行余量多做一行从顶部裁掉，备用屏保持整行），
+          // 切换时重新适配一次尺寸。返回的 disposable 由 terminal.dispose() 统一释放，无需手动管理。
           terminal.buffer.onBufferChange(() => {
             clearGhostText(key)
+            fitQuietly(fitAddon)
           })
 
           terminalInstances.current[key] = terminal

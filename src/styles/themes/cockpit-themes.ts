@@ -1,4 +1,5 @@
 import { primaryDerivedVariables, readableOn, type ThemeDefinition } from './app-themes'
+import { withExtendedPalette } from './terminal-themes'
 import type { CockpitThemeName } from '../../stores/terminalStore'
 import type { TerminalThemeColors, ThemeVariableSet } from '../../types/theme'
 
@@ -29,7 +30,7 @@ export interface CockpitTheme {
 function termColors(base: {
   fg: string; bg: string; cursor: string; green: string; blue: string; amber: string; red: string
 }): TerminalThemeColors {
-  return {
+  return withExtendedPalette({
     foreground: base.fg,
     background: base.bg,
     cursor: base.cursor,
@@ -51,7 +52,7 @@ function termColors(base: {
     brightMagenta: '#E2A6FF',
     brightCyan: '#A6E8FF',
     brightWhite: '#FFFFFF',
-  }
+  }, true)
 }
 
 /**

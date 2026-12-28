@@ -3,8 +3,10 @@
  * 需要 hook 或组件上下文的逻辑请留在 Terminal.tsx / hooks 里。
  */
 import type { FitAddon } from '@xterm/addon-fit'
+import type { Terminal as XTerm } from '@xterm/xterm'
 import type { SplitPane, ConnectedConnection } from '../../stores/terminalStore'
 import { getVisibleSessions } from '../../utils/paneUtils'
+import { getXtermCellMetrics } from '../../utils/xtermMetrics'
 import { renderSnippet, type RenderedSnippet } from '../../utils/snippetVariables'
 import type { TerminalContext } from '../../services/ai'
 import type { Connection } from '../../types/shared'
@@ -144,13 +146,20 @@ export type ShellOutputPayload = string | { eof: true }
  * 尺寸就停在那里，与准确值至多相差一列。
  * 尺寸已经正确时，中间那次 fit() 不会 resize。
  *
- * 前提：终端上下的留白放在 .xterm 元素上（.term-inner .xterm / .ck-term-inner .xterm），不要放在它的父容器上。
+ * 前提：终端底部留白放在 .xterm 元素上（.term-inner .xterm / .ck-term-inner .xterm），不要放在它的父容器上。
  * FitAddon 读父容器的 computed height（box-sizing: border-box 下含 padding），却只减 .xterm 自己的 padding；
- * 上下留白放在容器上时它会多算行数，填满后最后一行被容器的 overflow: hidden 裁掉一部分。
+ * 留白放在容器上时它会多算行数，填满后最后一行被容器的 overflow: hidden 裁掉一部分。
+ *
+ * 行数方面会按 terminalRowPlan 多做一行、把整数行余量从顶部裁掉（见那里注释），所以 fit 完再套一次
+ * applyRowPlan；裁切用 CSS 变量 --xterm-top-clip 控制。
  */
 export function fitQuietly(addon: FitAddon | undefined): void {
   if (!addon) return
   try {
+    const term = terminalOf(addon)
+    const element = term?.element
+    // 先清零上次的顶部裁切，按完整高度重新算行数（FitAddon 读父容器高度与 .xterm padding，不受裁切影响）
+    element?.style.setProperty('--xterm-top-clip', '0px')
     addon.fit()
     const seen = new Set<string>()
     for (let round = 0; round < 3; round++) {
@@ -163,9 +172,82 @@ export function fitQuietly(addon: FitAddon | undefined): void {
       const settled = addon.proposeDimensions()
       if (!settled || (settled.cols === proposed.cols && settled.rows === proposed.rows)) break
     }
+    if (term && element) applyRowPlan(term, element)
   } catch {
     // 终端尚未挂载或容器尺寸为 0：没有可适配的尺寸，跳过
   }
+}
+
+export interface TerminalRowPlan {
+  /** 目标行数（向上多算了一行时为原行数 + 1） */
+  rows: number
+  /** 需要从顶部裁掉（整体上移）的整数像素；0 表示刚好整除、不需要裁 */
+  clip: number
+}
+
+/**
+ * 整数行余量处理：FitAddon 只能放整数行，最后一行和容器底部之间会剩下 0～(行高-1)px 的余量，
+ * 加上底部留白就是底部工具栏上方那一大截空白。这里把行数向上多算一行，超出的部分从顶部裁掉
+ * （配合 CSS 的 height / translateY 与父容器 overflow: hidden）：底部紧贴固定留白、工具栏不变，
+ * 顶部被裁掉的是最老的一行——终端本来就能滚动，少掉这点也比底部悬一大块空白好。
+ * 真正是否裁切由 syncTerminalTopClip 按屏上内容决定：空屏或内容没铺满时留在下方空行里，不会切到第一行。
+ *
+ * @param availableHeight 父容器高度减掉上下 padding 后的可用高度
+ * @param rows            FitAddon 算出的整数行数
+ * @param cellHeight      xterm 单元格高度（CSS 像素）
+ */
+export function terminalRowPlan(availableHeight: number, rows: number, cellHeight: number): TerminalRowPlan {
+  if (![availableHeight, rows, cellHeight].every(Number.isFinite) || rows <= 0 || cellHeight <= 0) {
+    return { rows, clip: 0 }
+  }
+  const leftover = availableHeight - rows * cellHeight
+  // 不到半个像素当刚好整除；负值或超出一行说明尺寸还没稳定（刚改字号还没重新量），不处理
+  if (leftover <= 0.5 || leftover >= cellHeight) return { rows, clip: 0 }
+  const target = rows + 1
+  const clip = Math.round(target * cellHeight - availableHeight)
+  return { rows: target, clip: Math.max(0, clip) }
+}
+
+/** 按当前屏幕内容决定要不要启用顶部裁切：正常屏最底下一行有内容时裁（余量藏到顶部），否则不裁 */
+export function syncTerminalTopClip(term: XTerm): void {
+  const element = term.element
+  if (!element) return
+  const maxClip = Number(element.dataset.topClip || '0')
+  let clip = 0
+  if (maxClip > 0) {
+    const buf = term.buffer.active
+    if (buf.type === 'normal') {
+      const bottom = buf.getLine(buf.viewportY + term.rows - 1)
+      if (bottom && bottom.translateToString(true).trim().length > 0) clip = maxClip
+    }
+  }
+  const value = `${clip}px`
+  if (element.style.getPropertyValue('--xterm-top-clip') !== value) {
+    element.style.setProperty('--xterm-top-clip', value)
+  }
+}
+
+/** FitAddon 没把终端实例暴露在类型里；对齐行位置时读内部字段，取不到就跳过 */
+function terminalOf(addon: FitAddon): XTerm | undefined {
+  const term = (addon as unknown as { _terminal?: XTerm })._terminal
+  return term?.element ? term : undefined
+}
+
+function applyRowPlan(term: XTerm, element: HTMLElement): void {
+  const parent = element.parentElement
+  const metrics = getXtermCellMetrics(term)
+  if (!parent || !metrics) return
+  // 与 FitAddon 的取值方式一致：父容器 computed height 与 .xterm 自己的 padding 都用 parseInt
+  const parentHeight = parseInt(window.getComputedStyle(parent).height)
+  const style = window.getComputedStyle(element)
+  const available = parentHeight - parseInt(style.paddingTop) - parseInt(style.paddingBottom)
+  // 备用屏（vim / less / tmux 等全屏程序）不裁顶部：保持 FitAddon 的整行数，避免切掉程序自己的顶栏
+  const plan = term.buffer.active.type === 'normal'
+    ? terminalRowPlan(available, term.rows, metrics.cellHeight)
+    : { rows: term.rows, clip: 0 }
+  if (plan.rows !== term.rows) term.resize(term.cols, plan.rows)
+  element.dataset.topClip = String(plan.clip)
+  syncTerminalTopClip(term)
 }
 
 /** 分屏树的结构键：只由 pane id 与嵌套关系决定（不含会话数），用作 Group 的 React key */
