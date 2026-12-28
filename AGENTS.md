@@ -553,7 +553,7 @@ cd src-tauri && cargo test --lib
   正式构建里被环境变量关掉时标准错误会有一行日志
 - Shell 输出通过 Events 推送，事件名格式 `shell-output-{shellId}`
 - 关闭会话时需调用 `unlisten()` 取消事件订阅
-- CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（Lint + 类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu、macOS，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub；发版在 `release.yml`，打 tag 触发
+- CI 在 `.github/workflows/ci.yml`：push 到 main 时跑前端（Lint + 类型检查 + 测试 + 构建）和 Rust 测试（Ubuntu，含 MCP 契约测试），最先校验 `license.rs` 是 Free stub。**macOS 的 Rust 测试只在 PR、每日定时（UTC 12:00）和手动触发时跑**，推到 main 和被发版调用（release.yml 传 `skipMacos: true`）时跳过——GitHub 托管的 macOS runner 容量紧张，多发一次 job 就多一次排队超时的机会（2026-12-28 发 v0.1.6 时重试了 4 次才排到）；发版的 macOS 构建本身在 macOS 上编译全部代码。发版在 `release.yml`，打 tag 触发
 - 测试覆盖: 前端 vitest（组件/单测，`pnpm test:run`），后端 `cargo test --lib`；浏览器 E2E 已移除（旧套件 mock 掉 Tauri 且长期失修，不再作为门禁）
 - russh 使用原生 async/await；rmcp 使用 edition 2024，需要 Rust 1.85+；`app_instance.rs` 用标准库文件锁 `File::try_lock`，需要 Rust 1.89+（以 1.89 为准）
 - License 系统: 免费版 3 连接限制，付费版无限连接

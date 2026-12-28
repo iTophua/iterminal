@@ -1,9 +1,10 @@
 name: CI
 
-# 推到 main、提 PR 或手动触发时跑一遍类型检查、测试和构建。
+# 推到 main、提 PR、手动触发或每日定时时跑一遍类型检查、测试和构建。
 # 打 v* tag 时由 release.yml 以 workflow_call 复用本 workflow 做发版门禁：
 # CI 不过，release.yml 的 build 不会开始。本 workflow 不再直接监听 tag，
 # 避免同一个 tag 上重复跑两遍。
+# macOS 的 Rust 测试只在 PR、定时和手动触发时跑，见 rust job 的 if。
 
 on:
   push:
@@ -11,14 +12,25 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+  # 每天 UTC 12:00（北京 20:00、太平洋时间 04:00，GitHub 负载低、macOS runner 好排）：
+  # main 上的 macOS 回归。推到 main 时不再跑 macOS 测试，靠这里兜底
+  schedule:
+    - cron: '0 12 * * *'
   workflow_call:
+    inputs:
+      # 跳过 macOS 的 Rust 测试。发版门禁传 true：macOS 构建本身就在 macOS 上编译全部代码，
+      # 门禁里再要一次 macOS runner 只会和它抢机器（托管 macOS runner 容量紧张时排 15 分钟拿不到就被取消）
+      skipMacos:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
-# 同一分支来了新提交就取消还在跑的旧一轮
+# 同一分支来了新提交就取消还在跑的旧一轮；每日定时单独一组，不和推送到 main 的那一轮互相取消
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -60,10 +72,15 @@ jobs:
   rust:
     name: Rust 测试（${{ matrix.os }}）
     runs-on: ${{ matrix.os }}
+    # macOS 测试只在 PR、每日定时和手动触发时跑；推到 main 和被发版调用时跳过（跳过的 job 按成功计）。
+    # 原因：GitHub 托管的 macOS runner 容量紧张——发 v0.1.6 那天（2026-12-28）排队 15 分钟拿不到 runner
+    # 就被平台取消，重试 4 次才排到，而同一天每次推 main 起的 CI 里也各有一个 macOS job 在抢同一个池子。
+    # 发版门禁由 release.yml 传 skipMacos: true（手动触发发版时事件名不是 push，光看事件名区分不出来）
+    if: matrix.os != 'macos-latest' || (github.event_name != 'push' && !inputs.skipMacos)
     strategy:
       fail-fast: false
       matrix:
-        # macOS 一并跑：窗口主题等代码只在 macos 下参与编译
+        # macOS 一并跑：窗口主题等代码只在 macos 下参与编译（什么时候跑见上面的 if）
         os: [ubuntu-22.04, macos-latest]
     steps:
       - uses: actions/checkout@v5
