@@ -488,7 +488,8 @@ const LOG_TIME_RE = /^(\s*(?:[A-Za-z0-9_.-]+\s+\|\s*)?)(\d{4}-\d{2}-\d{2}[T ]\d{
 
 const LOG_LEVEL_WORD = '(?:TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL|PANIC)'
 const LOG_LEVEL_BRACKET_RE = new RegExp(`\\[(${LOG_LEVEL_WORD})\\]`, 'i')
-const LOG_LEVEL_BARE_RE = new RegExp(`\\b(${LOG_LEVEL_WORD})\\b`)
+// 裸级别词要求前后是空白 / 冒号 / 行尾：不把 URL、路径、主机名里的 INFO、ERROR 当成级别
+const LOG_LEVEL_BARE_RE = new RegExp(`(?:^|\\s)(${LOG_LEVEL_WORD})(?=\\s|:|$)`)
 const LOG_LEVEL_KV_RE = new RegExp(
   `(?:"(?:level|severity)"\\s*:\\s*"(${LOG_LEVEL_WORD})"|\\b(?:level|severity)=(${LOG_LEVEL_WORD})\\b)`,
   'i',
@@ -515,7 +516,10 @@ function logLineSpans(line: string): Span[] {
   const bm = LOG_LEVEL_BRACKET_RE.exec(rest)
   if (bm) candidates.push({ start: bm.index + 1, end: bm.index + 1 + bm[1].length, word: bm[1] })
   const bare = LOG_LEVEL_BARE_RE.exec(rest)
-  if (bare) candidates.push({ start: bare.index, end: bare.index + bare[1].length, word: bare[1] })
+  if (bare) {
+    const wordStart = bare.index + bare[0].length - bare[1].length
+    candidates.push({ start: wordStart, end: wordStart + bare[1].length, word: bare[1] })
+  }
   const kv = LOG_LEVEL_KV_RE.exec(rest)
   if (kv) {
     const word = kv[1] ?? kv[2]

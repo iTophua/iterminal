@@ -179,6 +179,14 @@ describe('日志级别语义着色', () => {
     const text = '2026-12-28 10:00:08 ls -la /tmp\r\n'
     expect(semantic(text)).toBe(text)
   })
+
+  it('URL、路径、主机名里的 INFO / ERROR 不算日志级别', () => {
+    const semantic = (text: string) => colorizeDockerTables([{ text, isAnsi: false }], createTableHighlightState()).map(p => p.text).join('')
+    const text = '2026-12-28 10:00:08 GET /api/INFO 200\r\n' +
+      '2026-12-28 10:00:09 ls -la /tmp/ERROR.log\r\n' +
+      'Dec 28 10:00:10 INFO-PROD app[1]: ready\r\n'
+    expect(semantic(text)).toBe(text)
+  })
 })
 
 describe('不误伤普通输出', () => {

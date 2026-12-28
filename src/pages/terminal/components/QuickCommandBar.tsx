@@ -254,6 +254,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
             : { minHeight: collapsed ? 22 : 30 }),
           overflow: hidden ? 'hidden' : 'visible',
           opacity: hidden ? 0 : 1,
+          visibility: hidden ? 'hidden' : 'visible',
           pointerEvents: hidden ? 'none' : undefined,
           transition: 'opacity 0.14s ease',
         }}
