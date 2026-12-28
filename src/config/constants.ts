@@ -75,6 +75,7 @@ export const STORAGE_KEYS = {
   TRANSFER_RETENTION: 'iterminal_transfer_retention',
   MCP_ENABLED: 'iterminal_mcp_enabled',
   AUTO_HIDE_TOOLBAR: 'iterminal_auto_hide_toolbar',
+  RIGHT_SIDEBAR_AUTO_HIDE: 'iterminal_right_sidebar_auto_hide',
 } as const
 
 // 保留时间配置

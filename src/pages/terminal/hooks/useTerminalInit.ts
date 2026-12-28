@@ -43,6 +43,7 @@ export interface TerminalInitDeps {
   terminalInstances: React.RefObject<{ [key: string]: XTerm; }>
   terminalRefs: React.RefObject<{ [key: string]: HTMLDivElement | null; }>
   ghostTextElementsRef: React.RefObject<{ [key: string]: HTMLDivElement | null; }>
+  commandHighlightElementsRef: React.RefObject<{ [key: string]: HTMLDivElement | null; }>
   resizeObserversRef: React.RefObject<{ [key: string]: ResizeObserver; }>
   fitAddons: React.RefObject<{ [key: string]: FitAddon; }>
   cellMetricsCacheRef: React.RefObject<{ [key: string]: { cellWidth: number; cellHeight: number; offsetX: number; screenOffsetTop: number; cols: number; rows: number; }; }>
@@ -100,6 +101,7 @@ export function useTerminalInit({
   terminalInstances,
   terminalRefs,
   ghostTextElementsRef,
+  commandHighlightElementsRef,
   resizeObserversRef,
   fitAddons,
   cellMetricsCacheRef,
@@ -199,10 +201,14 @@ export function useTerminalInit({
             existingContainer.innerHTML = ''
             existingContainer.appendChild(term.element)
             
-            // 恢复 GhostTextOverlay
+            // 恢复 GhostTextOverlay 与命令行输入着色浮层
             const ghostOverlayElement = ghostTextElementsRef.current[key]
             if (ghostOverlayElement) {
               existingContainer.appendChild(ghostOverlayElement)
+            }
+            const commandHighlightElement = commandHighlightElementsRef.current[key]
+            if (commandHighlightElement) {
+              existingContainer.appendChild(commandHighlightElement)
             }
             
             // 恢复 ResizeObserver
@@ -451,6 +457,21 @@ export function useTerminalInit({
           if (ghostOverlayElement) {
             container.appendChild(ghostOverlayElement)
           }
+          // 命令行输入着色浮层：位置/样式由 Terminal 的 renderGhostText 每帧更新，这里只负责建节点挂进容器
+          const commandHighlightElement = document.createElement('div')
+          commandHighlightElement.className = 'command-highlight-overlay'
+          commandHighlightElement.setAttribute('aria-hidden', 'true')
+          commandHighlightElement.style.position = 'absolute'
+          commandHighlightElement.style.top = '0px'
+          commandHighlightElement.style.left = '0px'
+          commandHighlightElement.style.pointerEvents = 'none'
+          commandHighlightElement.style.zIndex = '999'
+          commandHighlightElement.style.whiteSpace = 'pre'
+          commandHighlightElement.style.display = 'none'
+          commandHighlightElement.style.overflow = 'visible'
+          commandHighlightElement.style.transform = 'translateY(-0.02em)'
+          container.appendChild(commandHighlightElement)
+          commandHighlightElementsRef.current[key] = commandHighlightElement
 
           const textarea = terminal.element?.querySelector('textarea')
           if (textarea) {

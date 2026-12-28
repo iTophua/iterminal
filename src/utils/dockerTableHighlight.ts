@@ -1,9 +1,11 @@
 /**
- * docker ps / docker compose ps 表格着色。
+ * 命令输出语义着色（不再局限于 docker）：
+ * - docker ps / docker compose ps 表格：STATUS 列按状态上色、容器名加粗
+ * - kubectl get 表格：STATUS / READY / IP 列按状态上色、资源名加粗
+ * - git status / systemctl status / npm、pnpm 日志：按行内语义着色
  *
- * 输出进 xterm 之前，认出表头，给后面每一行的 STATUS 列按状态上色、容器名加粗上色。
- * 完全在终端这一侧做，不改服务器上的任何东西；表格格式对不上（--format 不带表头、表头被管道滤掉）就什么都不做。
- * 状态列上色后不再过关键字规则，否则「Exited (0)」会被通用的 EXITED 规则标成红色。
+ * 输出进 xterm 之前处理，完全在终端这一侧做，不改服务器上的任何东西；格式对不上就什么都不做。
+ * 已上色的片段会锁住，不再过关键字规则，否则「Exited (0)」会被通用的 EXITED 规则标成红色。
  */
 
 /** 输出块按 ANSI 序列切开后的片段：纯文本与控制码交替，控制码原样保留 */
@@ -14,7 +16,7 @@ export interface ChunkPart {
   locked?: boolean
 }
 
-type TableKind = 'docker' | 'compose'
+type TableKind = 'docker' | 'compose' | 'kubectl'
 
 interface HeaderSpec {
   kind: TableKind
@@ -63,6 +65,7 @@ const SGR = {
   yellow: '\x1b[33m',
   yellowBold: '\x1b[1;33m',
   name: '\x1b[1;34m',
+  cyan: '\x1b[36m',
   dim: '\x1b[2m',
 } as const
 
@@ -146,7 +149,30 @@ export function parseTableHeader(line: string): DockerTable | null {
     const matched = matchColumns(atoms, spec, tabular)
     if (matched) return { kind: spec.kind, tabular, offsets: matched.offsets, order: matched.order }
   }
+  if (!tabular) {
+    const kubectl = parseKubectlTable(line)
+    if (kubectl) return kubectl
+  }
   return null
+}
+
+/**
+ * kubectl get 系列表头：首列 NAME、含 AGE，且有 STATUS 或 READY 列。
+ * 列数随资源类型变化（pods 有 STATUS，deploy 只有 READY/UP-TO-DATE/AVAILABLE），按表头自己给的位置定位。
+ */
+function parseKubectlTable(line: string): DockerTable | null {
+  const atoms: Atom[] = []
+  for (const m of line.matchAll(/\S+/g)) atoms.push({ text: m[0], at: m.index ?? 0 })
+  if (atoms.length < 3 || atoms[0].text !== 'NAME') return null
+  if (!atoms.some(a => a.text === 'AGE')) return null
+  if (!atoms.some(a => a.text === 'STATUS' || a.text === 'READY')) return null
+  const offsets: Record<string, number> = {}
+  const order: string[] = []
+  for (const a of atoms) {
+    order.push(a.text)
+    if (offsets[a.text] === undefined) offsets[a.text] = a.at
+  }
+  return { kind: 'kubectl', tabular: false, offsets, order }
 }
 
 /**
@@ -181,6 +207,80 @@ export function dockerStatusStyle(status: string): string | null {
   }
 }
 
+/**
+ * kubectl STATUS 列 / 节点状态 → SGR
+ * 运行/完成/就绪绿色，过渡中黄色，失败红色
+ */
+export function kubectlStatusStyle(status: string): string | null {
+  const s = status.trim()
+  if (!s) return null
+  if (/^Init:\d+\/\d+/.test(s)) return SGR.yellow
+  if (/^Init:(Error|CrashLoopBackOff|ExitCode:\d+)/i.test(s)) return SGR.red
+  const head = (/^[A-Za-z]+(?:\s[A-Za-z]+)?/.exec(s)?.[0] ?? '').toLowerCase()
+  if (/^(running|completed|succeeded|bound|active|ready|available)\b/.test(head)) return SGR.green
+  if (/^(pending|containercreating|podinitializing|terminating|unknown|schedulingdisabled|schedulinggated|containerstatusunknown|notready|warning)\b/.test(head)) {
+    return head.startsWith('notready') ? SGR.red : SGR.yellow
+  }
+  if (/^(crashloopbackoff|error|imagepullbackoff|errimagepull|createcontainererror|createcontainerconfigerror|invalidimagename|oomkilled|evicted|failed|runcontainererror)/.test(head)) {
+    return SGR.red
+  }
+  return null
+}
+
+const KUBECTL_FALLBACK_STATUS_RE = /(?:^|\s{2,}|\t)(Init:\d+\/\d+|Init:[A-Za-z]+(?:LoopBackOff)?|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|ContainerCreating|PodInitializing|CreateContainerError|CreateContainerConfigError|RunContainerError|InvalidImageName|OOMKilled|Evicted|Terminating|Pending|Running|Completed|Succeeded|Failed|Error|Unknown|NotReady|Ready)(?=\s{2,}|\s*$)/
+
+function parseKubectlRow(line: string, table: DockerTable): Span[] | null {
+  const spans: Span[] = []
+  const order = table.order
+  const colEnd = (name: string): number => {
+    const idx = order.indexOf(name)
+    if (idx === -1) return line.length
+    for (let i = idx + 1; i < order.length; i++) {
+      const next = order[i]
+      if (next && table.offsets[next] !== undefined) return table.offsets[next]
+    }
+    return line.length
+  }
+  const nameRange = trimRange(line, table.offsets.NAME ?? 0, colEnd('NAME'))
+  if (nameRange.end <= nameRange.start) return null
+  spans.push({ ...nameRange, sgr: SGR.name })
+
+  const statusCol = table.offsets.STATUS
+  if (statusCol !== undefined) {
+    const range = trimRange(line, statusCol, colEnd('STATUS'))
+    const sgr = range.end > range.start ? kubectlStatusStyle(line.slice(range.start, range.end)) : null
+    if (sgr) {
+      spans.push({ ...range, sgr })
+    } else {
+      const m = KUBECTL_FALLBACK_STATUS_RE.exec(line)
+      if (m) {
+        const start = m.index + m[0].length - m[1].length
+        const fb = kubectlStatusStyle(m[1])
+        if (fb) spans.push({ start, end: start + m[1].length, sgr: fb })
+      }
+    }
+  }
+  const readyCol = table.offsets.READY
+  if (readyCol !== undefined) {
+    const range = trimRange(line, readyCol, colEnd('READY'))
+    const m = /^(\d+)\/(\d+)$/.exec(line.slice(range.start, range.end))
+    if (m) {
+      const ready = Number(m[1])
+      const total = Number(m[2])
+      const sgr = total > 0 && ready === total ? SGR.green : total === 0 ? SGR.dim : SGR.yellow
+      spans.push({ ...range, sgr })
+    }
+  }
+  const ipCol = table.offsets.IP
+  if (ipCol !== undefined) {
+    const range = trimRange(line, ipCol, colEnd('IP'))
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(line.slice(range.start, range.end))) {
+      spans.push({ ...range, sgr: SGR.cyan })
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start)
+}
+
 /** 行内要上色的片段，左闭右开 */
 interface Span {
   start: number
@@ -198,7 +298,11 @@ function nameColumn(kind: TableKind): string {
   return kind === 'docker' ? 'NAMES' : 'NAME'
 }
 
+const KUBECTL_NAME_RE = /^[A-Za-z0-9][\w./-]*(?=\s{2,})/
+const KUBECTL_NAME_ONLY_RE = /^[A-Za-z0-9][\w./-]*$/
+
 function isRowStart(line: string, table: DockerTable): boolean {
+  if (table.kind === 'kubectl') return KUBECTL_NAME_RE.test(line)
   const first = table.tabular ? line.split('\t', 1)[0] : line
   return table.kind === 'docker' ? DOCKER_ID_RE.test(first) : COMPOSE_NAME_RE.test(first)
 }
@@ -208,6 +312,10 @@ function isRowStart(line: string, table: DockerTable): boolean {
  * unknown = 太短还看不出来（比如输出块正好切在容器 ID 中间），这时不能据此结束表格。
  */
 function rowStartVerdict(line: string, table: DockerTable): 'yes' | 'no' | 'unknown' {
+  if (table.kind === 'kubectl') {
+    if (KUBECTL_NAME_RE.test(line)) return 'yes'
+    return KUBECTL_NAME_ONLY_RE.test(line) ? 'unknown' : 'no'
+  }
   if (table.tabular) {
     const first = line.split('\t', 1)[0]
     if (table.kind === 'docker') return DOCKER_ID_RE.test(first) ? 'yes' : /^[0-9a-f]+$/.test(first) ? 'unknown' : 'no'
@@ -240,6 +348,7 @@ function findStatusToken(line: string): Span | null {
 /** 解析表格的一行。返回 null 表示不是这张表的行（表格到此结束） */
 function parseRow(line: string, table: DockerTable): Span[] | null {
   if (!isRowStart(line, table)) return null
+  if (table.kind === 'kubectl') return parseKubectlRow(line, table)
   const spans: Span[] = []
 
   if (table.tabular) {
@@ -288,6 +397,100 @@ function pushText(parts: ChunkPart[], line: string, from: number, to: number, le
 }
 
 /**
+ * git status / systemctl status / npm、pnpm 日志：不用记块状态，整行按语义给几段上色。
+ * 不是这些输出时返回空数组，什么都不改。
+ */
+export function semanticLineSpans(line: string): Span[] {
+  const spans: Span[] = []
+
+  // ── git status ──
+  let m = /^On branch (\S+)/.exec(line)
+  if (m) {
+    spans.push({ start: m.index + 10, end: m.index + 10 + m[1].length, sgr: SGR.cyan })
+    return spans
+  }
+  if (/^Your branch is up to date/.test(line)) {
+    const at = line.indexOf('up to date')
+    spans.push({ start: at, end: at + 'up to date'.length, sgr: SGR.green })
+  } else if (/^Your branch is (ahead of|behind|diverged)/.test(line)) {
+    const m2 = /^Your branch is (ahead of|behind|diverged)/.exec(line)!
+    const at = m2.index + 15
+    spans.push({ start: at, end: at + m2[1].length, sgr: SGR.yellow })
+  }
+  if (/^Changes to be committed:/.test(line)) spans.push({ start: 0, end: line.length, sgr: SGR.green })
+  if (/^Changes not staged for commit:/.test(line)) spans.push({ start: 0, end: line.length, sgr: SGR.yellow })
+  if (/^Untracked files:/.test(line)) spans.push({ start: 0, end: line.length, sgr: SGR.red })
+  if (/^nothing to commit/.test(line) || /^no changes added to commit/.test(line)) spans.push({ start: 0, end: line.length, sgr: SGR.dim })
+  m = /^(\s+)(modified|deleted|new file|renamed|copied|typechange):(\s+)/.exec(line)
+  if (m) {
+    const sgr = m[2] === 'deleted' ? SGR.red
+      : m[2] === 'new file' ? SGR.green
+        : m[2] === 'renamed' || m[2] === 'copied' ? SGR.cyan
+          : SGR.yellow
+    spans.push({ start: m[1].length, end: m[1].length + m[2].length, sgr })
+  }
+
+  // ── systemctl status ──
+  m = /^(\s*Active:\s+)(active \(running\)|active \(exited\)|active \(waiting\)|inactive \(dead\)|failed|activating[^;]*|deactivating[^;]*|reloading[^;]*|maintenance[^;]*)/.exec(line)
+  if (m) {
+    const val = m[2]
+    const sgr = /^active \(running\)/.test(val) ? SGR.green
+      : /^failed/.test(val) ? SGR.red
+        : /^inactive/.test(val) ? SGR.dim
+          : SGR.yellow
+    spans.push({ start: m[1].length, end: m[1].length + val.length, sgr })
+  }
+  m = /^(\s*Loaded:\s+)(loaded \([^)]*\)|not-found|masked|bad-setting|error)/.exec(line)
+  if (m) {
+    const val = m[2]
+    const sgr = /^loaded/.test(val) ? SGR.green
+      : val === 'masked' ? SGR.yellow
+        : SGR.red
+    spans.push({ start: m[1].length, end: m[1].length + val.length, sgr })
+  }
+
+  // ── npm / pnpm 日志 ──
+  m = /^(\s*)(npm (?:ERR!|error)|npm (?:WARN|warn)|npm (?:notice|info))(?=\s|$)/.exec(line)
+  if (m) {
+    const sgr = /ERR!|error/.test(m[2]) ? SGR.red : /WARN|warn/.test(m[2]) ? SGR.yellowBold : SGR.cyan
+    spans.push({ start: m[1].length, end: m[1].length + m[2].length, sgr })
+  }
+  const pnpmErr = /(^|\s)(ERR_PNPM_[A-Z0-9_]+)/.exec(line)
+  if (pnpmErr) {
+    const start = pnpmErr.index + pnpmErr[1].length
+    spans.push({ start, end: start + pnpmErr[2].length, sgr: SGR.red })
+  }
+  m = /^(\s*)(added|removed|changed|audited)\s+\d+\s+packages?/.exec(line)
+  if (m) {
+    const sgr = m[2] === 'added' ? SGR.green : m[2] === 'audited' ? SGR.dim : SGR.yellow
+    spans.push({ start: m[1].length, end: line.length, sgr })
+  }
+  if (/^(Packages: \+\d+ -\d+)/.test(line) || /^Progress: /.test(line)) {
+    // pnpm 的“Packages: +1 -0”进度行：颜色交给前缀词，不整行乱标
+    const prefix = /^(Packages:|Progress:)/.exec(line)!
+    spans.push({ start: 0, end: prefix[1].length, sgr: SGR.cyan })
+  }
+  m = /^(Done in .+)$/.exec(line)
+  if (m) spans.push({ start: 0, end: line.length, sgr: SGR.dim })
+
+  return spans
+}
+
+/** 按 spans 拼出 ChunkPart；lead 是行首已经输出过的字符数，这部分不再输出、也不上色 */
+function buildParts(line: string, spans: Span[], lead: number): ChunkPart[] {
+  const parts: ChunkPart[] = []
+  let cursor = 0
+  for (const { start, end, sgr } of spans) {
+    if (start < cursor) continue
+    pushText(parts, line, cursor, start, lead, null)
+    pushText(parts, line, start, end, lead, sgr)
+    cursor = end
+  }
+  pushText(parts, line, cursor, line.length, lead, null)
+  return parts
+}
+
+/**
  * 处理一行（不含换行符）。lead 是行首已经输出过的字符数，这部分不再输出、也不上色。
  * complete 为 false 表示这是一块输出末尾的半行：只维护表格状态，不上色（着到一半、下一块才续上会断成两截）。
  */
@@ -307,6 +510,10 @@ function colorizeLine(line: string, lead: number, complete: boolean, state: Tabl
 
   if (!state.table) {
     state.table = parseTableHeader(line)
+    if (!state.table) {
+      const semantic = semanticLineSpans(line)
+      return semantic.length ? buildParts(line, semantic, lead) : plain
+    }
     return plain
   }
   if (trimmed === '') {
@@ -319,28 +526,25 @@ function colorizeLine(line: string, lead: number, complete: boolean, state: Tabl
   if (!spans) {
     // 不是这张表的行：表格结束。也可能紧接着另一张表（docker ps; docker compose ps）
     state.table = parseTableHeader(line)
+    if (!state.table) {
+      const semantic = semanticLineSpans(line)
+      return semantic.length ? buildParts(line, semantic, lead) : plain
+    }
     return plain
   }
 
-  const parts: ChunkPart[] = []
-  let cursor = 0
-  for (const { start, end, sgr } of spans) {
-    if (start < cursor) continue
-    pushText(parts, line, cursor, start, lead, null)
-    pushText(parts, line, start, end, lead, sgr)
-    cursor = end
-  }
-  pushText(parts, line, cursor, line.length, lead, null)
-  return parts
+  return buildParts(line, spans, lead)
 }
 
 /** 半行最多记这么多：一行 docker ps 再宽也用不到，被切开时才拼得回完整的一行 */
 const PENDING_MAX = 1024
 
-/** 这块文本里有没有可能藏着表头的开头（表头只会出现在行首） */
+// 语义高亮的行首标记：命中了才逐行拆，大段普通输出走快路径
+const SEMANTIC_HINT_RE = /(?:^|\n)\s*(?:NAME\s|CONTAINER ID|On branch |Your branch is |Changes to be committed|Changes not staged|Untracked files|modified:|deleted:|new file:|renamed:|Active:\s|Loaded:\s|npm (?:ERR!|error|WARN|warn|notice|info)|ERR_PNPM_|added \d+ packages?|removed \d+ packages?|changed \d+ packages?|audited \d+ packages?|Packages: |Done in \d)/
+
+/** 这块文本里有没有可能藏着表头或语义行（它们只会出现在行首） */
 function mayStartHeader(text: string): boolean {
-  return text.startsWith('CONTAINER ID') || text.startsWith('NAME')
-    || text.includes('\nCONTAINER ID') || text.includes('\nNAME')
+  return SEMANTIC_HINT_RE.test(text)
 }
 
 function rememberPending(state: TableHighlightState, tail: string): void {

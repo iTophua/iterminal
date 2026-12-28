@@ -280,6 +280,7 @@ export const LeafPane = React.memo(function LeafPane({
   return (
     <div
       ref={el => { if (el) paneRefs.current.set(`${connectionId}::${pane.id}`, el) }}
+      className="leaf-pane"
       style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--color-bg-container)', position: 'relative' }}
     >
       {/* 分屏高亮指示器 */}

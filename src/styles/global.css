@@ -885,6 +885,7 @@ body {
 .xterm-selection div {
   position: absolute;
   pointer-events: none;
+  border-radius: 2px;
 }
 
 /* 连接的颜色标记：浅色界面用深一档的颜色，深色界面和驾驶舱里用亮一档 */
@@ -1455,6 +1456,19 @@ body {
 
 .ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover::after {
   background: color-mix(in srgb, var(--color-primary) 30%, transparent);
+}
+
+/* 会话标签：非激活项文字变淡；失焦的分屏窗格（:not(:focus-within)）里的激活标签也淡化，一眼看出键盘输入在哪个窗格 */
+.ant-tabs-card.session-tabs > .ant-tabs-nav .ant-tabs-tab .ant-tabs-tab-btn {
+  color: var(--color-text-secondary);
+}
+
+.leaf-pane:not(:focus-within) .session-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--color-text-secondary) !important;
+}
+
+.leaf-pane:not(:focus-within) .session-tabs > .ant-tabs-nav .ant-tabs-tab-active::after {
+  background: color-mix(in srgb, var(--color-primary) 35%, transparent);
 }
 
 /* 极简主题的卡片标签底色规则优先级更高，单独盖掉 */

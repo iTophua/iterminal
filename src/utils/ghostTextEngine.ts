@@ -235,6 +235,20 @@ export class GhostTextEngine {
   }
 
   /**
+   * 当前命令行（提示符之后、光标之前）的文本与起点，供命令行输入着色复用。
+   * 不处于可着色的可信状态（未确认回显、起点丢失、备用屏、滚离底部）时返回 null。
+   */
+  get commandLine(): { text: string; row: number; col: number } | null {
+    const buf = this.term.buffer.active
+    if (this.phase !== 'active' || !this.anchor || !this.confirmed || this.unanchored) return null
+    if (buf.type !== 'normal' || buf.viewportY !== buf.baseY) return null
+    if (!this.input) return null
+    const row = this.anchor.y - buf.baseY
+    if (row < 0 || row >= this.term.rows) return null
+    return { text: this.input, row, col: this.anchor.x }
+  }
+
+  /**
    * 按键到达、尚未发给 shell 时调用。只更新追踪状态，提示在随后的 sync() 里重算。
    */
   handleInput(data: string): GhostInputAction {

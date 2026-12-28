@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { getRecentConnections } from '../services/database'
 import { BUNDLED_FONT_FAMILY, withBundledFont } from '../utils/terminalFont'
+import { STORAGE_KEYS } from '../config/constants'
 import type { ConnectionColor } from '../types/shared'
 
 export interface Connection {
@@ -264,6 +265,8 @@ interface TerminalState {
   connectionsLoading: boolean
   // 侧边栏折叠状态
   sidebarCollapsed: boolean
+  // 经典布局右侧图标栏：默认靠边滑出（平时收起，鼠标移到右边缘时滑出）；关闭则始终显示
+  rightSidebarAutoHide: boolean
   // 输入广播：开启后，在一个终端的输入会同步发送到所有其它活跃终端
   broadcastEnabled: boolean
   // 文件管理面板显示状态（按连接ID）
@@ -336,6 +339,8 @@ interface TerminalState {
   // 获取当前激活的会话
   getActiveSession: () => Session | null
   setSidebarCollapsed: (collapsed: boolean) => void
+  // 设置右侧图标栏「靠边滑出」
+  setRightSidebarAutoHide: (autoHide: boolean) => void
   // 切换输入广播开关
   toggleBroadcast: () => void
   setBroadcastEnabled: (enabled: boolean) => void
@@ -522,6 +527,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   allConnections: [],
   connectionsLoading: true,
   sidebarCollapsed: false,
+  rightSidebarAutoHide: (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.RIGHT_SIDEBAR_AUTO_HIDE)
+      return raw === null ? true : raw === 'true'
+    } catch {
+      return true
+    }
+  })(),
   broadcastEnabled: false,
   fileManagerVisible: {},
   transferManagerVisible: {},
@@ -986,6 +999,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   setSidebarCollapsed: (collapsed: boolean) => {
     set({ sidebarCollapsed: collapsed })
+  },
+  setRightSidebarAutoHide: (autoHide: boolean) => {
+    set({ rightSidebarAutoHide: autoHide })
+    try {
+      localStorage.setItem(STORAGE_KEYS.RIGHT_SIDEBAR_AUTO_HIDE, String(autoHide))
+    } catch {
+      // ignore
+    }
   },
 
   toggleBroadcast: () => {

@@ -104,9 +104,9 @@ export default function HighlightRulesSettings() {
             }}
           >
             <div style={{ minWidth: 0, flex: 1 }}>
-              <Text style={{ fontSize: 13, color: 'var(--color-text)', display: 'block' }}>容器状态着色</Text>
+              <Text style={{ fontSize: 13, color: 'var(--color-text)', display: 'block' }}>命令输出语义着色</Text>
               <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 2, lineHeight: 1.5 }}>
-                docker ps / docker compose ps 的 STATUS 列按状态上色：运行中绿色、退出码非 0 红色、重启中黄色、正常停止变淡；容器名加粗
+                docker ps / kubectl get 表格按状态上色；git status、systemctl status、npm / pnpm 日志按语义着色（沿用终端 16 色调色板，随主题适配）
               </Text>
             </div>
             <Switch size="small" checked={dockerPs} onChange={handleToggleDockerPs} />

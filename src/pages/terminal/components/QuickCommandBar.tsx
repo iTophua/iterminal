@@ -171,12 +171,29 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
-          padding: collapsed ? '2px 8px' : '4px 8px',
-          minHeight: collapsed ? 22 : 32,
-          overflow: 'hidden',
+          justifyContent: 'center',
+          padding: '2px 8px',
+          minHeight: collapsed ? 22 : 30,
+          overflow: 'visible',
         }}
       >
+        {/* 悬浮胶囊：半透明毛玻璃底 + 圆角，居中浮在终端底部上方（占位高度不变，不遮住终端行） */}
+        <div
+          className="quick-command-pill"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: collapsed ? '1px 8px' : '1px 8px 1px 6px',
+            borderRadius: 999,
+            background: 'color-mix(in srgb, var(--color-bg-elevated) 82%, transparent)',
+            backdropFilter: 'blur(10px)',
+            boxShadow: 'var(--shadow-sm)',
+            maxWidth: '100%',
+            minWidth: 0,
+            overflow: 'hidden',
+          }}
+        >
         <Tooltip title={collapsed ? '展开快捷命令条' : '收起快捷命令条'}>
           <button
             type="button"
@@ -291,6 +308,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
             </div>
           </>
         )}
+        </div>
       </div>
 
       <Modal

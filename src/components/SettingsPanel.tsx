@@ -69,6 +69,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   const setCockpitTheme = useTerminalStore(state => state.setCockpitTheme)
   const cockpitFontSize = useTerminalStore(state => state.cockpitFontSize)
   const setCockpitFontSize = useTerminalStore(state => state.setCockpitFontSize)
+  const rightSidebarAutoHide = useTerminalStore(state => state.rightSidebarAutoHide)
+  const setRightSidebarAutoHide = useTerminalStore(state => state.setRightSidebarAutoHide)
 
   const appThemeMode = useThemeStore(state => state.appThemeMode)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
@@ -991,6 +993,20 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             <MoonOutlined /> 深色
           </Radio.Button>
         </Radio.Group>
+      </div>
+
+      <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div>
+          <Text style={{ color: 'var(--color-text-secondary)', display: 'block' }}>
+            右侧图标栏鼠标靠边才滑出
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+            开启后平时收起，鼠标移到窗口右边缘时滑出；关闭则始终显示（经典布局）
+          </Text>
+        </div>
+        <Switch checked={rightSidebarAutoHide} onChange={setRightSidebarAutoHide} />
       </div>
       </>
     </div>

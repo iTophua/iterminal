@@ -78,7 +78,7 @@ import { recordConnectionHistory } from '../services/database'
 import { connectSsh, toSSHConnection, HostKeyDeclinedError } from '../services/ssh'
 import { CommandTracker } from '../utils/shellOutputParser'
 import { type TerminalSearchResult } from '../utils/terminalSearch'
-import { xtermDisplayOptions } from '../utils/terminalOptions'
+import { xtermDisplayOptions, FONT_WEIGHT_VALUE, LETTER_SPACING_PX } from '../utils/terminalOptions'
 import { useTerminalActivityStore } from '../stores/terminalActivityStore'
 import { getXtermCellMetrics } from '../utils/xtermMetrics'
 import { GhostTextEngine, layoutGhostLines } from '../utils/ghostTextEngine'
@@ -86,6 +86,7 @@ import { cursorBackKeys } from '../utils/snippetVariables'
 import { createSessionLogger } from '../services/sessionLog'
 import type { SessionLogger } from '../utils/sessionLog'
 import { paintGhostText, hideGhostText as hideOverlayElement } from '../components/GhostTextOverlay'
+import { paintCommandLine, hideCommandLine, commandLineColors, BUILTIN_COMMANDS } from '../utils/commandLineHighlight'
 import type { Connection } from '../types/shared'
 import {
   activeSessionsKey,
@@ -178,6 +179,14 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const appTheme = useThemeStore(state => state.appTheme)
   const selectedTheme = useThemeStore(state => state.selectedTheme)
 
+  // 驾驶舱默认跟随应用主题：终端配色也走应用主题；选了专属预设主题时由预设的调色板接管
+  const currentThemeColors = useMemo(
+    () => (cockpitMode && cockpitTheme !== 'follow')
+      ? COCKPIT_THEMES[cockpitTheme].terminal
+      : getTerminalColorsForAppTheme(selectedTheme, appTheme),
+    [cockpitMode, cockpitTheme, selectedTheme, appTheme]
+  )
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -211,6 +220,8 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   // 命令提示（ghost text）：每个会话一个引擎，以屏幕为准追踪命令行（见 utils/ghostTextEngine.ts）
   const ghostEnginesRef = useRef<{ [key: string]: GhostTextEngine }>({})
   const ghostTextElementsRef = useRef<{ [key: string]: HTMLDivElement | null }>({})
+  // 命令行输入着色浮层（由 useTerminalInit 创建并挂进终端容器）
+  const commandHighlightElementsRef = useRef<{ [key: string]: HTMLDivElement | null }>({})
   // 缓存终端单元格尺寸和偏移，避免每次按键都调用 getBoundingClientRect（触发强制重排）
   const cellMetricsCacheRef = useRef<{ [key: string]: { cellWidth: number; cellHeight: number; offsetX: number; screenOffsetTop: number; cols: number; rows: number; topClip: string } }>({})
   const commandTrackersRef = useRef<{ [key: string]: CommandTracker }>({})
@@ -218,6 +229,30 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const xtermDomRefs = useRef<{ [key: string]: { screen: HTMLElement | null } }>({})
   // ghost text 按帧合并：同一帧内多次触发（连续按键、多个回显块）只同步/绘制一次
   const ghostRafIdRef = useRef<{ [key: string]: number | null }>({})
+  // 命令名是否认识：内置常用命令 + 当前命令历史（本连接缓存、全局缓存、导入的服务器历史）里的命令名。
+  // 历史变了（条数/来源变化）才重建 Set，避免每次按键都遍历一遍历史
+  const knownCommandsRef = useRef<{ stamp: string; set: Set<string> }>({ stamp: '', set: new Set(BUILTIN_COMMANDS) })
+  const isKnownCommand = useCallback((word: string): boolean => {
+    const st = useHistoryStore.getState()
+    let total = st.globalCache.length
+    st.caches.forEach(list => { total += list.length })
+    st.importedHistory.forEach(list => { total += list.length })
+    const stamp = `${st.caches.size}:${st.importedHistory.size}:${st.globalCache.length}:${total}`
+    if (stamp !== knownCommandsRef.current.stamp) {
+      const set = new Set(BUILTIN_COMMANDS)
+      const addAll = (list: { text: string }[] | undefined) => {
+        for (const rec of list ?? []) {
+          const first = rec.text.trim().split(/\s+/)[0]
+          if (first) set.add(first)
+        }
+      }
+      st.caches.forEach(addAll)
+      st.importedHistory.forEach(addAll)
+      addAll(st.globalCache)
+      knownCommandsRef.current = { stamp, set }
+    }
+    return knownCommandsRef.current.set.has(word)
+  }, [])
   const messageRef = useRef(message)
   // 会话日志：每个会话一个写入器（见 utils/sessionLog.ts），设置里开启后才建
   const sessionLoggersRef = useRef<Map<string, SessionLogger>>(new Map())
@@ -273,35 +308,39 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   }, [])
   useEffect(() => { messageRef.current = message }, [message])
   
-  /** 隐藏命令提示浮层 */
+  /** 隐藏命令提示 / 命令行输入着色浮层 */
   const hideGhostText = useCallback((key: string) => {
     hideOverlayElement(ghostTextElementsRef.current[key])
+    hideCommandLine(commandHighlightElementsRef.current[key])
   }, [])
 
   /**
-   * 把引擎的 view 画到浮层上。
+   * 把命令提示和命令行输入着色画到浮层上。
    * 建议接近行尾时按终端列宽折行：浮层定位在光标处，首行从光标列起排，
    * 后续各行相对浮层左移到终端第 0 列；超出终端底部的部分已被截掉。
+   * 输入着色复用同一套单元格尺寸与字体：把提示符之后、光标之前的文本按 token 上色盖在终端原本的文字上。
    */
   const renderGhostText = useCallback((key: string) => {
-    const view = ghostEnginesRef.current[key]?.view
+    const engine = ghostEnginesRef.current[key]
+    const view = engine?.view
+    const commandLine = engine?.commandLine
     const el = ghostTextElementsRef.current[key]
-    if (!el) return
+    const cmdEl = commandHighlightElementsRef.current[key]
     const term = terminalInstances.current[key]
     const container = terminalRefs.current[key]
     const xtermScreen = xtermDomRefs.current[key]?.screen
-    if (!view || !term || !container || !term.element || !xtermScreen) {
-      hideGhostText(key)
+    if (!term || !container || !term.element || !xtermScreen) {
+      hideOverlayElement(el)
+      hideCommandLine(cmdEl)
+      return
+    }
+    if (!view && !commandLine) {
+      hideOverlayElement(el)
+      hideCommandLine(cmdEl)
       return
     }
 
     try {
-      const lines = layoutGhostLines(view.text, view.col, term.cols, term.rows - view.row, view.endCol)
-      if (!lines.length) {
-        hideGhostText(key)
-        return
-      }
-
       // 使用缓存的单元格尺寸，仅在首次测量或尺寸变化时重新计算
       // 避免每次按键都调用 getBoundingClientRect（强制同步重排）
       // 顶部裁切（--xterm-top-clip）会把整块屏幕上移，行数不变时 screenOffsetTop 也会变，所以一并比对
@@ -353,18 +392,49 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
         }
       }
 
-      paintGhostText(el, {
-        lines,
-        startCol: view.col,
-        top: screenOffsetTop + view.row * cellHeight,
-        left: offsetX + view.col * cellWidth,
-        cellWidth,
-        cellHeight,
-      })
+      if (view && el) {
+        const lines = layoutGhostLines(view.text, view.col, term.cols, term.rows - view.row, view.endCol)
+        if (lines.length) {
+          paintGhostText(el, {
+            lines,
+            startCol: view.col,
+            top: screenOffsetTop + view.row * cellHeight,
+            left: offsetX + view.col * cellWidth,
+            cellWidth,
+            cellHeight,
+          })
+        } else {
+          hideOverlayElement(el)
+        }
+      } else {
+        hideOverlayElement(el)
+      }
+
+      if (commandLine && cmdEl) {
+        paintCommandLine(cmdEl, {
+          text: commandLine.text,
+          row: commandLine.row,
+          col: commandLine.col,
+          cellWidth,
+          cellHeight,
+          cols: term.cols,
+          offsetX,
+          screenOffsetTop,
+          colors: commandLineColors(currentThemeColors),
+          fontFamily: terminalSettings.fontFamily,
+          fontWeight: FONT_WEIGHT_VALUE[terminalSettings.fontWeight],
+          letterSpacing: `${LETTER_SPACING_PX[terminalSettings.letterSpacing]}px`,
+          fontSize: cockpitMode ? cockpitFontSize : terminalSettings.fontSize,
+          isKnownCommand,
+        })
+      } else {
+        hideCommandLine(cmdEl)
+      }
     } catch {
-      hideGhostText(key)
+      hideOverlayElement(el)
+      hideCommandLine(cmdEl)
     }
-  }, [hideGhostText])
+  }, [currentThemeColors, terminalSettings, cockpitMode, cockpitFontSize, isKnownCommand])
 
   /**
    * 同步并重绘提示，按帧合并：同一帧内多次触发（连续按键、多个回显块）只做一次。
@@ -817,13 +887,6 @@ const handlePointerUp = () => {
     }
   }, [connectedConnections, splitPaneWithPosition, moveSessionToSplitPane, message])
 
-  // 驾驶舱默认跟随应用主题：终端配色也走应用主题；选了专属预设主题时由预设的调色板接管
-  const currentThemeColors = useMemo(
-    () => (cockpitMode && cockpitTheme !== 'follow')
-      ? COCKPIT_THEMES[cockpitTheme].terminal
-      : getTerminalColorsForAppTheme(selectedTheme, appTheme),
-    [cockpitMode, cockpitTheme, selectedTheme, appTheme]
-  )
   
   const activeConnection = connectedConnections.find(c => c.connectionId === activeConnectionId)
   // 连接分屏：分屏列表 >= 2 且包含当前活动连接时生效；否则退回单连接视图
@@ -868,7 +931,9 @@ const handlePointerUp = () => {
         term.refresh(0, term.rows - 1)
       }
     }
-  }, [currentThemeColors])
+    // 浮层里的颜色是直接写进 DOM 的（命令提示、输入着色），主题换了要重画一次
+    Object.keys(terminalInstances.current).forEach(key => scheduleGhostRender(key))
+  }, [currentThemeColors, scheduleGhostRender])
   
   // 强制在新窗口模式下等待 store 数据
   const [storeReady, setStoreReady] = useState(false)
@@ -974,6 +1039,7 @@ const handlePointerUp = () => {
     terminalInstances,
     terminalRefs,
     ghostTextElementsRef,
+    commandHighlightElementsRef,
     resizeObserversRef,
     fitAddons,
     cellMetricsCacheRef,
@@ -1096,7 +1162,8 @@ const handlePointerUp = () => {
       if (term) term.options.fontSize = cockpitFontSize
     })
     Object.values(fitAddons.current).forEach(fitQuietly)
-  }, [cockpitMode, cockpitFontSize])
+    Object.keys(terminalInstances.current).forEach(key => scheduleGhostRender(key))
+  }, [cockpitMode, cockpitFontSize, scheduleGhostRender])
 
   // 终端设置变更时应用到所有已打开终端
   useEffect(() => {
@@ -1109,8 +1176,10 @@ const handlePointerUp = () => {
       }
     })
     Object.values(fitAddons.current).forEach(fitQuietly)
+    // 字体/字号变了，浮层里的命令提示与输入着色要按新字体重画
+    Object.keys(terminalInstances.current).forEach(key => scheduleGhostRender(key))
     // 布局切换时字号来源变化（驾驶舱独立字号 ↔ 全局字号），需要重新应用
-  }, [terminalSettings, cockpitMode, cockpitFontSize])
+  }, [terminalSettings, cockpitMode, cockpitFontSize, scheduleGhostRender])
 
   // 性能：窗口失焦/切到后台时暂停所有终端的光标闪烁（用户看不到，省 CPU）
   // 窗口重新获焦时恢复（恢复后由切连接 effect 再把非活动的关掉）
@@ -1430,6 +1499,7 @@ const handlePointerUp = () => {
         delete writeQueueRef.current[key]
         delete writeDrainingRef.current[key]
         delete ghostEnginesRef.current[key]
+        delete commandHighlightElementsRef.current[key]
         const ghostRafId = ghostRafIdRef.current[key]
         if (ghostRafId !== null && ghostRafId !== undefined) {
           cancelAnimationFrame(ghostRafId)
@@ -2036,6 +2106,7 @@ const handlePointerUp = () => {
       )}
 
       <RightSidebar
+        pinned={rightPanelOpen}
         connectionId={activeConnectionId}
         monitorVisible={monitorVisible}
         fileManagerVisible={activeConnectionId ? !!fileManagerVisible[activeConnectionId] : false}

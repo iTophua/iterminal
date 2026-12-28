@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useTerminalStore } from '../stores/terminalStore'
 import { Button, Tooltip } from 'antd'
 import {
   DashboardOutlined,
@@ -34,6 +35,8 @@ interface RightSidebarProps {
   /** 悬停 Docker 图标时预取容器列表，首次打开更快 */
   onDockerPrefetch?: () => void
   onFullscreenToggle?: () => void
+  /** 右侧有面板打开时保持滑出（浮层右侧留的 34px 正好被图标栏占住） */
+  pinned?: boolean
 }
 
 /** 右侧工具栏的图标按钮：统一 aria-label / aria-pressed，深色下静止也清晰可辨 */
@@ -87,10 +90,57 @@ export function RightSidebar({
   onDockerToggle,
   onDockerPrefetch,
   onFullscreenToggle,
+  pinned = false,
 }: RightSidebarProps) {
+  // 靠边滑出（默认开）：平时收在右边缘外，鼠标移到窗口右边缘 8px 内或移到已滑出的图标栏上时滑出；
+  // 有面板打开时 pinned 保持滑出。关闭则始终作为普通列显示。
+  const autoHide = useTerminalStore(s => s.rightSidebarAutoHide)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const hoverRef = useRef(false)
+  const [hovered, setHovered] = useState(false)
+
+  useEffect(() => {
+    if (!autoHide) {
+      hoverRef.current = false
+      setHovered(false)
+      return
+    }
+    const NEAR_EDGE_PX = 8
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
+      // 拖拽中（例如拖终端滚动条）不触发
+      let show = e.clientX >= window.innerWidth - NEAR_EDGE_PX && e.buttons === 0
+      if (!show) {
+        const el = rootRef.current
+        if (el) {
+          const r = el.getBoundingClientRect()
+          show = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+        }
+      }
+      if (show !== hoverRef.current) {
+        hoverRef.current = show
+        setHovered(show)
+      }
+    }
+    const hide = () => {
+      hoverRef.current = false
+      setHovered(false)
+    }
+    window.addEventListener('pointermove', onMove, { passive: true })
+    window.addEventListener('blur', hide)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('blur', hide)
+    }
+  }, [autoHide])
+
+  const visible = !autoHide || pinned || hovered
+
   return (
     <div
+      ref={rootRef}
       className="right-sidebar"
+      data-auto-hide={autoHide ? 'true' : undefined}
       style={{
         width: 34,
         height: '100%',
@@ -99,6 +149,18 @@ export function RightSidebar({
         display: 'flex',
         flexDirection: 'column',
         flexShrink: 0,
+        ...(autoHide ? {
+          position: 'absolute',
+          top: 0,
+          right: 0,
+          bottom: 0,
+          zIndex: 45,
+          boxShadow: visible ? '-8px 0 24px rgba(0, 0, 0, 0.12)' : 'none',
+          transform: visible ? 'translateX(0)' : 'translateX(100%)',
+          opacity: visible ? 1 : 0,
+          pointerEvents: visible ? 'auto' : 'none',
+          transition: 'transform 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease',
+        } : {}),
       }}
     >
       {showFullscreen && onFullscreenToggle && (
