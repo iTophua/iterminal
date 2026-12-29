@@ -13,9 +13,23 @@ import { ensureBundledFontLoaded } from '../../../utils/terminalFont'
 import { xtermDisplayOptions } from '../../../utils/terminalOptions'
 import { decodeOsc52Payload, shouldAcceptOsc52 } from '../../../utils/terminalOsc52'
 import { sanitizeTerminalTitle } from '../../../utils/terminalTitle'
+import { findPathLinks, looksLikeFile, remoteDirname, resolveRemotePath, type PathLinkMatch } from '../../../utils/terminalPathLinks'
+import { findSmartLinks, type SmartLink } from '../../../utils/terminalSmartLinks'
+import { mountTerminalFilterView, reattachTerminalFilterView } from '../../../utils/terminalFilterOverlay'
+import { mountTerminalRepeatFoldView, reattachTerminalRepeatFoldView } from '../../../utils/terminalRepeatFoldOverlay'
+import { useFileEditStore } from '../../../stores/fileEditStore'
+import { useMultiLineEditorStore } from '../../../stores/multiLineEditorStore'
 import type { TerminalSearchResult } from '../../../utils/terminalSearch'
 import { applyXtermImePatch } from '../../../utils/xtermImePatch'
-import { isAlternateBuffer } from '../../../utils/xtermMetrics'
+import { getXtermCellMetrics, isAlternateBuffer } from '../../../utils/xtermMetrics'
+import {
+  blockSelectionText,
+  clearBlockSelection,
+  getBlockSelection,
+  registerBlockSelectionCleanup,
+  setBlockSelection,
+  useTerminalBlockSelectionStore,
+} from '../../../utils/terminalBlockSelection'
 import type { CockpitDrawerTab } from '../layouts/cockpit/ToolDrawer'
 import { listenShellOutput } from '../shellOutput'
 import { captureCommandOutput, cursorBufferLine, fitQuietly, noteCommandStart, syncTerminalTopClip } from '../terminalHelpers'
@@ -61,6 +75,10 @@ export interface TerminalInitDeps {
   setCurrentPath: (connectionId: string, path: string) => void
   setCockpitDrawer: (value: React.SetStateAction<{ open: boolean; tab: CockpitDrawerTab; }>) => void
   setFileManagerVisible: (connectionId: string, visible: boolean) => void
+  /** 智能链接（容器 ID / IP:端口 / user@host）被 Cmd/Ctrl+点击：弹出动作菜单 */
+  openSmartLinkMenu: (sessionKey: string, link: SmartLink, x: number, y: number) => void
+  /** 过滤视图里点「退出过滤」：只关掉过滤开关，保留搜索高亮 */
+  exitTerminalFilter: () => void
   xtermDomRefs: React.RefObject<{ [key: string]: { screen: HTMLElement | null; }; }>
   mouseObserversRef: React.RefObject<Record<string, MutationObserver>>
   shortcutSettingsRef: React.RefObject<ShortcutSettings>
@@ -119,6 +137,8 @@ export function useTerminalInit({
   setCurrentPath,
   setCockpitDrawer,
   setFileManagerVisible,
+  openSmartLinkMenu,
+  exitTerminalFilter,
   xtermDomRefs,
   mouseObserversRef,
   shortcutSettingsRef,
@@ -211,6 +231,9 @@ export function useTerminalInit({
             if (commandHighlightElement) {
               existingContainer.appendChild(commandHighlightElement)
             }
+            // 过滤视图 / 重复行折叠浮层也挂在这个容器里，容器换了要重新挂回去
+            reattachTerminalFilterView(key, existingContainer)
+            reattachTerminalRepeatFoldView(key, existingContainer)
             
             // 恢复 ResizeObserver
             const existingObserver = resizeObserversRef.current[key]
@@ -389,39 +412,70 @@ export function useTerminalInit({
 
           // 终端链接检测：URL 自动识别，Cmd/Ctrl+点击用系统默认程序打开
           terminal.loadAddon(new WebLinksAddon())
-          // 远程绝对路径检测：Cmd/Ctrl+点击直达右侧 SFTP 文件管理
-          const pathRe = /(?<![\w/:])(\/(?:[\w.-]+\/)+[\w.-]+)/g
+          // 远程路径检测：绝对路径、~/、相对路径与 file:line:col（grep / 编译器报错）；
+          // Cmd/Ctrl+点击：目录进入 SFTP；文件（或带行号）在右侧编辑器打开并定位到行列
+          const openPathLink = async (match: PathLinkMatch) => {
+            const cwd = useTerminalStore.getState().currentPaths[connId]
+            let home: string | undefined
+            if (match.path === '~' || match.path.startsWith('~/') || (!match.path.startsWith('/') && !cwd)) {
+              try {
+                home = await invoke<string>('get_remote_home_dir', { connectionId: connId })
+              } catch {
+                // 取不到远端 home 时退回根目录解析
+              }
+            }
+            const full = resolveRemotePath(match.path, cwd, home)
+            const fileLike = looksLikeFile(full)
+            const openEditor = Boolean(match.line) || (match.kind !== 'absolute' && fileLike)
+            const openFileManager = () => {
+              if (useTerminalStore.getState().layoutMode === 'cockpit') {
+                setCockpitDrawer({ open: true, tab: 'files' })
+              } else {
+                setFileManagerVisible(connId, true)
+              }
+            }
+            if (openEditor) {
+              setCurrentPath(connId, remoteDirname(full))
+              openFileManager()
+              useFileEditStore.getState().requestOpen(connId, full, match.line, match.column)
+              return
+            }
+            // 目录或普通绝对路径：沿用原来的行为，定位到目录（文件则定位父目录）
+            const dir = fileLike ? remoteDirname(full) : full
+            setCurrentPath(connId, dir)
+            openFileManager()
+          }
           terminal.registerLinkProvider({
             provideLinks(bufferLineNumber, callback) {
               const line = terminal.buffer.active.getLine(bufferLineNumber - 1)
               if (!line) { callback(undefined); return }
               const text = line.translateToString(true)
               const links: Array<{ range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string; activate: (e: MouseEvent, t: string) => void }> = []
-              pathRe.lastIndex = 0
-              let m: RegExpExecArray | null
-              while ((m = pathRe.exec(text)) !== null) {
-                const matched = m[1]
-                const startX = m.index + 1
-                const endX = m.index + matched.length
+              const occupied: Array<[number, number]> = []
+              const addLink = (text: string, index: number, activate: (e: MouseEvent) => void) => {
                 links.push({
-                  range: { start: { x: startX, y: bufferLineNumber }, end: { x: endX, y: bufferLineNumber } },
-                  text: matched,
-                  activate: (event, targetPath) => {
+                  range: { start: { x: index + 1, y: bufferLineNumber }, end: { x: index + text.length, y: bufferLineNumber } },
+                  text,
+                  activate: (event) => {
                     if (!event.metaKey && !event.ctrlKey) return
-                    // 带常见文件扩展名时定位到其父目录，否则直接进入该目录
-                    const lastSeg = targetPath.split('/').pop() || ''
-                    const dir = /\.[a-zA-Z0-9]{1,8}$/.test(lastSeg)
-                      ? targetPath.slice(0, targetPath.lastIndexOf('/')) || '/'
-                      : targetPath
-                    setCurrentPath(connId, dir)
-                    if (useTerminalStore.getState().layoutMode === 'cockpit') {
-                      setCockpitDrawer({ open: true, tab: 'files' })
-                    } else {
-                      setFileManagerVisible(connId, true)
-                    }
+                    activate(event)
                   },
                 })
               }
+              for (const match of findPathLinks(text)) {
+                occupied.push([match.index, match.index + match.text.length])
+                addLink(match.text, match.index, () => { void openPathLink(match) })
+              }
+              // 容器 ID / IP:端口 / user@host：点击弹动作菜单（不与路径链接重叠）
+              for (const match of findSmartLinks(text)) {
+                const end = match.index + match.text.length
+                if (occupied.some(([s, e]) => match.index < e && end > s)) continue
+                occupied.push([match.index, end])
+                addLink(match.text, match.index, (event) => {
+                  openSmartLinkMenu(key, match, event.clientX, event.clientY)
+                })
+              }
+              links.sort((a, b) => a.range.start.x - b.range.start.x)
               callback(links.length > 0 ? links : undefined)
             },
           })
@@ -480,6 +534,94 @@ export function useTerminalInit({
           container.appendChild(commandHighlightElement)
           commandHighlightElementsRef.current[key] = commandHighlightElement
 
+          // 矩形（块）选择：Option/Alt + 拖动按列选区（供右键复制 / 保留颜色复制），浮层随滚动与尺寸更新
+          const blockOverlay = document.createElement('div')
+          blockOverlay.className = 'term-block-selection'
+          blockOverlay.setAttribute('aria-hidden', 'true')
+          container.appendChild(blockOverlay)
+
+          const blockCellAt = (ev: MouseEvent): { row: number; col: number } | null => {
+            if (!xtermScreenEl) return null
+            const rect = xtermScreenEl.getBoundingClientRect()
+            const precise = getXtermCellMetrics(terminal, xtermScreenEl)
+            const cellW = precise?.cellWidth ?? rect.width / Math.max(1, terminal.cols)
+            const cellH = precise?.cellHeight ?? rect.height / Math.max(1, terminal.rows)
+            if (cellW <= 0 || cellH <= 0) return null
+            const col = Math.max(0, Math.min(terminal.cols - 1, Math.floor((ev.clientX - rect.left) / cellW)))
+            const rowInViewport = Math.max(0, Math.min(terminal.rows - 1, Math.floor((ev.clientY - rect.top) / cellH)))
+            return { row: terminal.buffer.active.viewportY + rowInViewport, col }
+          }
+          const renderBlockOverlay = () => {
+            const sel = getBlockSelection(key)
+            if (!sel || !xtermScreenEl) { blockOverlay.style.display = 'none'; return }
+            const buf = terminal.buffer.active
+            const vp = buf.viewportY
+            const start = Math.max(sel.startRow, vp)
+            const end = Math.min(sel.endRow, vp + terminal.rows)
+            if (end <= start) { blockOverlay.style.display = 'none'; return }
+            const screenRect = xtermScreenEl.getBoundingClientRect()
+            const containerRect = container.getBoundingClientRect()
+            const precise = getXtermCellMetrics(terminal, xtermScreenEl)
+            const cellW = precise?.cellWidth ?? screenRect.width / Math.max(1, terminal.cols)
+            const cellH = precise?.cellHeight ?? screenRect.height / Math.max(1, terminal.rows)
+            blockOverlay.style.display = 'block'
+            blockOverlay.style.left = `${screenRect.left - containerRect.left + sel.startCol * cellW}px`
+            blockOverlay.style.top = `${screenRect.top - containerRect.top + (start - vp) * cellH}px`
+            blockOverlay.style.width = `${Math.max(0, (sel.endCol - sel.startCol) * cellW)}px`
+            blockOverlay.style.height = `${(end - start) * cellH}px`
+          }
+          const onBlockMouseDown = (ev: MouseEvent) => {
+            if (ev.button !== 0) return
+            if (!ev.altKey) {
+              if (getBlockSelection(key)) clearBlockSelection(key)
+              return
+            }
+            const anchor = blockCellAt(ev)
+            if (!anchor) return
+            ev.preventDefault()
+            ev.stopPropagation()
+            terminal.clearSelection()
+            setBlockSelection(key, { startRow: anchor.row, endRow: anchor.row + 1, startCol: anchor.col, endCol: anchor.col + 1 })
+            const onMove = (me: MouseEvent) => {
+              const p = blockCellAt(me)
+              if (!p) return
+              setBlockSelection(key, {
+                startRow: Math.min(anchor.row, p.row),
+                endRow: Math.max(anchor.row, p.row) + 1,
+                startCol: Math.min(anchor.col, p.col),
+                endCol: Math.max(anchor.col, p.col) + 1,
+              })
+            }
+            const onUp = () => {
+              document.removeEventListener('mousemove', onMove, true)
+              document.removeEventListener('mouseup', onUp, true)
+              const sel = getBlockSelection(key)
+              if (sel && terminalSettingsRef.current.copyOnSelect) {
+                const text = blockSelectionText(terminal.buffer.active, sel)
+                if (text) writeText(text).catch(err => console.error('复制失败:', err))
+              }
+            }
+            document.addEventListener('mousemove', onMove, true)
+            document.addEventListener('mouseup', onUp, true)
+          }
+          container.addEventListener('mousedown', onBlockMouseDown, true)
+          const unsubBlockStore = useTerminalBlockSelectionStore.subscribe((state, prev) => {
+            if (state.selections[key] !== prev.selections[key]) renderBlockOverlay()
+          })
+          const blockScrollDisposable = terminal.onScroll(() => renderBlockOverlay())
+          const blockResizeDisposable = terminal.onResize(() => renderBlockOverlay())
+          registerBlockSelectionCleanup(key, () => {
+            unsubBlockStore()
+            blockScrollDisposable.dispose()
+            blockResizeDisposable.dispose()
+            container.removeEventListener('mousedown', onBlockMouseDown, true)
+            blockOverlay.remove()
+          })
+
+          // 过滤视图（只看匹配行）与重复行折叠（设置开关控制，默认关）浮层
+          mountTerminalFilterView(terminal, container, key, { onExit: exitTerminalFilter })
+          mountTerminalRepeatFoldView(terminal, container, key)
+
           const textarea = terminal.element?.querySelector('textarea')
           if (textarea) {
             textarea.addEventListener('paste', (e: Event) => {
@@ -510,7 +652,14 @@ export function useTerminalInit({
             if (event.type !== 'keydown') return true
             
             const settings = shortcutSettingsRef.current
-            
+
+            // 多行命令编辑器：Cmd/Ctrl+Shift+Enter
+            if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'Enter') {
+              event.preventDefault()
+              useMultiLineEditorStore.getState().open(key)
+              return false
+            }
+
             if (matchShortcut(event, settings.splitHorizontal, true)) {
               return false
             }
@@ -539,7 +688,8 @@ export function useTerminalInit({
             }
             
             if (matchShortcut(event, settings.copy, true)) {
-              const selection = terminal.getSelection()
+              const block = getBlockSelection(key)
+              const selection = block ? blockSelectionText(terminal.buffer.active, block) : terminal.getSelection()
               if (selection) {
                 writeText(selection).catch(err => {
                   console.error('复制失败:', err)
@@ -550,6 +700,7 @@ export function useTerminalInit({
             
             if (matchShortcut(event, settings.paste, true)) {
               terminal.clearSelection()
+              clearBlockSelection(key)
               readText().then(text => {
                 if (text) {
                   const currentShellId = shellIdsRef.current[key]
@@ -591,6 +742,8 @@ export function useTerminalInit({
           })
 
           terminal.onData(data => {
+            // 用户开始输入时清掉矩形选区（与 xterm 原生选区行为一致）
+            if (getBlockSelection(key)) clearBlockSelection(key)
             // 人在这个终端里敲键：后台期间的未读输出自然已经看到
             useTerminalActivityStore.getState().markSeen(key)
             const [connId] = key.split('_')

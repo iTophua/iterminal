@@ -508,6 +508,19 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
 
       <div style={{ marginBottom: 20 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ color: 'var(--color-text-secondary)' }}>重复日志行折叠计数</Text>
+          <Switch
+            checked={terminalSettings.repeatLineFold}
+            onChange={(checked) => updateTerminalSettings({ repeatLineFold: checked })}
+          />
+        </div>
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+          连续完全相同的非空输出行折叠成一行并标 ×N，点击折叠处可展开看原文；只影响显示，复制、搜索仍是完整内容。全屏程序（vim、less 等）不生效
+        </Text>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ color: 'var(--color-text-secondary)' }}>命令提示：输入时给出灰字建议</Text>
           <Switch
             checked={terminalSettings.commandSuggestions}
@@ -1005,7 +1018,7 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
             右侧图标栏鼠标靠边才滑出
           </Text>
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-            开启后平时收起，鼠标移到窗口右边缘时滑出；关闭则始终显示（经典布局）
+            开启后平时收起，鼠标移到窗口右边缘时滑出；关闭则始终显示（经典布局与驾驶舱）
           </Text>
         </div>
         <Switch checked={rightSidebarAutoHide} onChange={setRightSidebarAutoHide} />

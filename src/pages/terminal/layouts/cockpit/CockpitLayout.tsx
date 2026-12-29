@@ -9,6 +9,7 @@ import {
   ExpandOutlined,
   FileTextOutlined,
   FolderOutlined,
+  LayoutOutlined,
   LinkOutlined,
   RobotOutlined,
   RocketOutlined,
@@ -85,6 +86,9 @@ export interface CockpitLayoutProps {
   setSearchText: (text: string) => void
   searchMode: 'normal' | 'regex' | 'wholeWord'
   setSearchMode: (mode: 'normal' | 'regex' | 'wholeWord') => void
+  /** 过滤视图（只看匹配行）是否开启 */
+  searchFilter: boolean
+  setSearchFilter: React.Dispatch<React.SetStateAction<boolean>>
   /** 当前一轮搜索的结果（第几个 / 共几个） */
   searchResult: TerminalSearchResult | null
   drawerPanels: Partial<Record<CockpitDrawerTab, React.ReactNode>>
@@ -140,6 +144,8 @@ export function CockpitLayout({
   setSearchText,
   searchMode,
   setSearchMode,
+  searchFilter,
+  setSearchFilter,
   searchResult,
   drawerPanels,
 }: CockpitLayoutProps) {
@@ -148,7 +154,9 @@ export function CockpitLayout({
   const selectedTheme = useThemeStore(s => s.selectedTheme)
   const appTheme = useThemeStore(s => s.appTheme)
   const cockpitWindowGeometry = useTerminalStore(s => s.cockpitWindowGeometry)
+  const cockpitConnectionGeometry = useTerminalStore(s => s.cockpitConnectionGeometry)
   const cockpitFocusKey = useTerminalStore(s => s.cockpitFocusKey)
+  const rightSidebarAutoHide = useTerminalStore(s => s.rightSidebarAutoHide)
   const setCockpitWindowGeometry = useTerminalStore(s => s.setCockpitWindowGeometry)
   const setCockpitFocusKey = useTerminalStore(s => s.setCockpitFocusKey)
   const setActiveSession = useTerminalStore(s => s.setActiveSession)
@@ -166,8 +174,15 @@ export function CockpitLayout({
   }, [])
 
   const canvasRef = useRef<HTMLDivElement>(null)
+  const railRef = useRef<HTMLElement>(null)
+  const [railHovered, setRailHovered] = useState(false)
+  const railHoverRef = useRef(false)
+  // 右侧工具栏靠边滑出（复用外观设置「右侧图标栏鼠标靠边才滑出」）：
+  // 平时收起，鼠标到窗口右边缘或已滑出的工具栏上时显示；抽屉打开时保持显示
+  const railVisible = !rightSidebarAutoHide || drawer.open || railHovered
   const [canvasSize, setCanvasSize] = useState({ w: 900, h: 600 })
   const [themePopOpen, setThemePopOpen] = useState(false)
+  const [snapPreview, setSnapPreview] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
@@ -191,6 +206,43 @@ export function CockpitLayout({
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+
+  // 右侧工具栏靠边滑出：移到窗口右边缘 8px 内或移到已滑出的栏上时显示
+  useEffect(() => {
+    if (!rightSidebarAutoHide || focusMode) {
+      railHoverRef.current = false
+      setRailHovered(false)
+      return
+    }
+    const NEAR_EDGE_PX = 8
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
+      // 拖拽中（例如拖终端滚动条）不触发
+      let show = e.clientX >= window.innerWidth - NEAR_EDGE_PX && e.buttons === 0
+      if (!show) {
+        const el = railRef.current
+        if (el) {
+          const r = el.getBoundingClientRect()
+          // rail 距窗口右缘 12px，右边界放宽到窗口右缘，避免从边缘移进栏的间隙时闪断
+          show = e.clientX >= r.left && e.clientX <= window.innerWidth && e.clientY >= r.top && e.clientY <= r.bottom
+        }
+      }
+      if (show !== railHoverRef.current) {
+        railHoverRef.current = show
+        setRailHovered(show)
+      }
+    }
+    const hide = () => {
+      railHoverRef.current = false
+      setRailHovered(false)
+    }
+    window.addEventListener('pointermove', onMove, { passive: true })
+    window.addEventListener('blur', hide)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('blur', hide)
+    }
+  }, [rightSidebarAutoHide, focusMode])
 
   const bounds = useMemo(
     () => focusMode
@@ -226,6 +278,33 @@ export function CockpitLayout({
   const commitGeometry = useCallback((key: string, geo: CockpitWindowGeometry) => {
     setCockpitWindowGeometry(key, geo)
   }, [setCockpitWindowGeometry])
+
+  /** 平铺窗口：把未最小化的窗口按网格均分到画布可用区 */
+  const tileWindows = useCallback(() => {
+    const visible = sessions.filter(({ key }) => !cockpitWindowGeometry[key]?.minimized)
+    const n = visible.length
+    if (n === 0) return
+    const availW = Math.max(320, bounds.maxX - bounds.minX)
+    const availH = Math.max(180, bounds.maxY - bounds.minY)
+    const cols = Math.min(n, Math.ceil(Math.sqrt(n)))
+    const rows = Math.ceil(n / cols)
+    const gap = 10
+    const w = Math.max(160, Math.floor((availW - gap * (cols - 1)) / cols))
+    const h = Math.max(120, Math.floor((availH - gap * (rows - 1)) / rows))
+    visible.forEach(({ key }, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      commitGeometry(key, {
+        x: bounds.minX + col * (w + gap),
+        y: bounds.minY + row * (h + gap),
+        w,
+        h,
+        zoomed: false,
+        prev: undefined,
+        minimized: false,
+      })
+    })
+  }, [sessions, cockpitWindowGeometry, bounds, commitGeometry])
 
   // 主机墙点击：已连接 → 聚焦该连接第一个窗口；未连接 → 发起连接
   const handleHostClick = useCallback((conn: Connection) => {
@@ -456,6 +535,14 @@ export function CockpitLayout({
         </button>
         <div className="ck-top-right">
           <button
+            className="ck-icon-btn"
+            title="平铺窗口（网格排列未最小化的窗口）"
+            aria-label="平铺窗口"
+            onClick={tileWindows}
+          >
+            <LayoutOutlined style={{ fontSize: 14 }} />
+          </button>
+          <button
             className={`ck-icon-btn${focusMode ? ' on' : ''}`}
             title={focusMode ? '退出专注模式' : '专注模式（隐藏停靠栏与工具栏）'}
             aria-label={focusMode ? '退出专注模式' : '专注模式'}
@@ -549,8 +636,17 @@ export function CockpitLayout({
           </div>
         )}
 
+        {/* 拖到画布边缘时的吸附预览 */}
+        {snapPreview && (
+          <div
+            className="ck-snap-preview"
+            style={{ left: snapPreview.x, top: snapPreview.y, width: snapPreview.w, height: snapPreview.h }}
+          />
+        )}
+
         {sessions.map(({ conn, sess, key }, i) => {
-          const geo = cockpitWindowGeometry[key] || defaultGeometry(i, sessions.length, bounds)
+          const remembered = cockpitConnectionGeometry[conn.connectionId]
+          const geo = cockpitWindowGeometry[key] || (remembered ? { ...remembered } : defaultGeometry(i, sessions.length, bounds))
           // 最小化：窗口隐藏（会话与输出保留），从停靠栏点击还原
           if (geo.minimized) return null
           const clamped = clampGeometry(geo, bounds)
@@ -588,6 +684,7 @@ export function CockpitLayout({
                 else terminalInstances.current[key]?.focus()
               }}
               onGeometryCommit={g => commitGeometry(key, g)}
+              onSnapPreview={setSnapPreview}
               onMinimize={() => {
                 commitGeometry(key, { ...geo, minimized: true, zoomed: false, prev: undefined })
                 const next = sessions.find(s2 => s2.key !== key && !cockpitWindowGeometry[s2.key]?.minimized)
@@ -622,7 +719,12 @@ export function CockpitLayout({
 
         {/* 右侧工具栏 */}
         {!focusMode && (
-          <nav className="ck-rail">
+          <nav
+            ref={railRef}
+            className="ck-rail"
+            data-auto-hide={rightSidebarAutoHide ? 'true' : undefined}
+            data-rail-hidden={rightSidebarAutoHide && !railVisible ? 'true' : undefined}
+          >
             {([
               ['monitor', '系统监控', <DashboardOutlined key="i" />],
               ['files', '文件管理', <FolderOutlined key="i" />],
@@ -720,6 +822,15 @@ export function CockpitLayout({
               }}
             >
               报错
+            </button>
+            <button
+              className={`ck-smode${searchFilter ? ' on' : ''}`}
+              aria-label="只看匹配行（过滤视图）"
+              aria-pressed={searchFilter}
+              title={searchFilter ? '过滤视图已开启：只显示匹配行，再点返回终端' : '只看匹配行（过滤视图）'}
+              onClick={() => setSearchFilter(v => !v)}
+            >
+              过滤
             </button>
             <span
               className="ck-scount"

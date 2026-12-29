@@ -5,7 +5,7 @@ import type { Terminal } from '@xterm/xterm'
 import type { CockpitWindowGeometry, TerminalFontWeight, TerminalSpacing } from '../../../../stores/terminalStore'
 import { useTerminalActivityStore } from '../../../../stores/terminalActivityStore'
 import { GhostTextOverlay } from '../../../../components/GhostTextOverlay'
-import { ScrollToBottomPill, MouseCaptureHint } from '../../components/TerminalOverlays'
+import { ScrollToBottomPill, MouseCaptureHint, OutputFreezeBanner } from '../../components/TerminalOverlays'
 import { CommandStatusBadge } from '../../components/CommandStatusBadge'
 import { ConnectionDot } from '../../../../components/ConnectionDot'
 import type { ConnectionColor } from '../../../../types/shared'
@@ -37,6 +37,8 @@ export interface FloatingWindowProps {
   terminalInstances: React.MutableRefObject<Record<string, Terminal>>
   /** 画布可视区域（用于拖拽边界钳制与最大化矩形） */
   bounds: { minX: number; minY: number; maxX: number; maxY: number }
+  /** 拖到画布左/右/上边缘时的吸附预览（null 表示取消预览） */
+  onSnapPreview?: (rect: { x: number; y: number; w: number; h: number } | null) => void
   onFocus: () => void
   onGeometryCommit: (geo: CockpitWindowGeometry) => void
   onMinimize: () => void
@@ -71,6 +73,7 @@ export const FloatingWindow = React.memo(function FloatingWindow({
   themeColors,
   terminalInstances,
   bounds,
+  onSnapPreview,
   onFocus,
   onGeometryCommit,
   onMinimize,
@@ -109,11 +112,44 @@ export const FloatingWindow = React.memo(function FloatingWindow({
     }
     // 最新几何；拖拽过程中只更新它和 DOM，不触发 React 渲染
     let latest = { x: start.ox, y: start.oy, w: start.ow, h: start.oh }
+    const canvasRect = el.parentElement?.getBoundingClientRect() ?? null
+    type Snap = { x: number; y: number; w: number; h: number; zoomed?: boolean; prev?: { x: number; y: number; w: number; h: number } }
+    let snap: Snap | null = null
+    let lastSnapKey = ''
 
     const onMove = (ev: PointerEvent) => {
       if (mode === 'move') {
         const c = clamp(start.ox + ev.clientX - start.sx, start.oy + ev.clientY - start.sy, start.ow, start.oh)
         latest = { x: c.x, y: c.y, w: start.ow, h: start.oh }
+
+        // 拖到画布左/右/上边缘：显示吸附预览（左半屏 / 右半屏 / 最大化）
+        let nextSnap: Snap | null = null
+        if (canvasRect) {
+          const EDGE = 16
+          const gap = 10
+          const lx = ev.clientX - canvasRect.left
+          const ly = ev.clientY - canvasRect.top
+          const availW = Math.max(0, bounds.maxX - bounds.minX)
+          const availH = Math.max(0, bounds.maxY - bounds.minY)
+          if (ly <= bounds.minY + EDGE) {
+            nextSnap = {
+              x: bounds.minX, y: bounds.minY, w: availW, h: availH,
+              zoomed: true,
+              prev: { x: start.ox, y: start.oy, w: start.ow, h: start.oh },
+            }
+          } else if (lx <= bounds.minX + EDGE) {
+            nextSnap = { x: bounds.minX, y: bounds.minY, w: Math.floor((availW - gap) / 2), h: availH, zoomed: false }
+          } else if (lx >= bounds.maxX - EDGE) {
+            const halfW = Math.floor((availW - gap) / 2)
+            nextSnap = { x: bounds.maxX - halfW, y: bounds.minY, w: halfW, h: availH, zoomed: false }
+          }
+        }
+        snap = nextSnap
+        const snapKey = snap ? `${snap.x},${snap.y},${snap.w},${snap.h}` : ''
+        if (snapKey !== lastSnapKey) {
+          lastSnapKey = snapKey
+          onSnapPreview?.(snap ? { x: snap.x, y: snap.y, w: snap.w, h: snap.h } : null)
+        }
       } else {
         latest = {
           x: start.ox,
@@ -130,15 +166,24 @@ export const FloatingWindow = React.memo(function FloatingWindow({
     const onUp = () => {
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', onUp)
+      if (mode === 'move') onSnapPreview?.(null)
       // 未发生移动（如双击最大化触发的 down/up 序列）不提交，避免覆盖 zoomed/prev
       const moved = latest.x !== start.ox || latest.y !== start.oy || latest.w !== start.ow || latest.h !== start.oh
       if (!moved) return
+      if (mode === 'move' && snap) {
+        onGeometryCommit({
+          x: snap.x, y: snap.y, w: snap.w, h: snap.h,
+          zoomed: snap.zoomed ?? false,
+          prev: snap.prev,
+        })
+        return
+      }
       // 手动拖拽/缩放后取消最大化状态
       onGeometryCommit({ x: latest.x, y: latest.y, w: latest.w, h: latest.h, zoomed: false, prev: undefined })
     }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)
-  }, [geometry, clamp, onGeometryCommit])
+  }, [geometry, clamp, bounds, onGeometryCommit, onSnapPreview])
 
   const handleToggleZoom = useCallback(() => {
     if (geometry.zoomed) {
@@ -187,6 +232,7 @@ export const FloatingWindow = React.memo(function FloatingWindow({
       <div className="ck-win-body">
         <div
           className="ck-term"
+          data-terminal-session-key={sessionKey}
           onContextMenu={e => onContextMenu(e, sessionKey)}
         >
           <div ref={el => { terminalRefs.current[sessionKey] = el }} className="ck-term-inner" />
@@ -205,6 +251,7 @@ export const FloatingWindow = React.memo(function FloatingWindow({
         <ScrollToBottomPill sessionKey={sessionKey} terminalInstances={terminalInstances} />
         <MouseCaptureHint sessionKey={sessionKey} />
         <CommandStatusBadge sessionKey={sessionKey} />
+        <OutputFreezeBanner sessionKey={sessionKey} />
         {disconnected && (
           <div className="ck-win-banner">
             <span>

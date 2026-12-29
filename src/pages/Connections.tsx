@@ -1294,6 +1294,8 @@ function Connections() {
         onOk={form.submit}
         onCancel={() => setIsModalOpen(false)}
         width={480}
+        centered
+        styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto' } }}
         okText="确定"
         cancelText="取消"
       >

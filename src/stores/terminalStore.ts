@@ -143,6 +143,8 @@ export interface TerminalSettings {
   shellIntegration: boolean
   // 远端程序（tmux / vim 等）通过 OSC 52 复制的内容写进本机剪贴板
   osc52Clipboard: boolean
+  // 重复日志行折叠：连续完全相同的非空输出行合并显示为一行 ×N（只影响显示，点折叠处可展开；备用屏不生效）
+  repeatLineFold: boolean
 }
 
 // 默认终端设置
@@ -167,6 +169,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   sessionLogDir: '~/iTerminal/logs',
   shellIntegration: true,
   osc52Clipboard: true,
+  repeatLineFold: false,
 }
 
 export interface ShortcutSettings {
@@ -253,6 +256,8 @@ interface TerminalState {
   cockpitFontSize: number
   // 驾驶舱窗口几何（持久化，会话关闭时自动清理）
   cockpitWindowGeometry: Record<string, CockpitWindowGeometry>
+  // 每条连接最后一次的窗口几何（持久化；同一连接新开会话/重连按它恢复位置）
+  cockpitConnectionGeometry: Record<string, { x: number; y: number; w: number; h: number }>
   // 驾驶舱当前聚焦的会话 key（connectionId_sessionId）
   cockpitFocusKey: string | null
   // 所有连接列表（启动时预加载）
@@ -362,6 +367,8 @@ interface TerminalState {
   setActiveSessionInPane: (connectionId: string, paneId: string, sessionId: string) => void
   findPaneBySession: (connectionId: string, sessionId: string) => SplitPane | null
   updatePaneSizes: (connectionId: string, paneId: string, sizes: number[]) => void
+  // 把某条连接下的全部分屏节点重置为均分
+  equalizeSplits: (connectionId: string) => void
 
   // 文件管理面板控制
   setFileManagerVisible: (connectionId: string, visible: boolean) => void
@@ -412,6 +419,7 @@ function loadCockpitPersist(): {
   cockpitTheme: CockpitThemeName
   cockpitFontSize: number
   geometry: Record<string, CockpitWindowGeometry>
+  connectionGeometry: Record<string, { x: number; y: number; w: number; h: number }>
 } | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
@@ -436,6 +444,7 @@ function loadCockpitPersist(): {
         cockpitTheme,
         cockpitFontSize: fontSize,
         geometry: p.geometry && typeof p.geometry === 'object' ? p.geometry : {},
+        connectionGeometry: p.connectionGeometry && typeof p.connectionGeometry === 'object' ? p.connectionGeometry : {},
       }
     }
   } catch {
@@ -444,7 +453,13 @@ function loadCockpitPersist(): {
   return null
 }
 
-function persistCockpit(state: { layoutMode: LayoutMode; cockpitTheme: CockpitThemeName; cockpitFontSize: number; cockpitWindowGeometry: Record<string, CockpitWindowGeometry> }) {
+function persistCockpit(state: {
+  layoutMode: LayoutMode
+  cockpitTheme: CockpitThemeName
+  cockpitFontSize: number
+  cockpitWindowGeometry: Record<string, CockpitWindowGeometry>
+  cockpitConnectionGeometry: Record<string, { x: number; y: number; w: number; h: number }>
+}) {
   try {
     window.localStorage.setItem(COCKPIT_STORAGE_KEY, JSON.stringify({
       version: COCKPIT_STATE_VERSION,
@@ -452,6 +467,7 @@ function persistCockpit(state: { layoutMode: LayoutMode; cockpitTheme: CockpitTh
       cockpitTheme: state.cockpitTheme,
       cockpitFontSize: state.cockpitFontSize,
       geometry: state.cockpitWindowGeometry,
+      connectionGeometry: state.cockpitConnectionGeometry,
     }))
   } catch {
     // 写入失败（被禁用 / 配额已满）只影响下次启动的布局恢复，忽略
@@ -529,6 +545,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   cockpitTheme: cockpitInitial?.cockpitTheme ?? 'follow',
   cockpitFontSize: cockpitInitial?.cockpitFontSize ?? DEFAULT_COCKPIT_FONT_SIZE,
   cockpitWindowGeometry: cockpitInitial?.geometry ?? {},
+  cockpitConnectionGeometry: cockpitInitial?.connectionGeometry ?? {},
   cockpitFocusKey: null,
   allConnections: [],
   connectionsLoading: true,
@@ -996,7 +1013,18 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   setCockpitWindowGeometry: (key, geo) => {
-    set((state) => ({ cockpitWindowGeometry: { ...state.cockpitWindowGeometry, [key]: geo } }))
+    set((state) => {
+      const connId = key.split('_')[0]
+      // 记住每条连接最后一次的普通窗口矩形（最大化/最小化时取还原前的位置）
+      const base = geo.zoomed && geo.prev ? geo.prev : geo
+      const connectionGeometry = connId && !geo.minimized
+        ? { ...state.cockpitConnectionGeometry, [connId]: { x: base.x, y: base.y, w: base.w, h: base.h } }
+        : state.cockpitConnectionGeometry
+      return {
+        cockpitWindowGeometry: { ...state.cockpitWindowGeometry, [key]: geo },
+        cockpitConnectionGeometry: connectionGeometry,
+      }
+    })
     persistCockpit(get())
   },
 
@@ -1502,6 +1530,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => {
       const updatePane = (pane: SplitPane): SplitPane => {
         if (pane.id === paneId && pane.children) {
+          const same = pane.sizes
+            && pane.sizes.length === sizes.length
+            && pane.sizes.every((s, i) => Math.abs(s - sizes[i]) < 0.05)
+          if (same) return pane
           return { ...pane, sizes }
         }
         if (pane.children) {
@@ -1518,6 +1550,24 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         ),
       }
     })
+  },
+
+  equalizeSplits: (connectionId) => {
+    set((state) => ({
+      connectedConnections: state.connectedConnections.map(c => {
+        if (c.connectionId !== connectionId) return c
+        const equalize = (pane: SplitPane): SplitPane => {
+          if (!pane.children || pane.children.length === 0) return pane
+          const size = 100 / pane.children.length
+          return {
+            ...pane,
+            children: pane.children.map(equalize),
+            sizes: pane.children.map(() => size),
+          }
+        }
+        return { ...c, rootPane: equalize(c.rootPane) }
+      }),
+    }))
   },
 
   setFileManagerVisible: (connectionId: string, visible: boolean) => {

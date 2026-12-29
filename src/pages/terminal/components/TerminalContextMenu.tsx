@@ -14,12 +14,17 @@ import {
   CodeOutlined,
   CopyOutlined,
   ExportOutlined,
+  FileTextOutlined,
   FormatPainterOutlined,
   MessageOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
   SearchOutlined,
   SnippetsOutlined,
 } from '@ant-design/icons'
+import { toggleTerminalFreeze, useTerminalFreezeStore } from '../../../utils/terminalFreeze'
+import { useMultiLineEditorStore } from '../../../stores/multiLineEditorStore'
 
 /** 终端右键菜单项：主题化的悬停 / 键盘聚焦样式，并补齐 menu 语义（键盘导航见 useContextMenu） */
 function TerminalContextMenuItem({ children, onClick }: { children: ReactNode; onClick: () => void }) {
@@ -80,6 +85,7 @@ export function TerminalContextMenu(props: TerminalContextMenuProps) {
   const { onCopy, onCopyWithColor, onPaste, onSelectAll, onFind, onFormatSelection, onAiAnalyze, onSendToChat } = props
   const { onSplitHorizontal, onSplitVertical, onCloseSplit, onCockpitNewSession, onDetachToNewWindow, onClose } = props
   const connectionId = sessionKey.split('_')[0]
+  const frozen = useTerminalFreezeStore(s => Boolean(s.frozen[sessionKey]))
   return createPortal(
     <div
       id="terminal-context-menu"
@@ -107,6 +113,12 @@ export function TerminalContextMenu(props: TerminalContextMenuProps) {
       <TerminalContextMenuItem onClick={onSelectAll}><CheckCircleOutlined /> 全选</TerminalContextMenuItem>
       <TerminalContextMenuItem onClick={onFind}><SearchOutlined /> 查找</TerminalContextMenuItem>
       <TerminalContextMenuItem onClick={onFormatSelection}><CodeOutlined /> 格式化查看</TerminalContextMenuItem>
+      <TerminalContextMenuItem onClick={() => { useMultiLineEditorStore.getState().open(sessionKey); onClose() }}>
+        <FileTextOutlined /> 多行命令编辑器
+      </TerminalContextMenuItem>
+      <TerminalContextMenuItem onClick={() => { toggleTerminalFreeze(sessionKey); onClose() }}>
+        {frozen ? <PlayCircleOutlined /> : <PauseCircleOutlined />} {frozen ? '恢复输出' : '冻结输出（暂停画面）'}
+      </TerminalContextMenuItem>
       {aiEnabled && (
         <TerminalContextMenuItem onClick={onAiAnalyze}>
           <BulbOutlined /> AI 分析{hasSelection ? '选中内容' : ''}

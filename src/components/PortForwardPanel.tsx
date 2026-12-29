@@ -32,6 +32,7 @@ import {
   type PortForwardKind,
   type SavedPortForwardRule,
 } from '../services/portForward'
+import { usePortForwardDraftStore } from '../stores/portForwardDraftStore'
 import {
   KIND_OPTIONS,
   KIND_TAG_COLOR,
@@ -144,6 +145,22 @@ export default function PortForwardPanel({ connectionId, onClose }: PortForwardP
     window.addEventListener(PORT_FORWARDS_CHANGED_EVENT, onChanged)
     return () => window.removeEventListener(PORT_FORWARDS_CHANGED_EVENT, onChanged)
   }, [load])
+
+  // 终端输出里点 IP:端口「创建端口转发」：预填远程主机/端口并直接打开新建弹窗
+  const portForwardDraft = usePortForwardDraftStore(s => s.draft)
+  const clearPortForwardDraft = usePortForwardDraftStore(s => s.clearDraft)
+  useEffect(() => {
+    if (!portForwardDraft || portForwardDraft.connectionId !== connectionId) return
+    setKind('local')
+    // 小于 1024 的端口本机监听通常要 root，默认让系统自动分配本地端口更稳妥
+    setLocalPort(portForwardDraft.port >= 1024 ? portForwardDraft.port : 0)
+    setRemoteHost(portForwardDraft.host)
+    setRemotePort(portForwardDraft.port)
+    setRuleName('')
+    setFormErrors({})
+    setAddVisible(true)
+    clearPortForwardDraft(portForwardDraft.nonce)
+  }, [portForwardDraft, connectionId, clearPortForwardDraft])
 
   const currentForwards = useMemo(
     () => forwards.filter(f => f.connection_id === connectionId),

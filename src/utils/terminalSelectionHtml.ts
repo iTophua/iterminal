@@ -1,4 +1,5 @@
 import type { IBuffer, IBufferCell, IBufferRange, ITheme } from '@xterm/xterm'
+import type { BlockSelection } from './terminalBlockSelection'
 
 /**
  * 终端选中内容 → 带颜色的 HTML（写进剪贴板的 text/html）。
@@ -197,6 +198,82 @@ export function buildSelectionHtml(
     } else {
       lines.push(segments)
     }
+  }
+
+  const text = lines.map(line => line.map(s => s.text).join('')).join('\n')
+  if (!text) return { html: '', text: '' }
+
+  const body = lines.map((line) => {
+    if (line.length === 0) return ''
+    return line.map((seg) => {
+      const css = cssOf(seg.style, palette)
+      return css ? `<span style="${css}">${escapeHtml(seg.text)}</span>` : escapeHtml(seg.text)
+    }).join('')
+  }).join('\n')
+
+  const preStyle = [
+    'margin:0',
+    'padding:8px 10px',
+    `background:${palette.background}`,
+    `color:${palette.foreground}`,
+    'font-family:Menlo,Monaco,Consolas,\'Liberation Mono\',monospace',
+    'font-size:12px',
+    'line-height:1.5',
+    'white-space:pre-wrap',
+    'word-break:break-all',
+    'border-radius:6px',
+  ].join(';')
+
+  return { html: `<pre style="${preStyle}">${body}</pre>`, text }
+}
+
+/**
+ * 矩形（块）选区 → 带格式的 HTML 与纯文本：按列取 [startCol, endCol)、逐行裁掉行尾空白，
+ * 不做软换行合并（保持表格列对齐）。与 buildSelectionHtml 共用单元格样式生成逻辑。
+ */
+export function buildBlockSelectionHtml(
+  buffer: IBuffer,
+  sel: BlockSelection,
+  palette: SelectionPalette,
+  cols: number,
+): SelectionHtmlResult {
+  if (sel.endRow <= sel.startRow || sel.endCol <= sel.startCol) return { html: '', text: '' }
+
+  const lines: Segment[][] = []
+  for (let y = sel.startRow; y < sel.endRow; y++) {
+    const line = buffer.getLine(y)
+    if (!line) {
+      lines.push([])
+      continue
+    }
+    const to = Math.min(sel.endCol, line.length, cols)
+    const segments: Segment[] = []
+    for (let x = sel.startCol; x < to; x++) {
+      const cell = line.getCell(x)
+      if (!cell) continue
+      if (cell.getWidth() === 0) continue
+      const chars = cell.getChars() || ' '
+      let fg = colorFromCell(cell, 'fg', palette)
+      let bg = colorFromCell(cell, 'bg', palette)
+      if (cell.isInverse()) {
+        const tmp = fg
+        fg = bg
+        bg = tmp
+      }
+      appendCell(segments, chars, {
+        color: fg,
+        background: bg,
+        bold: cell.isBold() > 0,
+        italic: cell.isItalic() > 0,
+        underline: cell.isUnderline() > 0,
+        strikethrough: cell.isStrikethrough() > 0,
+        overline: cell.isOverline() > 0,
+        dim: cell.isDim() > 0,
+      })
+      if (cell.getWidth() === 2) x++
+    }
+    trimTrailingSpaces(segments)
+    lines.push(segments)
   }
 
   const text = lines.map(line => line.map(s => s.text).join('')).join('\n')

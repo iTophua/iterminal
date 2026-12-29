@@ -85,10 +85,12 @@ export function ShortcutHelpModal({ visible, onClose }: ShortcutHelpModalProps) 
       // 终端
       { action: '清屏', shortcut: shortcutSettings.clearScreen, category: 'terminal' },
       { action: '全屏切换', shortcut: shortcutSettings.fullscreen, category: 'terminal' },
+      { action: '按列选择（矩形选区）', shortcut: 'Alt+拖动', category: 'terminal' },
       // 编辑与搜索
       { action: '搜索终端内容', shortcut: shortcutSettings.search, category: 'edit' },
       { action: '复制选中内容', shortcut: shortcutSettings.copy, category: 'edit' },
       { action: '粘贴内容', shortcut: shortcutSettings.paste, category: 'edit' },
+      { action: '多行命令编辑器', shortcut: isMacPlatform() ? 'Cmd+Shift+Enter' : 'Ctrl+Shift+Enter', category: 'edit' },
       { action: '查看命令历史', shortcut: shortcutSettings.showHistory, category: 'edit' },
       { action: '下一个自动补全建议', shortcut: shortcutSettings.nextSuggestion, category: 'edit' },
       { action: '上一个自动补全建议', shortcut: shortcutSettings.prevSuggestion, category: 'edit' },

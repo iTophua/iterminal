@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { DownOutlined } from '@ant-design/icons'
+import { DownOutlined, PauseCircleOutlined } from '@ant-design/icons'
 import type { Terminal } from '@xterm/xterm'
 import { useTerminalActivityStore } from '../../../stores/terminalActivityStore'
 import { useTerminalStore } from '../../../stores/terminalStore'
+import { formatFreezeBytes, toggleTerminalFreeze, useTerminalFreezeStore } from '../../../utils/terminalFreeze'
 
 /** 小鼠标图标（图标库里没有合适的） */
 function MouseIcon() {
@@ -82,6 +83,35 @@ export function MouseCaptureHint({ sessionKey }: OverlayProps) {
       {expanded && <span>{MOUSE_HINT}</span>}
       <MouseIcon />
     </div>
+  )
+}
+
+/**
+ * 输出冻结指示条：冻结期间显示在终端顶部中间，提示后台仍在接收、缓冲了多少，点一下恢复并补写。
+ * 不遮住右上角工具栏，也不挡终端输入（只占顶上一小条）。
+ */
+export function OutputFreezeBanner({ sessionKey }: OverlayProps) {
+  const frozen = useTerminalFreezeStore(s => Boolean(s.frozen[sessionKey]))
+  const autoFrozen = useTerminalFreezeStore(s => Boolean(s.auto[sessionKey]))
+  const pending = useTerminalFreezeStore(s => s.pending[sessionKey])
+  if (!frozen) return null
+  const size = formatFreezeBytes(pending?.bytes ?? 0)
+  return (
+    <button
+      type="button"
+      className="term-freeze-pill"
+      data-auto={autoFrozen ? 'true' : undefined}
+      title={autoFrozen
+        ? '输出过快，已自动暂停：后台仍在接收并缓存，点击恢复继续显示积压的输出；如果刷屏还在继续，可先在终端按 Ctrl+C 停止该命令'
+        : '输出已冻结：画面暂停更新，后台继续接收；点击恢复并显示积压的输出'}
+      onClick={() => toggleTerminalFreeze(sessionKey)}
+    >
+      <PauseCircleOutlined style={{ fontSize: 12 }} />
+      <span>{autoFrozen ? '输出过快，已自动暂停' : '输出已冻结'}</span>
+      <b>{size}</b>
+      {pending?.truncated && <span className="term-freeze-trunc">较早部分已丢弃</span>}
+      <span className="term-freeze-resume">点击恢复</span>
+    </button>
   )
 }
 

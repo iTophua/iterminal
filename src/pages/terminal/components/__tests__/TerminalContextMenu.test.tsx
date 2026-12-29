@@ -65,7 +65,7 @@ describe('TerminalContextMenu · 挂载与语义', () => {
     }
     // 固定项与布局相关项之间有一条分隔线
     expect(screen.getAllByRole('separator')).toHaveLength(1)
-    expect(screen.getAllByRole('menuitem')).toHaveLength(10)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(12)
   })
 
   it('菜单里的 click / mousedown 不向外冒泡（终端容器不会再收到一次），菜单上的右键被阻止默认行为', () => {
@@ -102,7 +102,7 @@ describe('TerminalContextMenu · 经典布局', () => {
     expect(props.onSplitVertical).toHaveBeenCalledTimes(1)
     // 收尾（关闭菜单）由 Terminal 负责
     expect(props.onClose).not.toHaveBeenCalled()
-    expect(screen.getAllByRole('menuitem')).toHaveLength(10)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(12)
   })
 
   it('已在分屏面板里：只提供「关闭分屏」', () => {
@@ -116,7 +116,7 @@ describe('TerminalContextMenu · 经典布局', () => {
     expect(props.onCloseSplit).toHaveBeenCalledTimes(1)
     expect(props.onSplitHorizontal).not.toHaveBeenCalled()
     expect(props.onSplitVertical).not.toHaveBeenCalled()
-    expect(screen.getAllByRole('menuitem')).toHaveLength(9)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(11)
   })
 })
 
@@ -150,7 +150,7 @@ describe('TerminalContextMenu · AI 项', () => {
     expect(queryItem(/AI/)).toBeNull()
     expect(queryItem(/AI 对话/)).toBeNull()
     // 6 个固定项 + 2 个分屏项
-    expect(screen.getAllByRole('menuitem')).toHaveLength(8)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(10)
   })
 
   it('aiEnabled=true 时有「AI 分析」与「发送到 AI 对话」，点击各调各的回调', () => {

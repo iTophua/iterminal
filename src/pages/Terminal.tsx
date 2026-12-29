@@ -15,6 +15,11 @@ import {
   CloseCircleOutlined,
   MinusCircleOutlined,
   ShrinkOutlined,
+  DockerOutlined,
+  LinkOutlined,
+  CopyOutlined,
+  CodeOutlined,
+  LoginOutlined,
 } from '@ant-design/icons'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -25,9 +30,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent, DragStartEvent } from '@dnd-kit/core'
 import { SortableContext, sortableKeyboardCoordinates, horizontalListSortingStrategy } from '@dnd-kit/sortable'
-import { Panel, Group, Separator } from 'react-resizable-panels'
+import { Panel, Group, Separator, type GroupImperativeHandle } from 'react-resizable-panels'
 import '@xterm/xterm/css/xterm.css'
 import { useTerminalStore } from '../stores/terminalStore'
+import type { SplitPane } from '../stores/terminalStore'
 import { useThemeStore } from '../stores/themeStore'
 import { useHistoryStore } from '../stores/historyStore'
 import { useLicenseStore } from '../stores/licenseStore'
@@ -51,6 +57,7 @@ import {
 } from './terminal/lazyPanels'
 import { buildCockpitDrawerPanels, CockpitDockerPanel, CockpitAiPanel } from './terminal/cockpitDrawerPanels'
 import { TerminalContextMenu } from './terminal/components/TerminalContextMenu'
+import { LinkActionMenu, type LinkActionMenuItem } from './terminal/components/LinkActionMenu'
 import { HistoryCommandModal } from './terminal/components/HistoryCommandModal'
 import { EmptyTerminalView } from './terminal/components/EmptyTerminalView'
 import { SplitPaneTree, type SplitPaneViewCtx } from './terminal/components/SplitPaneTree'
@@ -61,6 +68,7 @@ import { useDisconnectListeners } from './terminal/hooks/useDisconnectListeners'
 import { useMcpActivity } from './terminal/hooks/useMcpActivity'
 import { useSessionClose } from './terminal/hooks/useSessionClose'
 import { useAiBridge } from './terminal/hooks/useAiBridge'
+import { useTerminalFileDrop } from './terminal/hooks/useTerminalFileDrop'
 import { useTabContextMenu } from './terminal/hooks/useTabContextMenu'
 import { useContextMenuActions } from './terminal/hooks/useContextMenuActions'
 import { useGlobalShortcuts } from './terminal/hooks/useGlobalShortcuts'
@@ -71,6 +79,8 @@ import { CockpitLayout } from './terminal/layouts/cockpit/CockpitLayout'
 import type { CockpitDrawerTab } from './terminal/layouts/cockpit/ToolDrawer'
 import type { TabMenuEntry } from './terminal/components'
 import { ShortcutHelpModal } from './terminal/components/ShortcutHelpModal'
+import { MultiLineCommandEditor } from './terminal/components/MultiLineCommandEditor'
+import { useMultiLineEditorStore } from '../stores/multiLineEditorStore'
 import { DragToNewWindowOverlay } from './terminal/components/DragToNewWindowOverlay'
 import { useConnectionDragToNewWindow } from './terminal/hooks/useConnectionDrag'
 import { getAllSessions, getActiveSessionInPane, findPaneBySessionId, getVisibleSessions } from '../utils/paneUtils'
@@ -87,6 +97,14 @@ import { createSessionLogger } from '../services/sessionLog'
 import type { SessionLogger } from '../utils/sessionLog'
 import { paintGhostText, hideGhostText as hideOverlayElement } from '../components/GhostTextOverlay'
 import { paintCommandLine, hideCommandLine, commandLineColors, BUILTIN_COMMANDS } from '../utils/commandLineHighlight'
+import { clearTerminalFreeze } from '../utils/terminalFreeze'
+import { disposeBlockSelection, useTerminalBlockSelectionStore } from '../utils/terminalBlockSelection'
+import { useTerminalFilterStore } from '../utils/terminalFilter'
+import { disposeTerminalFilterView, refreshTerminalFilterViews } from '../utils/terminalFilterOverlay'
+import { disposeTerminalRepeatFoldView, refreshTerminalRepeatFoldViews } from '../utils/terminalRepeatFoldOverlay'
+import { smartLinkKindLabel, type SmartLink } from '../utils/terminalSmartLinks'
+import { useDockerFocusStore } from '../stores/dockerFocusStore'
+import { usePortForwardDraftStore } from '../stores/portForwardDraftStore'
 import type { Connection } from '../types/shared'
 import {
   activeSessionsKey,
@@ -100,6 +118,17 @@ import {
 
 /** 与 Sidebar / App 保持一致：独立窗口在 mac 上要给红绿灯留位置 */
 const IS_MAC = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().indexOf('MAC') >= 0
+const HISTORY_FAVORITES_KEY = 'iterminal_history_favorites'
+
+function loadHistoryFavorites(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_FAVORITES_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 interface TerminalProps {
   singleConnectionMode?: boolean
@@ -150,6 +179,8 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const setCurrentPath = useTerminalStore(state => state.setCurrentPath)
   const updateSessionShellId = useTerminalStore(state => state.updateSessionShellId)
   const splitPane = useTerminalStore(state => state.splitPane)
+  const updatePaneSizes = useTerminalStore(state => state.updatePaneSizes)
+  const equalizeSplits = useTerminalStore(state => state.equalizeSplits)
   const splitPaneWithPosition = useTerminalStore(state => state.splitPaneWithPosition)
   const moveSessionToSplitPane = useTerminalStore(state => state.moveSessionToSplitPane)
   const closePane = useTerminalStore(state => state.closePane)
@@ -266,6 +297,10 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     delete cmdStartTimesRef.current[key]
     delete cmdStartsRef.current[key]
     delete lastFailedRef.current[key]
+    clearTerminalFreeze(key)
+    disposeBlockSelection(key)
+    disposeTerminalFilterView(key)
+    disposeTerminalRepeatFoldView(key)
     const activity = useTerminalActivityStore.getState()
     activity.remove(key)
     if (activity.commandStatus?.sessionKey === key) {
@@ -495,6 +530,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const loadHistory = useHistoryStore(state => state.loadHistory)
   const addCommand = useHistoryStore(state => state.addCommand)
   const historyCaches = useHistoryStore(state => state.caches)
+  const historyGlobalCache = useHistoryStore(state => state.globalCache)
   const clearConnectionHistory = useHistoryStore(state => state.clearConnectionHistory)
   
   useEffect(() => {
@@ -520,8 +556,12 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
 
   const [historyModalVisible, setHistoryModalVisible] = useState(false)
   const [historyModalKey, setHistoryModalKey] = useState<string | null>(null)
+  const multiLineKey = useMultiLineEditorStore(s => s.targetKey)
   const [historySearchText, setHistorySearchText] = useState('')
   const [historySelectedIndex, setHistorySelectedIndex] = useState(0)
+  // 历史命令面板：按连接过滤（all = 全部连接）与收藏置顶
+  const [historyConnectionFilter, setHistoryConnectionFilter] = useState<string>('all')
+  const [historyFavorites, setHistoryFavorites] = useState<string[]>(() => loadHistoryFavorites())
 
   useEffect(() => {
     if (historyModalVisible) {
@@ -538,6 +578,9 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   const showHistoryModal = useCallback((key: string) => {
     const [connId] = key.split('_')
     void loadHistory(connId)
+    void useHistoryStore.getState().loadGlobalHistory()
+    setHistoryFavorites(loadHistoryFavorites())
+    setHistoryConnectionFilter('all')
     setHistoryModalKey(key)
     setHistoryModalVisible(true)
     setHistorySearchText('')
@@ -563,12 +606,15 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
 
   // 快捷键帮助浮层
   const [shortcutHelpVisible, setShortcutHelpVisible] = useState(false)
+  // 经典分屏：临时最大化的窗格；各分屏 Group 的命令式句柄（均分/重置时 setLayout）
+  const [maximizedPane, setMaximizedPane] = useState<{ connectionId: string; paneId: string } | null>(null)
+  const paneGroupRefs = useRef<Record<string, GroupImperativeHandle | null>>({})
 
   const toggleShortcutHelp = useCallback(() => {
     setShortcutHelpVisible(prev => !prev)
   }, [])
 
-  const selectHistoryCommand = useCallback((command: string) => {
+  const selectHistoryCommand = useCallback((command: string, sendImmediately = false) => {
     if (!historyModalKey) return
     const key = historyModalKey
     if (shellIdsRef.current[key]) {
@@ -576,7 +622,7 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
       // 先发 Ctrl+U 清空当前行：弹出历史弹窗的快捷键（macOptionIsMeta 下 Option 组合键）
       // 可能在 PTY 里留下一个 dead-key 回显字符（如 ˙），直接写命令会拼到脏字符后面。
       enqueueWriteRef.current(key, '\x15')
-      enqueueWriteRef.current(key, command)
+      enqueueWriteRef.current(key, command + (sendImmediately ? '\r' : ''))
       // 命令提示引擎按回显重新对齐；选中的是完整命令，回显后不接延伸建议
       noteExternalWrite(key, command, true)
     }
@@ -589,34 +635,65 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     })
   }, [historyModalKey, hideHistoryModal, noteExternalWrite])
 
+  const historyModalData = useMemo(() => {
+    if (!historyModalKey) return []
+    const source = historyConnectionFilter === 'all'
+      ? historyGlobalCache
+      : (historyCaches.get(historyConnectionFilter) || [])
+    const q = historySearchText.trim().toLowerCase()
+    const matched = q ? source.filter(c => c.text.toLowerCase().includes(q)) : source
+    const favorites = new Set(historyFavorites)
+    // 收藏置顶（稳定排序：其余保持源列表顺序）
+    const sorted = [...matched].sort((a, b) => Number(favorites.has(b.text)) - Number(favorites.has(a.text)))
+    return sorted.slice(0, 80).map(c => ({
+      text: c.text,
+      count: c.count,
+      timestamp: c.timestamp,
+      favorite: favorites.has(c.text),
+    }))
+  }, [historyModalKey, historyConnectionFilter, historyCaches, historyGlobalCache, historySearchText, historyFavorites])
+
+  const historyConnectionOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of allConnections) map.set(c.id, c.name)
+    for (const cc of connectedConnections) if (!map.has(cc.connectionId)) map.set(cc.connectionId, cc.connection.name)
+    return [{ value: 'all', label: '全部连接' }, ...Array.from(map, ([value, label]) => ({ value, label }))]
+  }, [allConnections, connectedConnections])
+
+  const toggleHistoryFavorite = useCallback((text: string) => {
+    setHistoryFavorites(prev => {
+      const next = prev.includes(text) ? prev.filter(t => t !== text) : [...prev, text]
+      try {
+        window.localStorage.setItem(HISTORY_FAVORITES_KEY, JSON.stringify(next))
+      } catch {
+        // 存储不可用时仅本次会话生效
+      }
+      return next
+    })
+  }, [])
+
   useEffect(() => {
     if (!historyModalVisible || !historyModalKey) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const { caches } = useHistoryStore.getState()
-      const [connId] = historyModalKey.split('_')
-      const cache = caches.get(connId) || []
-      const filtered = historySearchText
-        ? cache.filter(c => c.text.toLowerCase().includes(historySearchText.toLowerCase()))
-        : cache
-      const maxIndex = Math.min(filtered.length, 50) - 1
+      const maxIndex = historyModalData.length - 1
 
       if (e.key === 'ArrowUp') {
         e.preventDefault()
-        setHistorySelectedIndex(i => i > 0 ? i - 1 : maxIndex)
+        setHistorySelectedIndex(i => i > 0 ? i - 1 : Math.max(0, maxIndex))
       } else if (e.key === 'ArrowDown') {
         e.preventDefault()
         setHistorySelectedIndex(i => i < maxIndex ? i + 1 : 0)
       } else if (e.key === 'Enter') {
         e.preventDefault()
-        const item = filtered[historySelectedIndex]
-        if (item) selectHistoryCommand(item.text)
+        const item = historyModalData[historySelectedIndex]
+        if (item) selectHistoryCommand(item.text, e.metaKey || e.ctrlKey)
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [historyModalVisible, historyModalKey, historySearchText, historySelectedIndex, selectHistoryCommand])
+  }, [historyModalVisible, historyModalKey, historyModalData, historySelectedIndex, selectHistoryCommand])
 
   const {
     contextMenu,
@@ -626,15 +703,23 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
   // 「AI 分析选中内容」的文案取决于右键那一刻有没有选区：在事件里读终端实例并记下来，渲染时不读 ref
   const [contextMenuHasSelection, setContextMenuHasSelection] = useState(false)
   const openContextMenu = useCallback((e: React.MouseEvent, sessionKey: string) => {
-    setContextMenuHasSelection(terminalInstances.current[sessionKey]?.hasSelection() ?? false)
+    setContextMenuHasSelection(
+      Boolean(useTerminalBlockSelectionStore.getState().selections[sessionKey])
+      || (terminalInstances.current[sessionKey]?.hasSelection() ?? false)
+    )
     handleContextMenu(e, sessionKey)
   }, [handleContextMenu])
 
   const [searchText, setSearchText] = useState('')
   const [searchMode, setSearchMode] = useState<'normal' | 'regex' | 'wholeWord'>('normal')
+  const [searchFilter, setSearchFilter] = useState(false)
   const [activeSearchSessionKey, setActiveSearchSessionKey] = useState<string | null>(null)
   // 当前一轮搜索的结果（第几个 / 共几个），由搜索插件在高亮匹配时回报
   const [searchResult, setSearchResult] = useState<TerminalSearchResult | null>(null)
+  // 智能链接（容器 ID / IP:端口 / user@host）的动作菜单
+  const [linkMenu, setLinkMenu] = useState<{ x: number; y: number; sessionKey: string; link: SmartLink } | null>(null)
+  // 菜单里选「输入命令」后写入对应终端并还焦点：放到 effect 里做，避免渲染期间触碰 ref
+  const [pendingInsert, setPendingInsert] = useState<{ sessionKey: string; text: string; nonce: number } | null>(null)
 
   // 搜索框关掉或清空后，各终端里的匹配高亮要一并清掉；
   // 换了搜索目标时，上一个终端的高亮也清掉
@@ -645,6 +730,33 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     }
     if (!keep) setSearchResult(null)
   }, [activeSearchSessionKey, searchText])
+
+  // 过滤视图（只看匹配行）：开关打开时把关键字/模式同步给终端里的过滤浮层（空关键字也有提示态）
+  useEffect(() => {
+    if (!searchFilter || !activeSearchSessionKey) {
+      useTerminalFilterStore.getState().clear()
+      return
+    }
+    useTerminalFilterStore.getState().setFilter({
+      sessionKey: activeSearchSessionKey,
+      query: searchText,
+      mode: searchMode,
+    })
+  }, [searchFilter, activeSearchSessionKey, searchText, searchMode])
+
+  // 搜索整体收起时把过滤开关也复位（下次打开搜索从终端视图开始）
+  useEffect(() => {
+    if (!activeSearchSessionKey && searchFilter) setSearchFilter(false)
+  }, [activeSearchSessionKey, searchFilter])
+
+  const handleToggleSearchFilter = useCallback(() => setSearchFilter(v => !v), [])
+  // 过滤浮层里点「退出过滤」：只关过滤，保留搜索框和搜索高亮
+  const exitTerminalFilter = useCallback(() => setSearchFilter(false), [])
+  const openSmartLinkMenu = useCallback((sessionKey: string, link: SmartLink, x: number, y: number) => {
+    hideContextMenu()
+    setLinkMenu({ x, y, sessionKey, link })
+  }, [hideContextMenu])
+  const closeLinkMenu = useCallback(() => setLinkMenu(null), [])
 
   const {
     monitorVisible,
@@ -659,10 +771,12 @@ function Terminal({ singleConnectionMode = false }: TerminalProps) {
     dockerVisible,
     setDockerVisible,
     toggleDocker,
+    openDocker,
     toggleMonitor,
     openFileManager,
     toggleSnippets,
     togglePortForward,
+    openPortForward,
   } = useRightPanels(activeConnectionId, fileManagerVisible, setFileManagerVisible)
 
   // 悬停 Docker 图标时预取容器列表：真正点开时先用缓存顶上，再后台刷新
@@ -931,8 +1045,10 @@ const handlePointerUp = () => {
         term.refresh(0, term.rows - 1)
       }
     }
-    // 浮层里的颜色是直接写进 DOM 的（命令提示、输入着色），主题换了要重画一次
+    // 浮层里的颜色是直接写进 DOM 的（命令提示、输入着色、过滤视图、重复行折叠），主题换了要重画一次
     Object.keys(terminalInstances.current).forEach(key => scheduleGhostRender(key))
+    refreshTerminalFilterViews()
+    refreshTerminalRepeatFoldViews()
   }, [currentThemeColors, scheduleGhostRender])
   
   // 强制在新窗口模式下等待 store 数据
@@ -1010,6 +1126,57 @@ const handlePointerUp = () => {
     enqueueWriteRef.current = enqueueWrite
   }, [enqueueWrite])
 
+  // ===== 智能链接（容器 ID / IP:端口 / user@host）动作 =====
+  const copySmartLink = useCallback(async (text: string, okMsg: string) => {
+    try {
+      await writeText(text)
+      message.success(okMsg)
+    } catch {
+      message.error('复制失败')
+    }
+  }, [message])
+
+  // 打开面板前把活动连接切到链接所属的连接（分屏里点了另一条连接的链接时）
+  const activateLinkConnection = useCallback((connId: string) => {
+    if (connId === activeConnectionId) return
+    if (connectedConnections.some(c => c.connectionId === connId)) {
+      setActiveConnection(connId)
+    }
+  }, [activeConnectionId, connectedConnections, setActiveConnection])
+
+  const openDockerLogsFromLink = useCallback((connId: string, containerId: string) => {
+    activateLinkConnection(connId)
+    if (cockpitMode) setCockpitDrawer({ open: true, tab: 'docker' })
+    else openDocker()
+    useDockerFocusStore.getState().requestContainerLogs(connId, containerId)
+  }, [activateLinkConnection, cockpitMode, setCockpitDrawer, openDocker])
+
+  const openPortForwardFromLink = useCallback((connId: string, host: string, port: number) => {
+    if (!portForwardEnabled) {
+      message.warning('端口转发当前不可用')
+      return
+    }
+    activateLinkConnection(connId)
+    if (cockpitMode) setCockpitDrawer({ open: true, tab: 'ports' })
+    else openPortForward()
+    // 0.0.0.0 是监听地址，从本机访问时用 127.0.0.1
+    usePortForwardDraftStore.getState().requestDraft(connId, host === '0.0.0.0' ? '127.0.0.1' : host, port)
+  }, [portForwardEnabled, activateLinkConnection, cockpitMode, setCockpitDrawer, openPortForward, message])
+
+  const requestInsert = useCallback((sessionKey: string, text: string) => {
+    setPendingInsert(prev => ({ sessionKey, text, nonce: (prev?.nonce ?? 0) + 1 }))
+  }, [])
+
+  useEffect(() => {
+    if (!pendingInsert) return
+    enqueueWrite(pendingInsert.sessionKey, pendingInsert.text)
+    noteExternalWrite(pendingInsert.sessionKey, pendingInsert.text)
+    const raf = requestAnimationFrame(() => {
+      terminalInstances.current[pendingInsert.sessionKey]?.focus()
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [pendingInsert, enqueueWrite, noteExternalWrite, terminalInstances])
+
   const { handleReconnect, reconnectTimersRef, reconnectBlockedRef, getReconnectDelay, disconnectHandledRef } = useReconnect({
     connectedConnectionsRef,
     setConnectionReconnecting,
@@ -1056,6 +1223,8 @@ const handlePointerUp = () => {
     setCurrentPath,
     setCockpitDrawer,
     setFileManagerVisible,
+    openSmartLinkMenu,
+    exitTerminalFilter,
     xtermDomRefs,
     mouseObserversRef,
     shortcutSettingsRef,
@@ -1142,6 +1311,8 @@ const handlePointerUp = () => {
     aiEnabled,
     cmdBadgeTimerRef,
   })
+  // 本地文件拖进终端：上传到当前目录并在命令行插入路径
+  useTerminalFileDrop({ enqueueWrite, noteExternalWrite, terminalInstances })
   const { handleSessionTabContextMenu, tabMenu, handleCloseConnections, handleCloseSessions, handleConnectionTabContextMenu, hideTabMenu } = useTabContextMenu({
     handleCloseConnection,
     handleCloseSession,
@@ -1341,6 +1512,68 @@ const handlePointerUp = () => {
 
   // 右键菜单条目：连接 scope 提供 分屏/关闭类操作，会话 scope 提供 关闭类操作
   // 分屏树渲染需要的 ref 与回调（见 SplitPaneTree.tsx）
+  const refreshSplitFit = useCallback(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => Object.values(fitAddons.current).forEach(fitQuietly))
+    })
+  }, [fitAddons])
+
+  /** 把 store 里该连接各分屏节点保存的比例应用到对应的 Group（不重建终端 DOM） */
+  const applyStoredPaneLayouts = useCallback((connectionId: string) => {
+    const conn = useTerminalStore.getState().connectedConnections.find(c => c.connectionId === connectionId)
+    if (!conn) return
+    const walk = (pane: SplitPane) => {
+      if (!pane.children || pane.children.length === 0) return
+      const group = paneGroupRefs.current[pane.id]
+      if (group) {
+        const children = pane.children
+        const sizes = pane.sizes && pane.sizes.length === children.length
+          ? pane.sizes
+          : children.map(() => 100 / children.length)
+        const layout: Record<string, number> = {}
+        children.forEach((child, i) => { layout[child.id] = sizes[i] })
+        group.setLayout(layout)
+      }
+      pane.children.forEach(walk)
+    }
+    walk(conn.rootPane)
+  }, [])
+
+  const handleToggleMaximizePane = useCallback((connectionId: string, paneId: string) => {
+    setMaximizedPane(prev => (prev && prev.connectionId === connectionId && prev.paneId === paneId ? null : { connectionId, paneId }))
+    // 恢复/最大化后按 store 里保存的比例重新应用布局（最大化期间不写回比例）
+    requestAnimationFrame(() => {
+      applyStoredPaneLayouts(connectionId)
+      refreshSplitFit()
+    })
+  }, [applyStoredPaneLayouts, refreshSplitFit])
+
+  const setPaneGroupRef = useCallback((paneId: string, node: GroupImperativeHandle | null) => {
+    if (node) paneGroupRefs.current[paneId] = node
+    else delete paneGroupRefs.current[paneId]
+  }, [])
+
+  const handlePaneLayoutChanged = useCallback((connectionId: string, paneId: string, sizes: number[]) => {
+    updatePaneSizes(connectionId, paneId, sizes)
+  }, [updatePaneSizes])
+
+  const handleResetSplitSizes = useCallback((connectionId: string, paneId: string, childCount: number) => {
+    const size = 100 / Math.max(1, childCount)
+    updatePaneSizes(connectionId, paneId, Array.from({ length: childCount }, () => size))
+    // 双击事件紧跟分隔线的第二次抬起：等这一轮指针事件处理完再 setLayout，避免被库的拖拽收尾覆盖
+    requestAnimationFrame(() => {
+      applyStoredPaneLayouts(connectionId)
+      refreshSplitFit()
+    })
+  }, [updatePaneSizes, applyStoredPaneLayouts, refreshSplitFit])
+
+  const handleEqualizeSplits = useCallback((connectionId: string) => {
+    equalizeSplits(connectionId)
+    setMaximizedPane(null)
+    applyStoredPaneLayouts(connectionId)
+    refreshSplitFit()
+  }, [equalizeSplits, applyStoredPaneLayouts, refreshSplitFit])
+
   const splitPaneView: SplitPaneViewCtx = {
     fitAddons,
     connectedConnections,
@@ -1348,6 +1581,7 @@ const handlePointerUp = () => {
     activeSearchSessionKey,
     searchText,
     searchMode,
+    searchFilter,
     searchResult,
     dropTarget,
     terminalRefs,
@@ -1361,9 +1595,16 @@ const handlePointerUp = () => {
     setActiveSearchSessionKey,
     setSearchText,
     setSearchMode,
+    handleToggleSearchFilter,
     handleSessionDragStart,
     handleCloseSplitPane,
     handleSessionTabContextMenu,
+    maximizedPane,
+    setPaneGroupRef,
+    handleToggleMaximizePane,
+    handleEqualizeSplits,
+    handlePaneLayoutChanged,
+    handleResetSplitSizes,
   }
 
   const tabMenuItems: TabMenuEntry[] = useMemo(() => {
@@ -1583,17 +1824,6 @@ const handlePointerUp = () => {
     })
   }, [activeConnectionId, connectionSplitIds, cockpitMode])
 
-  const historyModalData = useMemo(() => {
-    if (!historyModalKey) return []
-    const [connId] = historyModalKey.split('_')
-    const cache = historyCaches.get(connId) || []
-    const filtered = historySearchText
-      ? cache.filter(c => c.text.toLowerCase().includes(historySearchText.toLowerCase()))
-      : cache
-    return filtered.slice(0, 50)
-  }, [historyModalKey, historyCaches, historySearchText])
-
-
   // ===== 驾驶舱布局 =====
   // 驾驶舱下新发起的连接：连接后聚焦新会话窗口
   const handleCockpitHostClick = useCallback(async (conn: Connection) => {
@@ -1664,9 +1894,50 @@ const handlePointerUp = () => {
     [activeConnectionId, aiEnabled, portForwardEnabled, aiChatInitialText, insertIntoActiveSession, readActiveTerminalContext],
   )
 
+  // 智能链接动作菜单：按链接类型组装动作
+  let linkMenuNode: React.ReactNode = null
+  if (linkMenu) {
+    const { x, y, sessionKey, link } = linkMenu
+    const connId = sessionKey.split('_')[0]
+    const items: LinkActionMenuItem[] = []
+    if (link.kind === 'container-id') {
+      items.push(
+        { key: 'logs', label: '在 Docker 面板查看日志', icon: <DockerOutlined />, onClick: () => openDockerLogsFromLink(connId, link.id) },
+        { key: 'tail', label: '输入 docker logs -f 命令', icon: <CodeOutlined />, onClick: () => requestInsert(sessionKey, `docker logs -f --tail 200 ${link.id}`) },
+        { key: 'copy', label: '复制容器 ID', icon: <CopyOutlined />, onClick: () => { void copySmartLink(link.id, '已复制容器 ID') } },
+      )
+    } else if (link.kind === 'ip-port') {
+      items.push(
+        { key: 'forward', label: '创建端口转发…', icon: <LinkOutlined />, onClick: () => openPortForwardFromLink(connId, link.host, link.port) },
+        { key: 'copy-addr', label: '复制 IP:端口', icon: <CopyOutlined />, onClick: () => { void copySmartLink(`${link.host}:${link.port}`, '已复制地址') } },
+        { key: 'copy-host', label: '复制 IP', icon: <CopyOutlined />, onClick: () => { void copySmartLink(link.host, '已复制 IP') } },
+      )
+    } else {
+      const sshCmd = link.port
+        ? `ssh -p ${link.port} ${link.user}@${link.host}`
+        : `ssh ${link.user}@${link.host}`
+      items.push(
+        { key: 'ssh', label: `输入 ${sshCmd}`, icon: <LoginOutlined />, onClick: () => requestInsert(sessionKey, sshCmd) },
+        { key: 'copy', label: '复制 user@host', icon: <CopyOutlined />, onClick: () => { void copySmartLink(link.text, '已复制 SSH 目标') } },
+        { key: 'copy-host', label: '复制主机', icon: <CopyOutlined />, onClick: () => { void copySmartLink(link.host, '已复制主机') } },
+      )
+    }
+    linkMenuNode = (
+      <LinkActionMenu
+        x={x}
+        y={y}
+        kindLabel={smartLinkKindLabel(link)}
+        title={link.text}
+        items={items}
+        onClose={closeLinkMenu}
+      />
+    )
+  }
+
   // 两布局共享的浮层：终端右键菜单 / AI 弹窗 / 历史命令 / 快捷键帮助
   const sharedOverlays = (
     <>
+      {linkMenuNode}
       {contextMenu.visible && (
         <TerminalContextMenu
           x={contextMenu.x}
@@ -1715,11 +1986,48 @@ const handlePointerUp = () => {
             setHistorySelectedIndex(0)
           }}
           onHoverItem={setHistorySelectedIndex}
-          onSelect={selectHistoryCommand}
+          onSelect={(text) => selectHistoryCommand(text, false)}
+          onSend={(text) => selectHistoryCommand(text, true)}
+          connectionFilter={historyConnectionFilter}
+          connectionOptions={historyConnectionOptions}
+          onConnectionFilterChange={(value) => {
+            setHistoryConnectionFilter(value)
+            setHistorySelectedIndex(0)
+            if (value !== 'all') void loadHistory(value)
+          }}
+          onToggleFavorite={toggleHistoryFavorite}
           onClearHistory={() => {
-            const [connId] = historyModalKey.split('_')
-            clearConnectionHistory(connId)
-            message.success('已清空历史命令')
+            if (historyConnectionFilter === 'all') {
+              const ids = new Set<string>([
+                ...allConnections.map(c => c.id),
+                ...connectedConnections.map(c => c.connectionId),
+                ...historyCaches.keys(),
+              ])
+              ids.forEach(id => clearConnectionHistory(id))
+              useHistoryStore.setState({ globalCache: [], globalLoaded: false, globalLoading: false })
+              void useHistoryStore.getState().loadGlobalHistory()
+              message.success('已清空全部连接的历史命令')
+            } else {
+              clearConnectionHistory(historyConnectionFilter)
+              useHistoryStore.setState({ globalCache: [], globalLoaded: false, globalLoading: false })
+              void useHistoryStore.getState().loadGlobalHistory()
+              message.success('已清空历史命令')
+            }
+          }}
+        />
+      )}
+
+      {multiLineKey && (
+        <MultiLineCommandEditor
+          key={multiLineKey}
+          onClose={() => useMultiLineEditorStore.getState().close()}
+          onSend={(text) => {
+            const key = multiLineKey
+            const payload = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+            enqueueWrite(key, payload + '\r')
+            noteExternalWrite(key, payload)
+            useMultiLineEditorStore.getState().close()
+            requestAnimationFrame(() => terminalInstances.current[key]?.focus())
           }}
         />
       )}
@@ -1780,6 +2088,8 @@ const handlePointerUp = () => {
           setSearchText={setSearchText}
           searchMode={searchMode}
           setSearchMode={setSearchMode}
+          searchFilter={searchFilter}
+          setSearchFilter={setSearchFilter}
           drawerPanels={cockpitDrawerPanels}
         />
         {sharedOverlays}

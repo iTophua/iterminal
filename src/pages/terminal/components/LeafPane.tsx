@@ -10,7 +10,7 @@ import type { TerminalThemeColors } from '../../../types/theme'
 import type { TerminalSearchResult } from '../../../utils/terminalSearch'
 import { useTerminalStore } from '../../../stores/terminalStore'
 import { hasSplitChildren } from '../../../utils/paneUtils'
-import { PaneToolbar, DraggableSessionTab, ScrollToBottomPill, MouseCaptureHint, CommandStatusBadge } from './index'
+import { PaneToolbar, DraggableSessionTab, ScrollToBottomPill, MouseCaptureHint, CommandStatusBadge, OutputFreezeBanner } from './index'
 import { GhostTextOverlay } from '../../../components/GhostTextOverlay'
 
 interface LeafPaneProps {
@@ -21,6 +21,8 @@ interface LeafPaneProps {
   activeSearchSessionKey: string | null
   searchText: string
   searchMode: 'normal' | 'regex' | 'wholeWord'
+  /** 过滤视图（只看匹配行）是否开启 */
+  searchFilter: boolean
   /** 当前一轮搜索的结果（第几个 / 共几个），不是本分屏的会话时忽略 */
   searchResult: TerminalSearchResult | null
   dropTarget: { paneId: string; connectionId: string; direction: 'left' | 'right' | 'top' | 'bottom' } | null
@@ -35,9 +37,14 @@ interface LeafPaneProps {
   onSetActiveSearchSessionKey: (key: string | null) => void
   onSetSearchText: (text: string) => void
   onSetSearchMode: (mode: 'normal' | 'regex' | 'wholeWord') => void
+  onToggleSearchFilter: () => void
   onSessionDragStart: (sessionId: string, connectionId: string, title: string) => void
   onCloseSplitPane: (connectionId: string, paneId: string, paneSessions: { id: string; shellId?: string }[]) => void
   onSessionTabContextMenu: (e: React.MouseEvent, connectionId: string, paneId: string, sessionId: string) => void
+  /** 经典分屏：当前窗格是否临时最大化 / 切换最大化 / 均分全部分屏 */
+  maximized?: boolean
+  onToggleMaximizePane?: () => void
+  onEqualizeSplits?: () => void
 }
 
 function areEqual(prevProps: LeafPaneProps, nextProps: LeafPaneProps): boolean {
@@ -62,6 +69,7 @@ function areEqual(prevProps: LeafPaneProps, nextProps: LeafPaneProps): boolean {
   if (prevProps.activeSearchSessionKey !== nextProps.activeSearchSessionKey) return false
   if (prevProps.searchText !== nextProps.searchText) return false
   if (prevProps.searchMode !== nextProps.searchMode) return false
+  if (prevProps.searchFilter !== nextProps.searchFilter) return false
   if (prevProps.searchResult?.sessionKey !== nextProps.searchResult?.sessionKey
     || prevProps.searchResult?.index !== nextProps.searchResult?.index
     || prevProps.searchResult?.total !== nextProps.searchResult?.total) return false
@@ -71,6 +79,7 @@ function areEqual(prevProps: LeafPaneProps, nextProps: LeafPaneProps): boolean {
 
   // dropTarget
   if (prevProps.dropTarget !== nextProps.dropTarget) return false
+  if (Boolean(prevProps.maximized) !== Boolean(nextProps.maximized)) return false
 
   // 不比较 refs 和 callbacks，它们应由父组件保持稳定
   // 如果父组件传递新的 callbacks，说明父组件已重渲染，LeafPane 也应更新
@@ -86,6 +95,7 @@ export const LeafPane = React.memo(function LeafPane({
   activeSearchSessionKey,
   searchText,
   searchMode,
+  searchFilter,
   searchResult,
   dropTarget,
   terminalRefs,
@@ -99,9 +109,13 @@ export const LeafPane = React.memo(function LeafPane({
   onSetActiveSearchSessionKey,
   onSetSearchText,
   onSetSearchMode,
+  onToggleSearchFilter,
   onSessionDragStart,
   onCloseSplitPane,
   onSessionTabContextMenu,
+  maximized,
+  onToggleMaximizePane,
+  onEqualizeSplits,
 }: LeafPaneProps) {
   const { message } = App.useApp()
   const terminalSettings = useTerminalStore((state) => state.terminalSettings)
@@ -226,6 +240,7 @@ export const LeafPane = React.memo(function LeafPane({
           // （useTerminalInit 设为 8px），只要左 padding 不超过这个预留，文字就不会越过容器的裁切边；
           // 把左右留白也挪到 .xterm 上则几乎所有宽度都少一列
           className="term-inner"
+          data-terminal-session-key={`${connectionId}_${s.id}`}
           style={{
             height: '100%',
             background: 'var(--color-bg-container)',
@@ -250,6 +265,7 @@ export const LeafPane = React.memo(function LeafPane({
         <ScrollToBottomPill sessionKey={`${connectionId}_${s.id}`} terminalInstances={terminalInstances} />
         <MouseCaptureHint sessionKey={`${connectionId}_${s.id}`} />
         <CommandStatusBadge sessionKey={`${connectionId}_${s.id}`} />
+        <OutputFreezeBanner sessionKey={`${connectionId}_${s.id}`} />
         {connection?.initializing && s.id === activeSess.id && (
           <div
             style={{
@@ -322,6 +338,7 @@ export const LeafPane = React.memo(function LeafPane({
         searchVisible={searchVisible}
         searchText={searchText}
         searchMode={searchMode}
+        searchFilter={searchFilter}
         searchResult={searchResult}
         themeBackground={currentThemeColors.background}
         onToggleSearch={() => {
@@ -329,6 +346,7 @@ export const LeafPane = React.memo(function LeafPane({
         }}
         onSearchTextChange={onSetSearchText}
         onSearchModeChange={onSetSearchMode}
+        onToggleSearchFilter={onToggleSearchFilter}
         onSplitHorizontal={handleSplitHorizontal}
         onSplitVertical={handleSplitVertical}
         onCloseSplit={handleCloseSplit}
@@ -336,6 +354,9 @@ export const LeafPane = React.memo(function LeafPane({
         onExport={handleExport}
         broadcastEnabled={broadcastEnabled}
         onToggleBroadcast={toggleBroadcast}
+        maximized={maximized}
+        onToggleMaximizePane={onToggleMaximizePane}
+        onEqualizeSplits={onEqualizeSplits}
       />
 
       <Tabs

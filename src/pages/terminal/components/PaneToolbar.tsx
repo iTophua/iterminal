@@ -2,6 +2,7 @@ import { Tooltip, Input } from 'antd'
 import {
   ExportOutlined,
   ClearOutlined,
+  FileTextOutlined,
   SearchOutlined,
   BorderHorizontalOutlined,
   BorderVerticleOutlined,
@@ -10,11 +11,19 @@ import {
   RightOutlined,
   ToolOutlined,
   ThunderboltOutlined,
+  PauseOutlined,
+  CaretRightOutlined,
+  ExpandOutlined,
+  ShrinkOutlined,
+  ColumnWidthOutlined,
+  FilterOutlined,
 } from '@ant-design/icons'
 import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
 import { formatShortcutForDisplay, type ShortcutSettings } from '../../../stores/terminalStore'
 import { runTerminalSearch, formatSearchResult, ERROR_SEARCH_PATTERN, type TerminalSearchResult } from '../../../utils/terminalSearch'
+import { toggleTerminalFreeze, useTerminalFreezeStore } from '../../../utils/terminalFreeze'
+import { useMultiLineEditorStore } from '../../../stores/multiLineEditorStore'
 
 interface PaneToolbarProps {
   sessionKey: string
@@ -24,6 +33,8 @@ interface PaneToolbarProps {
   searchVisible: boolean
   searchText: string
   searchMode: 'normal' | 'regex' | 'wholeWord'
+  /** 过滤视图（只看匹配行）是否开启 */
+  searchFilter: boolean
   /** 当前一轮搜索的结果（第几个 / 共几个） */
   searchResult: TerminalSearchResult | null
   /** 终端背景色，决定搜索高亮用深色还是浅色配色 */
@@ -31,6 +42,7 @@ interface PaneToolbarProps {
   onToggleSearch: () => void
   onSearchTextChange: (text: string) => void
   onSearchModeChange: (mode: 'normal' | 'regex' | 'wholeWord') => void
+  onToggleSearchFilter: () => void
   onSplitHorizontal: () => void
   onSplitVertical: () => void
   onCloseSplit?: () => void
@@ -38,6 +50,9 @@ interface PaneToolbarProps {
   onExport: () => void
   broadcastEnabled: boolean
   onToggleBroadcast: () => void
+  maximized?: boolean
+  onToggleMaximizePane?: () => void
+  onEqualizeSplits?: () => void
 }
 
 /** 工具栏图标按钮：Tooltip + 原生可聚焦 button，带 aria-label / aria-pressed */
@@ -87,11 +102,13 @@ export function PaneToolbar({
   searchVisible,
   searchText,
   searchMode,
+  searchFilter,
   searchResult,
   themeBackground,
   onToggleSearch,
   onSearchTextChange,
   onSearchModeChange,
+  onToggleSearchFilter,
   onSplitHorizontal,
   onSplitVertical,
   onCloseSplit,
@@ -99,9 +116,13 @@ export function PaneToolbar({
   onExport,
   broadcastEnabled,
   onToggleBroadcast,
+  maximized,
+  onToggleMaximizePane,
+  onEqualizeSplits,
 }: PaneToolbarProps) {
   const [isHovered, setIsHovered] = useState(false)
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const frozen = useTerminalFreezeStore(s => Boolean(s.frozen[sessionKey]))
 
   // 高亮全部匹配并跳到下一个 / 上一个。textOverride 给「输入时即搜」用：那时 state 还没更新
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 回调要到事件触发时才读 searchAddons.current（取当时的 SearchAddon），ref 对象本身恒定，依赖数组只能写 searchAddons、写不了编译器推断的 .current
@@ -179,11 +200,24 @@ export function PaneToolbar({
               <ExportOutlined />
             </ToolbarButton>
             <ToolbarButton
+              label="多行命令编辑器（Cmd/Ctrl+Shift+Enter）"
+              onClick={() => useMultiLineEditorStore.getState().open(sessionKey)}
+            >
+              <FileTextOutlined />
+            </ToolbarButton>
+            <ToolbarButton
               label={`搜索 (${formatShortcutForDisplay(shortcutSettings.search)})`}
               active={searchVisible}
               onClick={onToggleSearch}
             >
               <SearchOutlined />
+            </ToolbarButton>
+            <ToolbarButton
+              label={frozen ? '恢复输出（继续显示新输出）' : '冻结输出（暂停画面，后台继续接收）'}
+              active={frozen}
+              onClick={() => toggleTerminalFreeze(sessionKey)}
+            >
+              {frozen ? <CaretRightOutlined /> : <PauseOutlined />}
             </ToolbarButton>
             <ToolbarButton
               label={broadcastEnabled ? '输入广播：已开启（击键同步到所有终端）' : '输入广播：关闭'}
@@ -208,6 +242,20 @@ export function PaneToolbar({
             {hasSplitPanel && onCloseSplit && (
               <ToolbarButton label="关闭当前分屏" onClick={onCloseSplit}>
                 <CloseOutlined />
+              </ToolbarButton>
+            )}
+            {hasSplitPanel && onToggleMaximizePane && (
+              <ToolbarButton
+                label={maximized ? '还原分屏' : '最大化当前分屏（临时只显示这一块）'}
+                active={maximized}
+                onClick={onToggleMaximizePane}
+              >
+                {maximized ? <ShrinkOutlined /> : <ExpandOutlined />}
+              </ToolbarButton>
+            )}
+            {hasSplitPanel && onEqualizeSplits && (
+              <ToolbarButton label="均分全部分屏" onClick={onEqualizeSplits}>
+                <ColumnWidthOutlined />
               </ToolbarButton>
             )}
           </div>
@@ -239,7 +287,7 @@ export function PaneToolbar({
                 onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); onToggleSearch() } }}
                 allowClear
                 style={{
-                  width: 204,
+                  width: 232,
                   background: 'var(--color-bg-container)',
                   border: '1px solid var(--color-border)', 
                   color: 'var(--color-text)', 
@@ -334,6 +382,29 @@ export function PaneToolbar({
                       }}
                     >
                       ERR
+                    </button>
+                  </Tooltip>
+                  <Tooltip title={searchFilter ? '过滤视图已开启：只显示匹配行，再点返回终端' : '只看匹配行（过滤视图）'}>
+                    <button
+                      type="button"
+                      aria-label="只看匹配行（过滤视图）"
+                      aria-pressed={searchFilter}
+                      style={{
+                        color: searchFilter ? 'var(--color-primary)' : 'var(--color-text-tertiary)',
+                        cursor: 'pointer',
+                        padding: '0 4px',
+                        fontSize: 10,
+                        lineHeight: '18px',
+                        background: searchFilter ? 'var(--color-primary-bg)' : 'transparent',
+                        border: 'none',
+                        borderRadius: 2,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      onClick={onToggleSearchFilter}
+                    >
+                      <FilterOutlined style={{ fontSize: 11 }} />
                     </button>
                   </Tooltip>
                 </div>

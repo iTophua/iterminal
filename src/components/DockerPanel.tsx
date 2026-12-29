@@ -31,6 +31,7 @@ import {
   type ContainerAction as DockerAction,
   type ContainerStatsMap,
 } from '../services/docker'
+import { useDockerFocusStore } from '../stores/dockerFocusStore'
 
 interface DockerPanelProps {
   connectionId: string | null
@@ -176,6 +177,23 @@ export default function DockerPanel({ connectionId, onClose, onRunCommand, onSen
   useEffect(() => {
     fetchContainersRef.current = fetchContainers
   }, [fetchContainers])
+
+  // 终端输出里点容器 ID「在 Docker 面板查看日志」：消费请求，直接打开该容器的日志查看器
+  const dockerFocusRequest = useDockerFocusStore(s => s.request)
+  const clearDockerFocusRequest = useDockerFocusStore(s => s.clearRequest)
+  useEffect(() => {
+    if (!dockerFocusRequest || dockerFocusRequest.connectionId !== connectionId) return
+    const query = dockerFocusRequest.containerId
+    const known = containers.length > 0
+      ? containers
+      : (connectionId ? getCachedContainers(connectionId) ?? [] : [])
+    const match = known.find(c =>
+      c.id === query || c.id.startsWith(query) || query.startsWith(c.id) || c.name === query,
+    )
+    setActiveTab('containers')
+    setLogTargets([{ id: match?.id ?? query, name: match?.name ?? query.slice(0, 12) }])
+    clearDockerFocusRequest(dockerFocusRequest.nonce)
+  }, [dockerFocusRequest, connectionId, containers, clearDockerFocusRequest])
 
   // 容器自动刷新：只依赖真正的控制变量，不依赖 fetch 函数。
   // 首次立即拉取，不再额外等 200ms；间隔为 0 表示关闭自动刷新

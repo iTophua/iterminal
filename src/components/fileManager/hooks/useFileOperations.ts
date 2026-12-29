@@ -4,6 +4,15 @@ import { App } from 'antd'
 import { TreeNode } from '../types'
 import { buildCompressFileName, getParentPath } from '../utils'
 
+// 二进制文件扩展名拦截（避免把图片/压缩包当文本加载）
+const BINARY_EDIT_EXTS = [
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
+  '.pdf', '.zip', '.tar', '.gz', '.bz2', '.xz', '.rar', '.7z',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.db', '.sqlite',
+  '.mp3', '.mp4', '.avi', '.mov', '.mkv', '.wav', '.flv',
+  '.class', '.jar', '.war', '.pyc', '.o', '.a',
+]
+
 interface UseFileOperationsOptions {
   connectionId: string
   currentPath: string
@@ -59,6 +68,8 @@ export function useFileOperations({
   const [editLoading, setEditLoading] = useState(false)
   const [editSaving, setEditSaving] = useState(false)
   const [editTruncated, setEditTruncated] = useState(false)
+  // 通过终端路径链接打开时定位到的行列（普通编辑为 null）
+  const [editJump, setEditJump] = useState<{ line?: number; column?: number } | null>(null)
 
   const [searchVisible, setSearchVisible] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -310,31 +321,26 @@ export function useFileOperations({
     }
   }, [connectionId, message, selectedNode])
 
-  const handleEdit = useCallback(async () => {
-    if (!selectedNode || selectedNode.isDirectory) return
-
-    // 二进制文件扩展名拦截（避免把图片/压缩包当文本加载）
-    const binaryExts = [
-      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
-      '.pdf', '.zip', '.tar', '.gz', '.bz2', '.xz', '.rar', '.7z',
-      '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.db', '.sqlite',
-      '.mp3', '.mp4', '.avi', '.mov', '.mkv', '.wav', '.flv',
-      '.class', '.jar', '.war', '.pyc', '.o', '.a',
-    ]
-    const lowerName = selectedNode.title.toLowerCase()
-    if (binaryExts.some(ext => lowerName.endsWith(ext))) {
+  const loadFileForEdit = useCallback(async (
+    name: string,
+    path: string,
+    jump: { line?: number; column?: number } | null = null,
+  ) => {
+    const lowerName = name.toLowerCase()
+    if (BINARY_EDIT_EXTS.some(ext => lowerName.endsWith(ext))) {
       message.warning('二进制文件不支持编辑')
       return
     }
 
     setEditLoading(true)
-    setEditFile({ name: selectedNode.title, path: selectedNode.path })
+    setEditFile({ name, path })
+    setEditJump(jump)
     try {
       const result = await invoke<{ content: string; size: number; truncated: boolean; encoding: string }>(
         'read_file_content',
         {
           connectionId,
-          path: selectedNode.path,
+          path,
           maxSize: 10 * 1024 * 1024,
         }
       )
@@ -355,7 +361,18 @@ export function useFileOperations({
     } finally {
       setEditLoading(false)
     }
-  }, [connectionId, message, selectedNode])
+  }, [connectionId, message])
+
+  const handleEdit = useCallback(async () => {
+    if (!selectedNode || selectedNode.isDirectory) return
+    await loadFileForEdit(selectedNode.title, selectedNode.path)
+  }, [selectedNode, loadFileForEdit])
+
+  /** 终端路径链接 / 报错行跳转：按路径直接打开远程编辑器，并定位到行列 */
+  const openEditFileAtPath = useCallback(async (path: string, line?: number, column?: number) => {
+    const name = path.split('/').pop() || path
+    await loadFileForEdit(name, path, line ? { line, column } : null)
+  }, [loadFileForEdit])
 
   const handleSaveEdit = useCallback(async () => {
     if (!editFile) return
@@ -515,6 +532,7 @@ export function useFileOperations({
     editLoading,
     editSaving,
     editTruncated,
+    editJump,
     searchVisible,
     setSearchVisible,
     searchQuery,
@@ -545,6 +563,7 @@ export function useFileOperations({
     handleCompress,
     handlePreview,
     handleEdit,
+    openEditFileAtPath,
     handleSaveEdit,
     handleSearch,
     handleExtract,

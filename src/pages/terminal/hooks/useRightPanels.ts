@@ -78,6 +78,12 @@ export function useRightPanels(
     }
   }, [portForwardVisible, closeOthers])
 
+  // 打开（不切换关闭）：供终端链接等动作直接打开面板
+  const openPortForward = useCallback(() => {
+    closeOthers('portForward')
+    setPortForwardVisible(true)
+  }, [closeOthers])
+
   const toggleAiChat = useCallback(() => {
     if (aiChatVisible) {
       setAiChatVisible(false)
@@ -96,6 +102,11 @@ export function useRightPanels(
     }
   }, [dockerVisible, closeOthers])
 
+  const openDocker = useCallback(() => {
+    closeOthers('docker')
+    setDockerVisible(true)
+  }, [closeOthers])
+
   return {
     monitorVisible,
     setMonitorVisible,
@@ -113,7 +124,9 @@ export function useRightPanels(
     openFileManager,
     toggleSnippets,
     togglePortForward,
+    openPortForward,
     toggleAiChat,
     toggleDocker,
+    openDocker,
   }
 }

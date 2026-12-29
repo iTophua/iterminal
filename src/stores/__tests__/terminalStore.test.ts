@@ -44,6 +44,7 @@ describe('terminalStore', () => {
       layoutMode: 'classic',
       cockpitTheme: 'force',
       cockpitWindowGeometry: {},
+      cockpitConnectionGeometry: {},
       cockpitFocusKey: null,
       sidebarCollapsed: false,
       fileManagerVisible: {},
@@ -789,6 +790,22 @@ describe('terminalStore', () => {
       const conn = state.connectedConnections[0]
       expect(conn.rootPane.sizes).toEqual([30, 70])
     })
+
+    it('equalizeSplits 把嵌套分屏全部重置为均分', () => {
+      useTerminalStore.getState().addConnection(mockConnection, 'shell-1')
+      const rootId = useTerminalStore.getState().connectedConnections[0].rootPane.id
+      useTerminalStore.getState().splitPane('conn-1', rootId, 'horizontal', 'pane-2', 'shell-2')
+      const splitRoot = useTerminalStore.getState().connectedConnections[0].rootPane
+      useTerminalStore.getState().updatePaneSizes('conn-1', splitRoot.id, [30, 70])
+      const rightPaneId = splitRoot.children![1].id
+      useTerminalStore.getState().splitPane('conn-1', rightPaneId, 'vertical', 'pane-3', 'shell-3')
+      useTerminalStore.getState().updatePaneSizes('conn-1', rightPaneId, [20, 80])
+
+      useTerminalStore.getState().equalizeSplits('conn-1')
+      const root = useTerminalStore.getState().connectedConnections[0].rootPane
+      expect(root.sizes).toEqual([50, 50])
+      expect(root.children![1].sizes).toEqual([50, 50])
+    })
   })
 
   describe('closeSessionInPane - edge cases', () => {
@@ -1104,6 +1121,18 @@ describe('terminalStore', () => {
       // 关闭最后一个会话 → 连接移除 → 几何清理
       useTerminalStore.getState().closeSession('conn-1', sessionId)
       expect(useTerminalStore.getState().cockpitWindowGeometry[key]).toBeUndefined()
+    })
+
+    it('提交窗口几何时按连接记住最后一次普通矩形并持久化', () => {
+      useTerminalStore.getState().addConnection(mockConnection, 'shell-1')
+      const sid = useTerminalStore.getState().connectedConnections[0].rootPane.sessions[0].id
+      useTerminalStore.getState().setCockpitWindowGeometry(`conn-1_${sid}`, { x: 10, y: 20, w: 500, h: 300 })
+      expect(useTerminalStore.getState().cockpitConnectionGeometry['conn-1']).toEqual({ x: 10, y: 20, w: 500, h: 300 })
+      // 最大化时记住还原前的矩形
+      useTerminalStore.getState().setCockpitWindowGeometry(`conn-1_${sid}`, { x: 0, y: 0, w: 1000, h: 700, zoomed: true, prev: { x: 30, y: 40, w: 520, h: 320 } })
+      expect(useTerminalStore.getState().cockpitConnectionGeometry['conn-1']).toEqual({ x: 30, y: 40, w: 520, h: 320 })
+      const saved = JSON.parse(mockLocalStorage.getItem('iterminal_cockpit') || '{}')
+      expect(saved.connectionGeometry['conn-1']).toEqual({ x: 30, y: 40, w: 520, h: 320 })
     })
 
     it('关闭连接应清理该连接全部窗口几何', () => {

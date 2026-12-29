@@ -9,7 +9,15 @@ import type { MessageInstance } from 'antd/es/message/interface'
 import type React from 'react'
 import { useCallback } from 'react'
 import { clipSelection } from '../terminalHelpers'
-import { buildSelectionHtml, paletteFromTheme } from '../../../utils/terminalSelectionHtml'
+import { buildBlockSelectionHtml, buildSelectionHtml, paletteFromTheme } from '../../../utils/terminalSelectionHtml'
+import { blockSelectionText, clearBlockSelection, getBlockSelection } from '../../../utils/terminalBlockSelection'
+
+/** 当前选区文本：矩形（块）选区优先，否则用 xterm 原生选区 */
+function selectionTextOf(term: XTerm, sessionKey: string): string {
+  const block = getBlockSelection(sessionKey)
+  if (block) return blockSelectionText(term.buffer.active, block)
+  return term.getSelection()
+}
 
 /** useContextMenuActions 需要的、由组件每次渲染提供的值（类型取自 Terminal.tsx 里原声明的类型）。名字与原组件里一致，函数体逐字保留 */
 export interface ContextMenuActionsDeps {
@@ -55,7 +63,7 @@ export function useContextMenuActions({
   const handleCopy = useCallback(async () => {
     const term = terminalInstances.current[contextMenu.sessionKey]
     if (term) {
-      const selection = term.getSelection()
+      const selection = selectionTextOf(term, contextMenu.sessionKey)
       if (selection) {
         await writeText(selection)
         message.success('已复制')
@@ -68,8 +76,32 @@ export function useContextMenuActions({
 
   // 复制选中内容（保留颜色）：写 text/html（外加纯文本兜底），粘贴到聊天 / 文档时保留终端配色
   const handleCopyWithColor = useCallback(async () => {
-    const term = terminalInstances.current[contextMenu.sessionKey]
-    if (!term || !term.hasSelection()) {
+    const key = contextMenu.sessionKey
+    const term = terminalInstances.current[key]
+    const block = getBlockSelection(key)
+    if (!term || (!block && !term.hasSelection())) {
+      message.info('请先选择要复制的内容')
+      hideContextMenu()
+      return
+    }
+    if (block) {
+      const { html, text } = buildBlockSelectionHtml(
+        term.buffer.active,
+        block,
+        paletteFromTheme(term.options.theme),
+        term.cols,
+      )
+      if (html) {
+        try {
+          await writeHtml(html, text)
+          message.success('已复制（保留颜色）')
+        } catch {
+          await writeText(text)
+          message.success('已复制为纯文本')
+        }
+        hideContextMenu()
+        return
+      }
       message.info('请先选择要复制的内容')
       hideContextMenu()
       return
@@ -123,6 +155,7 @@ export function useContextMenuActions({
         term.clearSelection()
         term.focus()
       }
+      clearBlockSelection(contextMenu.sessionKey)
     } catch (err) {
       console.error('粘贴失败:', err)
     }
@@ -132,6 +165,7 @@ export function useContextMenuActions({
   // 全选
   const handleSelectAll = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
+    clearBlockSelection(contextMenu.sessionKey)
     if (term) {
       term.selectAll()
     }
@@ -141,7 +175,7 @@ export function useContextMenuActions({
   const handleFindFromContextMenu = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
     if (term) {
-      const selection = term.getSelection()
+      const selection = selectionTextOf(term, contextMenu.sessionKey)
       if (selection) {
         setSearchText(selection)
       }
@@ -152,7 +186,7 @@ export function useContextMenuActions({
 
   const handleAiAnalyze = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
-    const selection = term ? clipSelection(term.getSelection() || '') : ''
+    const selection = term ? clipSelection(selectionTextOf(term, contextMenu.sessionKey) || '') : ''
     setAiInitialText(selection)
     setAiModalVisible(true)
     hideContextMenu()
@@ -161,7 +195,7 @@ export function useContextMenuActions({
   // 终端右键「格式化查看」：对选中内容（JSON / 密集日志）做缩进格式化
   const handleFormatSelection = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
-    const sel = term?.getSelection() || ''
+    const sel = term ? selectionTextOf(term, contextMenu.sessionKey) : ''
     if (!sel.trim()) {
       message.info('请先选中需要格式化的内容')
     } else {
@@ -173,7 +207,7 @@ export function useContextMenuActions({
   // 终端右键「发送到 AI 对话」：取选中内容填入对话面板输入框
   const handleSendToChat = useCallback(() => {
     const term = terminalInstances.current[contextMenu.sessionKey]
-    const selection = term ? clipSelection(term.getSelection() || '') : ''
+    const selection = term ? clipSelection(selectionTextOf(term, contextMenu.sessionKey) || '') : ''
     // 每次都重新设置（即使为空也覆盖）。面板按文本内容触发预填，所以连续两次发同一段选区不会再次覆盖输入框
     setAiChatInitialText(selection ? `解释这段终端输出：\n\n${selection}` : '')
     setAiChatVisible(true)

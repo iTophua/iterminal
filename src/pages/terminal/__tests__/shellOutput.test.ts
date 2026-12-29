@@ -1,11 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Terminal as XTerm } from '@xterm/xterm'
 import type { CommandTracker } from '../../../utils/shellOutputParser'
 import { highlightTerminalChunk, isHighlightEnabled, takeHeldTableText } from '../../../utils/terminalHighlight'
 import { noteSessionOutput } from '../../../stores/terminalActivityStore'
 import { mockListen } from '../../../test/setup'
-import { createShellOutputHandler, listenShellOutput, type ShellOutputDeps } from '../shellOutput'
+import { createShellOutputHandler, listenShellOutput, AUTO_FREEZE_BYTES, type ShellOutputDeps } from '../shellOutput'
 import type { ShellOutputPayload } from '../terminalHelpers'
+import { clearTerminalFreeze, toggleTerminalFreeze, useTerminalFreezeStore } from '../../../utils/terminalFreeze'
 
 // 着色器与未读计数在各自模块里有测试；这里只替换 shell-output 处理用到的那几个函数，其余保持原样
 vi.mock('../../../utils/terminalHighlight', async (importOriginal) => {
@@ -97,6 +98,10 @@ function setup(opts: Parameters<typeof makeTerm>[0] = {}, trackerResult?: Partia
   deps.terminalInstances.current[KEY] = fake.term
   return { ...fake, deps, processOutput: made?.processOutput }
 }
+
+afterEach(() => {
+  clearTerminalFreeze(KEY)
+})
 
 beforeEach(() => {
   vi.mocked(isHighlightEnabled).mockReturnValue(false)
@@ -351,5 +356,136 @@ describe('listenShellOutput', () => {
     // 空载荷照旧被忽略
     handler({ payload: '' })
     expect(write).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createShellOutputHandler · 输出冻结', () => {
+  it('冻结期间不写终端、不跑追踪但日志照常记录；恢复后按顺序补写并补跑追踪', () => {
+    const { term, write, flush, deps, processOutput } = setup({}, { command: 'ls -la' })
+    const handler = createShellOutputHandler(deps)
+
+    expect(toggleTerminalFreeze(KEY)).toBe(true)
+    handler({ payload: 'a' })
+    handler({ payload: 'b' })
+
+    expect(write).not.toHaveBeenCalled()
+    expect(processOutput).not.toHaveBeenCalled()
+    expect(deps.logSessionOutput).toHaveBeenCalledTimes(2)
+    expect(deps.logSessionOutput).toHaveBeenNthCalledWith(1, KEY, 'a')
+    expect(deps.logSessionOutput).toHaveBeenNthCalledWith(2, KEY, 'b')
+
+    expect(toggleTerminalFreeze(KEY)).toBe(false)
+    // 恢复先补写第一块，等它解析完（flush）再补第二块
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0][0]).toBe('a')
+    flush()
+    expect(write.mock.calls[1][0]).toBe('b')
+    expect(processOutput).toHaveBeenNthCalledWith(1, 'a', term)
+    flush()
+    expect(processOutput).toHaveBeenNthCalledWith(2, 'b', term)
+    expect(deps.addCommand).toHaveBeenCalledWith('conn-1', 'ls -la')
+  })
+
+  it('冻结期间的 { eof: true } 也等恢复后再触发取半行补发', () => {
+    const { term, write, deps } = setup()
+    const handler = createShellOutputHandler(deps)
+    toggleTerminalFreeze(KEY)
+    vi.mocked(takeHeldTableText).mockReturnValue('held-tail')
+    handler({ payload: { eof: true } })
+    expect(write).not.toHaveBeenCalled()
+
+    toggleTerminalFreeze(KEY)
+    expect(write).toHaveBeenCalledWith('held-tail', expect.any(Function))
+    void term
+  })
+})
+
+describe('createShellOutputHandler · 输出过快自动暂停', () => {
+  const bigChunk = (ch: string, size = AUTO_FREEZE_BYTES / 2 + 1024) => ch.repeat(size)
+
+  it('短时间内超过阈值自动冻结：触发块进缓冲不写终端，后续块继续缓冲，日志照常记录', () => {
+    const { write, flush, deps } = setup()
+    const handler = createShellOutputHandler(deps)
+
+    handler({ payload: bigChunk('a') })
+    flush()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(useTerminalFreezeStore.getState().frozen[KEY]).toBeFalsy()
+
+    // 第二块累计超过阈值：触发自动暂停，这一块不写终端而是进冻结缓冲
+    handler({ payload: bigChunk('b') })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(useTerminalFreezeStore.getState().frozen[KEY]).toBe(true)
+    expect(useTerminalFreezeStore.getState().auto[KEY]).toBe(true)
+    expect(useTerminalFreezeStore.getState().pending[KEY]?.bytes).toBeGreaterThan(0)
+    expect(deps.logSessionOutput).toHaveBeenCalledTimes(2)
+
+    // 后续输出继续进缓冲、不写终端
+    handler({ payload: 'later' })
+    expect(write).toHaveBeenCalledTimes(1)
+    const pending = useTerminalFreezeStore.getState().pending[KEY]
+    expect(pending?.chunks).toBe(2)
+    expect(pending?.bytes).toBe(bigChunk('b').length + 'later'.length)
+  })
+
+  it('手动恢复后按顺序补写自动暂停期间攒下的输出，并清掉自动标记', () => {
+    const { write, flush, deps } = setup()
+    const handler = createShellOutputHandler(deps)
+    const b = bigChunk('b')
+
+    handler({ payload: bigChunk('a') })
+    flush()
+    handler({ payload: b })
+    handler({ payload: 'later' })
+    expect(useTerminalFreezeStore.getState().auto[KEY]).toBe(true)
+
+    expect(toggleTerminalFreeze(KEY)).toBe(false)
+    expect(useTerminalFreezeStore.getState().frozen[KEY]).toBeFalsy()
+    expect(useTerminalFreezeStore.getState().auto[KEY]).toBeFalsy()
+    expect(write).toHaveBeenLastCalledWith(b, expect.any(Function))
+    flush()
+    expect(write).toHaveBeenLastCalledWith('later', expect.any(Function))
+    expect(write).toHaveBeenCalledTimes(3)
+  })
+
+  it('手动冻结不会带上自动标记，正常小流量不会触发自动暂停', () => {
+    const handler = createShellOutputHandler(setup().deps)
+    for (let i = 0; i < 10; i++) handler({ payload: 'small line\r\n' })
+    expect(useTerminalFreezeStore.getState().frozen[KEY]).toBeFalsy()
+
+    expect(toggleTerminalFreeze(KEY)).toBe(true)
+    expect(useTerminalFreezeStore.getState().auto[KEY]).toBeFalsy()
+  })
+})
+
+describe('createShellOutputHandler · 解冻补写期间新输出排队', () => {
+  it('新输出不会插在旧缓冲前面，等缓冲补写完按顺序写出', () => {
+    const { write, flush, deps } = setup()
+    const handler = createShellOutputHandler(deps)
+
+    toggleTerminalFreeze(KEY)
+    handler({ payload: 'old-1' })
+    handler({ payload: 'old-2' })
+    expect(write).not.toHaveBeenCalled()
+
+    // 恢复：先写缓冲第一块，等它解析完
+    expect(toggleTerminalFreeze(KEY)).toBe(false)
+    expect(write.mock.calls.map(c => c[0])).toEqual(['old-1'])
+
+    // 补写还没结束，新到的输出不能直接写，先排队并照常记日志
+    handler({ payload: 'new-1' })
+    expect(write.mock.calls.map(c => c[0])).toEqual(['old-1'])
+    expect(deps.logSessionOutput).toHaveBeenLastCalledWith(KEY, 'new-1')
+
+    flush()
+    expect(write.mock.calls.map(c => c[0])).toEqual(['old-1', 'old-2'])
+    flush()
+    expect(write.mock.calls.map(c => c[0])).toEqual(['old-1', 'old-2', 'new-1'])
+    flush()
+    expect(deps.scheduleGhostRender).toHaveBeenCalledTimes(3)
+
+    // 队列排空后恢复正常直写
+    handler({ payload: 'after' })
+    expect(write.mock.calls.map(c => c[0])).toEqual(['old-1', 'old-2', 'new-1', 'after'])
   })
 })

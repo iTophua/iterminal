@@ -955,6 +955,43 @@ body {
 .ck-root button.term-overlay-pill:hover { color: var(--color-primary); border-color: var(--color-primary); }
 .term-overlay-pill b { font-weight: 600; color: var(--color-text); font-variant-numeric: tabular-nums; }
 
+/* 输出冻结指示条：顶部居中，不挡右上角工具栏；点击恢复并补写积压输出 */
+.term-freeze-pill,
+.ck-root button.term-freeze-pill {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 7;
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: calc(100% - 96px);
+  padding: 3px 12px; border-radius: 999px;
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+  font-family: inherit;
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-bg-elevated));
+  color: var(--color-text);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 55%, var(--hairline-border));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  cursor: pointer; user-select: none;
+}
+.term-freeze-pill:hover,
+.ck-root button.term-freeze-pill:hover { border-color: var(--color-warning); }
+.term-freeze-pill .anticon { color: var(--color-warning); font-size: 13px; }
+.term-freeze-pill b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-text); }
+.term-freeze-pill .term-freeze-trunc { color: var(--color-warning); font-size: 11px; }
+.term-freeze-pill .term-freeze-resume { color: var(--color-primary); font-weight: 500; }
+
+/* 本地文件拖进终端窗格时的落点提示 */
+.term-drop-target { outline: 2px dashed var(--color-primary); outline-offset: -2px; }
+
+/* 矩形（块）选区浮层：Option/Alt 拖选按列选区 */
+.term-block-selection {
+  position: absolute; display: none; pointer-events: none; z-index: 2; box-sizing: border-box;
+  background: color-mix(in srgb, var(--color-primary, #2fd39b) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-primary, #2fd39b) 75%, transparent);
+  border-radius: 2px;
+}
+
+/* 经典分屏最大化当前窗格：隐藏其它 Panel，当前分支占满剩余空间 */
+[data-panel][data-split-hidden='true'] { display: none !important; }
+[data-panel][data-split-active='true'] { flex-grow: 1 !important; }
+
 .term-mouse-hint {
   position: absolute; top: 8px; right: 32px; z-index: 6;
   display: inline-flex; align-items: center; gap: 6px;
@@ -3301,3 +3338,71 @@ body {
   background: var(--color-bg-elevated);
   flex-shrink: 0;
 }
+
+/* 输出过滤视图（只看匹配行）：盖在终端上的只读列表，不改变终端缓冲区 */
+.term-filter-view {
+  position: absolute; inset: 0; z-index: 6;
+  display: flex; flex-direction: column;
+  background: var(--color-bg-container); color: var(--color-text);
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0, "calt" 0, "dlig" 0;
+}
+.term-filter-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg-elevated);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 12px; line-height: 1.4;
+}
+.term-filter-title { font-weight: 600; color: var(--color-primary); flex: none; }
+.term-filter-count { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+.term-filter-query {
+  font-family: ui-monospace, Menlo, Monaco, monospace; font-size: 11.5px;
+  padding: 1px 6px; border-radius: 4px; background: var(--color-bg-spotlight); color: var(--color-text);
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; min-width: 40px;
+}
+.term-filter-hint {
+  color: var(--color-text-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1;
+}
+.term-filter-exit {
+  flex: none; cursor: pointer; border: 1px solid var(--color-border); background: transparent;
+  color: var(--color-text-secondary); font-size: 11.5px; line-height: 18px; padding: 1px 8px; border-radius: 4px;
+}
+.term-filter-exit:hover { color: var(--color-primary); border-color: var(--color-primary); }
+.term-filter-list { flex: 1; min-height: 0; overflow: auto; padding: 6px 0; }
+.term-filter-line { padding: 1px 12px; white-space: pre; line-height: 1.45; }
+.term-filter-line:hover { background: color-mix(in srgb, var(--color-text) 5%, transparent); }
+.term-filter-line mark {
+  padding: 0; border-radius: 2px;
+  background: color-mix(in srgb, var(--color-warning) 38%, transparent);
+  color: inherit;
+}
+.term-filter-empty {
+  padding: 28px 14px; color: var(--color-text-tertiary);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 12px;
+}
+.term-filter-foot {
+  flex: 0 0 auto; padding: 4px 12px; border-top: 1px solid var(--color-border);
+  background: var(--color-bg-elevated); color: var(--color-text-tertiary);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 11px;
+}
+
+/* 重复日志行折叠：只盖住重复行的显示层，不修改缓冲区 */
+.term-repeat-fold-layer {
+  position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden;
+}
+.term-repeat-fold-cover,
+.term-repeat-fold-badge {
+  position: absolute; box-sizing: border-box; display: flex; align-items: center;
+  pointer-events: none; user-select: none; white-space: pre; overflow: hidden;
+}
+.term-repeat-fold-cover { padding: 0 10px; }
+.term-repeat-fold-label { opacity: 0.55; font-size: 0.92em; }
+.term-repeat-fold-badge {
+  justify-content: center; opacity: 0.72; border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35); font-size: 0.85em;
+}
+
+/* 输出过快自动暂停：与手动冻结共用指示条，边框强调一下 */
+.term-freeze-pill[data-auto='true'] { border-color: var(--color-warning); }

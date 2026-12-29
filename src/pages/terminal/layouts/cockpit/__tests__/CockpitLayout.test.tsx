@@ -79,6 +79,8 @@ describe('CockpitLayout', () => {
           setSearchText={(props.setSearchText as any) ?? noop}
           searchMode="normal"
           setSearchMode={noop}
+          searchFilter={false}
+          setSearchFilter={noop}
           searchResult={null}
           drawerPanels={{}}
         />

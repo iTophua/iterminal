@@ -32,9 +32,12 @@ vi.mock('../LeafPane', async () => {
     onSetActiveSearchSessionKey: ['c_s'],
     onSetSearchText: ['text'],
     onSetSearchMode: ['regex'],
+    onToggleSearchFilter: [],
     onSessionDragStart: ['s', 'c', 'title'],
     onCloseSplitPane: ['c', 'p', [{ id: 's', shellId: 'sh' }]],
     onSessionTabContextMenu: [{}, 'c', 'p', 's'],
+    onToggleMaximizePane: [],
+    onEqualizeSplits: [],
   }
   const keysOf = (ref: { current: object }) => Object.keys(ref.current).join(',')
   const LeafPane = (props: Record<string, any>) => {
@@ -109,6 +112,7 @@ function makeView(overrides: Partial<SplitPaneViewCtx> = {}): SplitPaneViewCtx {
     activeSearchSessionKey: null,
     searchText: '',
     searchMode: 'normal',
+    searchFilter: false,
     searchResult: null,
     dropTarget: null,
     // 每个 ref 里放一个互不相同的标记键，替身把它们摘出来，用来核对「传的是同一个对象」
@@ -123,9 +127,16 @@ function makeView(overrides: Partial<SplitPaneViewCtx> = {}): SplitPaneViewCtx {
     setActiveSearchSessionKey: vi.fn(),
     setSearchText: vi.fn(),
     setSearchMode: vi.fn(),
+    handleToggleSearchFilter: vi.fn(),
     handleSessionDragStart: vi.fn(),
     handleCloseSplitPane: vi.fn(),
     handleSessionTabContextMenu: vi.fn(),
+    maximizedPane: null,
+    setPaneGroupRef: () => {},
+    handleToggleMaximizePane: vi.fn(),
+    handleEqualizeSplits: vi.fn(),
+    handlePaneLayoutChanged: vi.fn(),
+    handleResetSplitSizes: vi.fn(),
     ...overrides,
   }
 }
@@ -195,16 +206,21 @@ describe('SplitPaneTree · props 接线', () => {
       ['onSetActiveSearchSessionKey', () => expect(view.setActiveSearchSessionKey).toHaveBeenCalledWith('c_s')],
       ['onSetSearchText', () => expect(view.setSearchText).toHaveBeenCalledWith('text')],
       ['onSetSearchMode', () => expect(view.setSearchMode).toHaveBeenCalledWith('regex')],
+      ['onToggleSearchFilter', () => expect(view.handleToggleSearchFilter).toHaveBeenCalled()],
       ['onSessionDragStart', () => expect(view.handleSessionDragStart).toHaveBeenCalledWith('s', 'c', 'title')],
       ['onCloseSplitPane', () => expect(view.handleCloseSplitPane).toHaveBeenCalledWith('c', 'p', [{ id: 's', shellId: 'sh' }])],
       ['onSessionTabContextMenu', () => expect(view.handleSessionTabContextMenu).toHaveBeenCalledWith({}, 'c', 'p', 's')],
+      ['onToggleMaximizePane', () => expect(view.handleToggleMaximizePane).toHaveBeenCalledWith('c1', 'p1')],
+      ['onEqualizeSplits', () => expect(view.handleEqualizeSplits).toHaveBeenCalledWith('c1')],
     ]
     for (const [callback, assert] of cases) {
       fireEvent.click(within(leafPane).getByRole('button', { name: callback }))
       assert()
     }
     // 每个回调都恰好被自己的按钮触发一次
-    for (const mock of Object.values(view)) {
+    for (const [name, mock] of Object.entries(view)) {
+      // 这两个由 Group / 分隔线触发，不在 LeafPane 的按钮里
+      if (name === 'handlePaneLayoutChanged' || name === 'handleResetSplitSizes') continue
       if (vi.isMockFunction(mock)) expect(mock).toHaveBeenCalledTimes(1)
     }
   })
@@ -334,19 +350,17 @@ describe('SplitPaneTree · React key 与尺寸', () => {
     expect(innerKeys).toEqual(['panel:c', 'sep:sep-d', 'panel:d'])
   })
 
-  it('Panel 的 defaultSize 取 sizes；没写 sizes 时均分；minSize 固定 20', () => {
-    const sized = expand(expand(tree(split('root', 'horizontal', [leaf('a'), leaf('b'), leaf('c')], [20, 30, 50])))[0].props.children)
-      .filter(el => el.type === Panel)
-      .map(el => el.props.defaultSize)
-    expect(sized).toEqual([20, 30, 50])
+  it('Group 的 defaultLayout 取 sizes（按 Panel id）；没写 sizes 时均分；Panel 不再传 defaultSize 且 minSize 固定 20', () => {
+    const sized = expand(tree(split('root', 'horizontal', [leaf('a'), leaf('b'), leaf('c')], [20, 30, 50])))[0]
+    expect(sized.props.defaultLayout).toEqual({ a: 20, b: 30, c: 50 })
 
-    const even = expand(expand(tree(split('root', 'horizontal', [leaf('a'), leaf('b'), leaf('c')])))[0].props.children)
-      .filter(el => el.type === Panel)
-      .map(el => el.props.defaultSize)
-    expect(even).toEqual([100 / 3, 100 / 3, 100 / 3])
+    const even = expand(tree(split('root', 'horizontal', [leaf('a'), leaf('b'), leaf('c')])))[0]
+    expect(even.props.defaultLayout).toEqual({ a: 100 / 3, b: 100 / 3, c: 100 / 3 })
 
-    const panels = expand(expand(tree(split('root', 'horizontal', [leaf('a'), leaf('b')])))[0].props.children).filter(el => el.type === Panel)
-    expect(panels.map(el => el.props.minSize)).toEqual([20, 20])
+    const panels = expand(expand(even.props.children)).filter(el => el.type === Panel)
+    expect(panels.map(el => el.props.minSize)).toEqual([20, 20, 20])
+    // Panel 不传 defaultSize：避免库的全局双击重置把数值当像素缩放
+    expect(panels.map(el => el.props.defaultSize)).toEqual([undefined, undefined, undefined])
   })
 
   it('分隔线的粗细方向跟随 Group 方向：水平分屏 1px 宽，垂直分屏 1px 高', () => {

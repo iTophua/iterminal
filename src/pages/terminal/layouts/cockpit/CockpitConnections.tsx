@@ -434,12 +434,15 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
           </>
         }
         width={460}
+        centered
+        styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto' } }}
         destroyOnHidden
       >
         <Form
           form={form}
           layout="vertical"
-          style={{ marginTop: 12 }}
+          size="small"
+          style={{ marginTop: -8 }}
           onValuesChange={changed => {
             // 连接相关字段变化后旧测试结果不再可信，立即清空
             if (testMessage && ['host', 'port', 'username', 'password', 'keyFile', 'keyPassphrase', 'authMethod', 'jumpHostId'].some(f => f in changed)) {
@@ -448,40 +451,40 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
             }
           }}
         >
-          <Form.Item name="name" label="名称"><Input placeholder="留空则自动使用 user@host" /></Form.Item>
+          <Form.Item name="name" label="名称" style={{ marginBottom: 12 }}><Input placeholder="留空则自动使用 user@host" /></Form.Item>
           <div style={{ display: 'flex', gap: 8 }}>
-            <Form.Item name="host" label="主机" rules={[{ required: true, message: '请输入主机地址' }]} style={{ flex: 1 }}>
+            <Form.Item name="host" label="主机" rules={[{ required: true, message: '请输入主机地址' }]} style={{ flex: 1, marginBottom: 12 }}>
               <Input placeholder="192.168.1.10 或域名" />
             </Form.Item>
-            <Form.Item name="port" label="端口" rules={[{ required: true }]} style={{ width: 90 }}>
+            <Form.Item name="port" label="端口" rules={[{ required: true }]} style={{ width: 90, marginBottom: 12 }}>
               <Input type="number" min={1} max={65535} />
             </Form.Item>
           </div>
-          <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
+          <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]} style={{ marginBottom: 12 }}>
             <Input placeholder="root" />
           </Form.Item>
-          <Form.Item name="authMethod" label="认证方式">
+          <Form.Item name="authMethod" label="认证方式" style={{ marginBottom: 12 }}>
             <Select options={[
               { value: 'password', label: '密码' },
               { value: 'publickey', label: '私钥文件' },
               { value: 'agent', label: 'ssh-agent（本机 agent 里的密钥）' },
             ]} />
           </Form.Item>
-          <Form.Item name="password" label="密码" hidden={authMethod !== 'password'}>
+          <Form.Item name="password" label="密码" hidden={authMethod !== 'password'} style={{ marginBottom: 12 }}>
             <Input.Password placeholder="密码认证（可留空）" autoComplete="new-password" />
           </Form.Item>
           {authMethod === 'agent' && (
-            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: -12, marginBottom: 16 }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: -6, marginBottom: 12 }}>
               用本机 ssh-agent 里的密钥登录（系统钥匙串、YubiKey、1Password 等）。需 agent 在运行且已加载密钥（ssh-add -L 可查看）。
             </div>
           )}
-          <Form.Item name="keyFile" label="私钥路径" hidden={authMethod !== 'publickey'}>
+          <Form.Item name="keyFile" label="私钥路径" hidden={authMethod !== 'publickey'} style={{ marginBottom: 12 }}>
             <Input placeholder="/Users/you/.ssh/id_rsa（可留空）" />
           </Form.Item>
-          <Form.Item name="keyPassphrase" label="私钥口令" hidden={authMethod !== 'publickey'}>
+          <Form.Item name="keyPassphrase" label="私钥口令" hidden={authMethod !== 'publickey'} style={{ marginBottom: 12 }}>
             <Input.Password placeholder="私钥没设口令可留空" autoComplete="new-password" />
           </Form.Item>
-          <Form.Item name="jumpHostId" label="跳板机">
+          <Form.Item name="jumpHostId" label="跳板机" style={{ marginBottom: 12 }}>
             <Select
               allowClear
               placeholder="不使用：直连"
@@ -491,7 +494,7 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
             />
           </Form.Item>
           <div style={{ display: 'flex', gap: 8 }}>
-            <Form.Item name="group" label="分组" style={{ flex: 1 }}>
+            <Form.Item name="group" label="分组" style={{ flex: 1, marginBottom: 12 }}>
               {/* AutoComplete 取值为单字符串；勿用 Select mode="tags"（返回数组，
                   传给后端 group_name: Option<String> 会报 invalid type: sequence） */}
               <AutoComplete
@@ -500,18 +503,18 @@ export function CockpitConnections({ connectedConnections, onConnect }: CockpitC
                 options={groups.filter(g => g !== '全部').map(g => ({ value: g, label: g }))}
               />
             </Form.Item>
-            <Form.Item name="tags" label="标签" style={{ flex: 1 }}>
+            <Form.Item name="tags" label="标签" style={{ flex: 1, marginBottom: 12 }}>
               <Input placeholder="逗号分隔，如: web, 生产" />
             </Form.Item>
           </div>
-          <Form.Item name="color" label="颜色标记">
+          <Form.Item name="color" label="颜色标记" style={{ marginBottom: 12 }}>
             <ConnectionColorPicker />
           </Form.Item>
           {testMessage && (
             <div style={{
               fontSize: 12,
               color: testResult === 'success' ? '#52C41A' : '#F4576C',
-              marginTop: -12, marginBottom: 4,
+              marginTop: -8, marginBottom: 4,
               fontFamily: 'ui-monospace, Menlo, monospace',
             }}>
               {testResult === 'success' ? '✓ ' : '✕ '}{testMessage}

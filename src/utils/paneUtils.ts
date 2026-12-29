@@ -64,6 +64,14 @@ export function findPaneBySessionId(pane: SplitPane, sessionId: string): SplitPa
 }
 
 /**
+ * 分屏树里是否有指定 id 的 pane（用于判断最大化的窗格是否还存在）
+ */
+export function hasPaneWithId(pane: SplitPane, paneId: string): boolean {
+  if (pane.id === paneId) return true
+  return pane.children?.some(child => hasPaneWithId(child, paneId)) ?? false
+}
+
+/**
  * 检查分屏是否有子分屏
  */
 export function hasSplitChildren(pane: SplitPane | null): boolean {

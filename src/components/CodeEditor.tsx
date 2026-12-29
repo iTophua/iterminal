@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import { EditorState, Compartment, type Extension } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndIndent } from '@codemirror/commands'
 import { indentOnInput, bracketMatching, foldGutter, indentUnit } from '@codemirror/language'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import {
@@ -118,6 +118,11 @@ interface CodeEditorProps {
   readOnly?: boolean
   /** Cmd/Ctrl+S 回调 */
   onSave?: () => void
+  /** 打开后定位到指定行/列（终端路径链接 file:line:col） */
+  revealLine?: number
+  revealColumn?: number
+  /** 多行命令编辑器：Enter 触发发送，Shift+Enter 仍换行（普通文件编辑不传，Enter 默认换行） */
+  onSubmit?: () => void
   style?: React.CSSProperties
 }
 
@@ -178,6 +183,9 @@ export default function CodeEditor({
   language,
   readOnly = false,
   onSave,
+  revealLine,
+  revealColumn,
+  onSubmit,
   style,
 }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -186,10 +194,12 @@ export default function CodeEditor({
   // 提交后同步即可：这两个 ref 只在用户输入 / 按快捷键触发的事件回调里读，那时已是最新值
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
+  const onSubmitRef = useRef(onSubmit)
   useEffect(() => {
     onChangeRef.current = onChange
     onSaveRef.current = onSave
-  }, [onChange, onSave])
+    onSubmitRef.current = onSubmit
+  }, [onChange, onSave, onSubmit])
 
   const appTheme = useThemeStore(s => s.appTheme)
   const isDark = appTheme === 'dark'
@@ -270,6 +280,23 @@ export default function CodeEditor({
     }),
     // 快捷键
     keymap.of([
+      // 多行命令编辑器：Enter 发送、Shift+Enter 换行（普通文件编辑不传 onSubmit，保持默认换行）
+      ...(onSubmitRef.current ? [
+        {
+          key: 'Enter',
+          run: () => {
+            onSubmitRef.current?.()
+            return true
+          },
+        },
+        {
+          key: 'Shift-Enter',
+          run: (view: EditorView) => {
+            insertNewlineAndIndent(view)
+            return true
+          },
+        },
+      ] : []),
       indentWithTab,
       ...closeBracketsKeymap,
       ...defaultKeymap,
@@ -364,6 +391,22 @@ export default function CodeEditor({
     // 会把文件 A 的内容恢复进 B 的编辑器，再保存就写坏 B。EditorView 实例保留，不销毁 DOM。
     view.setState(EditorState.create({ doc: value, extensions: buildExtensions() }))
   }, [value, buildExtensions])
+
+  // 终端路径链接打开文件：光标定位到目标行列并滚到视口中间
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || !revealLine || revealLine < 1) return
+    const lineNo = Math.min(Math.floor(revealLine), view.state.doc.lines)
+    if (lineNo < 1) return
+    const lineInfo = view.state.doc.line(lineNo)
+    const col = Math.max(1, Math.min(Math.floor(revealColumn || 1), lineInfo.length + 1))
+    const pos = lineInfo.from + col - 1
+    view.dispatch({
+      selection: { anchor: pos },
+      effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+    })
+    view.focus()
+  }, [value, revealLine, revealColumn])
 
   return (
     <div

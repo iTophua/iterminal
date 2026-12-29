@@ -49,6 +49,7 @@ import {
 } from './fileManager/utils'
 import CodeEditor from './CodeEditor'
 import { App } from 'antd'
+import { useFileEditStore } from '../stores/fileEditStore'
 
 interface FileManagerPanelProps {
   connectionId: string
@@ -157,6 +158,14 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
     loadDirectory,
     viewMode,
   })
+
+  // 终端路径链接（file:line:col）请求：打开远程编辑器并跳到对应行列
+  const fileEditRequest = useFileEditStore(s => s.request)
+  useEffect(() => {
+    if (!visible || !fileEditRequest || fileEditRequest.connectionId !== connectionId) return
+    useFileEditStore.getState().clear(fileEditRequest.nonce)
+    void fileOps.openEditFileAtPath(fileEditRequest.path, fileEditRequest.line, fileEditRequest.column)
+  }, [visible, connectionId, fileEditRequest, fileOps])
 
   const transfer = useTransfer({
     connectionId,
@@ -1032,6 +1041,8 @@ export default function FileManagerPanel({ connectionId, visible, onClose, hideC
                 onChange={fileOps.setEditContent}
                 language={fileOps.editFile?.name}
                 onSave={fileOps.handleSaveEdit}
+                revealLine={fileOps.editJump?.line}
+                revealColumn={fileOps.editJump?.column}
                 style={{ height: '100%', border: 'none', borderRadius: 0 }}
               />
             </div>
