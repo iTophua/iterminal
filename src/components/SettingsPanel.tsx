@@ -1743,7 +1743,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
               key: item.key,
               icon: <span style={{ display: 'inline-flex' }}>{item.icon}</span>,
               label: item.key === 'about' && hasUpdate ? (
-                <Badge dot offset={[6, 2]} color="var(--color-primary)">
+                // 徽章不能继承菜单项的 40px 行高，否则圆点会被顶到整行上边缘
+                <Badge dot offset={[6, 2]} color="var(--color-primary)" styles={{ root: { lineHeight: 1 } }}>
                   <span>{item.label}</span>
                 </Badge>
               ) : item.label,
