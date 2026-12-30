@@ -49,8 +49,8 @@ hex = "0.4"
 dirs = "5"
 hostname = "0.4"
 # AI 助手：调用 OpenAI 兼容的 /v1/chat/completions（rustls 避免 macOS OpenSSL 链接问题）
-# stream: 支持 SSE 流式响应（bytes_stream）
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# stream: 支持 SSE 流式响应（bytes_stream）；system-proxy: 在线更新下载走系统代理（与更新器一致）
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "system-proxy"] }
 # 原生 MCP server（`iterminal --mcp`）：协议层；stdio 与 SSE 的传输用通道桥接到它的 Sink/Stream 接口
 rmcp = { version = "0.16", default-features = false, features = ["server"] }
 futures = "0.3"

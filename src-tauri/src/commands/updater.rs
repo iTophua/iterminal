@@ -1,22 +1,26 @@
 //! 在线更新。
 //!
-//! 检查、下载、安装都走 Tauri 官方更新器，更新包带签名：下载完由更新器校验一次；
-//! 装之前我们自己再校验一次——更新器的 install() 不校验（它假定下载完立刻装），
-//! 而这里的包要在磁盘上留到下次启动。
+//! 检查版本走 Tauri 官方更新器；成功拿到的 Update 元数据会记在内存里，下载和安装直接复用，
+//! 不再重复请求 latest.json（GitHub 访问不稳定时这一步最容易失败）。
+//! 下载自己实现：支持 Range 断点续传和失败重试，下完用公钥校验签名；
+//! 安装走官方更新器的 install()，装之前再校验一次签名——它的 install() 不校验
+//! （假定下载完立刻装），而这里的包要在磁盘上留到下次启动。
 //! 历史版本的更新记录另外从 GitHub Releases 读。
 //!
 //! 流程：发现新版本 → 后台下载并缓存 → 用户点「立即更新」马上装并重启；
 //! 没点的话下次启动自动装。
 
 use base64::Engine as _;
+use futures::StreamExt as _;
 use minisign_verify::{PublicKey, Signature};
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::io::AsyncWriteExt as _;
 
 const GITHUB_REPO: &str = "iTophua/iterminal";
 const CACHE_DIR_NAME: &str = "updates";
@@ -31,9 +35,29 @@ const LOG_MAX_BYTES: u64 = 256 * 1024;
 const LEGACY_PENDING_FILE_NAME: &str = "pending.json";
 /// 启动时自动安装最多试这么多次。再不行就放弃并清掉缓存，免得每次启动都重启一遍
 const MAX_AUTO_INSTALL_ATTEMPTS: u32 = 2;
-const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
-/// Linux 的 AppImage 有几十 MB，慢网络上要下很久，总超时放宽
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// 检查/下载元数据失败时最多试几次、两次之间等多久。GitHub 直连经常抽风，重试基本都能过去
+const CHECK_ATTEMPTS: u32 = 3;
+const CHECK_RETRY_DELAYS_MS: [u64; 2] = [800, 2000];
+/// 更新包下载：断点续传 + 失败重试
+const DOWNLOAD_ATTEMPTS: u32 = 4;
+const DOWNLOAD_RETRY_DELAYS_MS: [u64; 3] = [1000, 2000, 4000];
+/// 下载时多久没收到新数据就断开重试（不设总时长，慢网络慢慢下也能下完）
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 最近一次成功检查得到的 Update 元数据。下载和安装都直接复用它，不再重复请求
+/// latest.json——那一步在 GitHub 访问不稳定时最容易失败，失败还会让用户重新下载
+static REMEMBERED_UPDATE: Lazy<Mutex<Option<Update>>> = Lazy::new(|| Mutex::new(None));
+
+fn remember_update(update: Option<&Update>) {
+    if let Ok(mut slot) = REMEMBERED_UPDATE.lock() {
+        *slot = update.cloned();
+    }
+}
+
+fn remembered_update() -> Option<Update> {
+    REMEMBERED_UPDATE.lock().ok().and_then(|slot| slot.clone())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
@@ -155,6 +179,34 @@ fn cache_meta(dir: &Path) -> PathBuf {
     dir.join(CACHE_META_NAME)
 }
 
+/// 没下完的更新包和它对应的版本（版本对不上就不能拿来续传）
+fn part_file(dir: &Path) -> PathBuf {
+    dir.join(format!("{CACHE_FILE_NAME}.part"))
+}
+
+fn part_meta_file(dir: &Path) -> PathBuf {
+    dir.join(format!("{CACHE_FILE_NAME}.part.json"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartialDownloadMeta {
+    version: String,
+}
+
+/// 准备续传文件：版本相同就保留已有进度，否则清掉从头下
+fn prepare_part_file(dir: &Path, version: &str) -> Result<(), String> {
+    let same_version = std::fs::read_to_string(part_meta_file(dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PartialDownloadMeta>(&raw).ok())
+        .is_some_and(|meta| meta.version == version);
+    if !same_version {
+        let _ = std::fs::remove_file(part_file(dir));
+    }
+    let meta = PartialDownloadMeta { version: version.to_string() };
+    let json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
+    std::fs::write(part_meta_file(dir), json).map_err(|e| format!("写入下载记录失败: {e}"))
+}
+
 /// 读缓存的更新包。文件被删过或没下完整，都当作没有
 fn read_cached(dir: &Path) -> Option<CachedUpdate> {
     let meta: CachedUpdate = serde_json::from_str(&std::fs::read_to_string(cache_meta(dir)).ok()?).ok()?;
@@ -166,27 +218,37 @@ fn read_cached(dir: &Path) -> Option<CachedUpdate> {
     })
 }
 
-/// 写入缓存：先写临时文件再改名，中途断电也不会留下半个包
-fn write_cached(dir: &Path, bytes: &[u8], version: &str) -> Result<CachedUpdate, String> {
-    let part = dir.join(format!("{CACHE_FILE_NAME}.part"));
-    std::fs::write(&part, bytes).map_err(|e| format!("写入更新包失败: {e}"))?;
-    std::fs::rename(&part, cache_file(dir)).map_err(|e| format!("保存更新包失败: {e}"))?;
-
+fn write_cached_meta(dir: &Path, version: &str, size: u64) -> Result<CachedUpdate, String> {
     let cached = CachedUpdate {
         version: version.to_string(),
         file_path: cache_file(dir).to_string_lossy().to_string(),
-        file_size: bytes.len() as u64,
+        file_size: size,
     };
     let json = serde_json::to_string_pretty(&cached).map_err(|e| e.to_string())?;
     std::fs::write(cache_meta(dir), json).map_err(|e| format!("写入更新记录失败: {e}"))?;
     Ok(cached)
 }
 
-/// 只清缓存的包。自动安装的尝试记录留着，否则「装了却没生效」时计数会被自己绕过去
-fn clear_cached(dir: &Path) {
+/// 写入缓存：先写临时文件再改名，中途断电也不会留下半个包
+#[cfg(test)]
+fn write_cached(dir: &Path, bytes: &[u8], version: &str) -> Result<CachedUpdate, String> {
+    let part = part_file(dir);
+    std::fs::write(&part, bytes).map_err(|e| format!("写入更新包失败: {e}"))?;
+    std::fs::rename(&part, cache_file(dir)).map_err(|e| format!("保存更新包失败: {e}"))?;
+    write_cached_meta(dir, version, bytes.len() as u64)
+}
+
+/// 只清已经下完整的包和元数据，不动正在下载的 .part（后台检查可能在下载途中跑）
+fn clear_complete_cached(dir: &Path) {
     let _ = std::fs::remove_file(cache_file(dir));
     let _ = std::fs::remove_file(cache_meta(dir));
-    let _ = std::fs::remove_file(dir.join(format!("{CACHE_FILE_NAME}.part")));
+}
+
+/// 只清缓存的包。自动安装的尝试记录留着，否则「装了却没生效」时计数会被自己绕过去
+fn clear_cached(dir: &Path) {
+    clear_complete_cached(dir);
+    let _ = std::fs::remove_file(part_file(dir));
+    let _ = std::fs::remove_file(part_meta_file(dir));
 }
 
 fn auto_install_state_file(dir: &Path) -> PathBuf {
@@ -230,6 +292,20 @@ fn clean_legacy_files(dir: &Path) {
     }
 }
 
+/// 把错误链完整拼出来写进日志，排查网络失败到底是 DNS、TLS 还是连接被重置
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+    parts.join(": ")
+}
+
 /// 把更新器的错误翻译成给用户看的话
 fn updater_err(err: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
@@ -244,18 +320,44 @@ fn updater_err(err: tauri_plugin_updater::Error) -> String {
         E::BinaryNotFoundInArchive => "更新包里找不到应用".to_string(),
         E::Network(m) => format!("网络错误：{m}"),
         E::Reqwest(ref e) if e.is_timeout() => "连接更新服务器超时".to_string(),
+        E::Reqwest(_) => "连接更新服务器失败，请检查网络后重试".to_string(),
         e => format!("更新失败：{e}"),
     }
 }
 
-async fn fetch_update(app: &AppHandle) -> Result<Option<Update>, String> {
+async fn fetch_update_once(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error> {
     app.updater_builder()
         .timeout(CHECK_TIMEOUT)
-        .build()
-        .map_err(updater_err)?
+        .build()?
         .check()
         .await
-        .map_err(updater_err)
+}
+
+/// 请求 latest.json，失败自动重试几次。GitHub 直连不稳定，重试比直接报错让用户手点强
+async fn fetch_update(app: &AppHandle, dir: &Path) -> Result<Option<Update>, String> {
+    let mut last_err = String::new();
+    for attempt in 1..=CHECK_ATTEMPTS {
+        match fetch_update_once(app).await {
+            Ok(update) => return Ok(update),
+            Err(err) => {
+                let detail = error_chain(&err);
+                let message = updater_err(err);
+                log_event(
+                    dir,
+                    format!("检查更新请求失败（第 {attempt}/{CHECK_ATTEMPTS} 次）：{message}（{detail}）"),
+                );
+                last_err = message;
+                if attempt < CHECK_ATTEMPTS {
+                    let delay = CHECK_RETRY_DELAYS_MS
+                        .get(attempt as usize - 1)
+                        .copied()
+                        .unwrap_or(2000);
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn percent_of(done: u64, total: u64) -> u8 {
@@ -264,6 +366,173 @@ fn percent_of(done: u64, total: u64) -> u8 {
     } else {
         (done.saturating_mul(100) / total).min(100) as u8
     }
+}
+
+/// 解析 Content-Range：`bytes 100-199/200` → (起点 100, 总大小 Some(200))
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    let start = start.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        n => Some(n.parse().ok()?),
+    };
+    Some((start, total))
+}
+
+/// 单次下载尝试：已有 .part 就带 Range 续传，中途失败保留已下载内容给下一次重试
+async fn fetch_to_part(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    on_progress: &mut impl FnMut(u64, u64),
+) -> Result<(), String> {
+    let existing = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    let mut request = client.get(url);
+    if existing > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+    }
+    let response = tokio::time::timeout(Duration::from_secs(30), request.send())
+        .await
+        .map_err(|_| "连接下载服务器超时".to_string())?
+        .map_err(|e| format!("请求下载地址失败：{}", error_chain(&e)))?;
+
+    let status = response.status();
+    let (append, total) = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let header = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range);
+        match header {
+            Some((start, total)) if start == existing => (
+                existing > 0,
+                total.or_else(|| response.content_length().map(|len| existing.saturating_add(len))),
+            ),
+            Some((start, _)) => {
+                let _ = std::fs::remove_file(part);
+                return Err(format!(
+                    "续传位置不一致（服务器从 {start} 开始，本地已有 {existing} 字节），重新下载"
+                ));
+            }
+            None => (
+                existing > 0,
+                response.content_length().map(|len| existing.saturating_add(len)),
+            ),
+        }
+    } else if status == reqwest::StatusCode::OK {
+        (false, response.content_length())
+    } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = std::fs::remove_file(part);
+        return Err("续传位置失效，重新从头下载".to_string());
+    } else {
+        return Err(format!("下载服务器返回 HTTP {}", status.as_u16()));
+    };
+
+    let mut file = if append {
+        tokio::fs::OpenOptions::new().append(true).open(part).await
+    } else {
+        tokio::fs::File::create(part).await
+    }
+    .map_err(|e| format!("写入更新包失败: {e}"))?;
+
+    let mut done = if append { existing } else { 0 };
+    let reported_total = total.unwrap_or(0);
+    on_progress(done, reported_total);
+    let mut stream = response.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, stream.next()).await;
+        let chunk = match next {
+            Err(_) => return Err("下载超时（长时间没有收到数据）".to_string()),
+            Ok(None) => break,
+            Ok(Some(Err(e))) => return Err(format!("下载中断：{}", error_chain(&e))),
+            Ok(Some(Ok(chunk))) => chunk,
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("写入更新包失败: {e}"))?;
+        done += chunk.len() as u64;
+        on_progress(done, reported_total);
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("写入更新包失败: {e}"))?;
+    if let Some(expected) = total {
+        if done != expected {
+            return Err(format!("下载不完整（{done}/{expected} 字节）"));
+        }
+    }
+    Ok(())
+}
+
+/// 下载更新包到 .part 并校验签名，失败会重试（接着上次的断点续传），全部失败后保留断点
+async fn download_update_file(
+    app: &AppHandle,
+    dir: &Path,
+    update: &Update,
+    version: &str,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<CachedUpdate, String> {
+    prepare_part_file(dir, version)?;
+    let part = part_file(dir);
+    let resumed = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if resumed > 0 {
+        log_event(dir, format!("继续下载 v{version}：本地已有 {resumed} 字节"));
+    }
+    let pubkey = updater_pubkey(app)?;
+    let client = reqwest::Client::builder()
+        .user_agent(format!("iTerminal/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("初始化下载客户端失败: {e}"))?;
+
+    let url = update.download_url.as_str();
+    let mut last_err = String::new();
+    for attempt in 1..=DOWNLOAD_ATTEMPTS {
+        match fetch_to_part(&client, url, &part, &mut on_progress).await {
+            Ok(()) => {
+                last_err.clear();
+                break;
+            }
+            Err(err) => {
+                log_event(
+                    dir,
+                    format!("下载 v{version} 第 {attempt}/{DOWNLOAD_ATTEMPTS} 次失败：{err}"),
+                );
+                last_err = err;
+                if attempt < DOWNLOAD_ATTEMPTS {
+                    let delay = DOWNLOAD_RETRY_DELAYS_MS
+                        .get(attempt as usize - 1)
+                        .copied()
+                        .unwrap_or(4000);
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    if !last_err.is_empty() {
+        let kept = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) > 0;
+        return Err(if kept {
+            format!("{last_err}（已保留下载进度，再点「立即更新」会接着下）")
+        } else {
+            last_err
+        });
+    }
+
+    let bytes = std::fs::read(&part).map_err(|e| format!("读取更新包失败: {e}"))?;
+    if let Err(err) = verify_signature(&pubkey, &update.signature, &bytes) {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(part_meta_file(dir));
+        log_event(dir, format!("下载 v{version} 校验失败：{err}"));
+        return Err(err);
+    }
+    std::fs::rename(&part, cache_file(dir)).map_err(|e| format!("保存更新包失败: {e}"))?;
+    let _ = std::fs::remove_file(part_meta_file(dir));
+    write_cached_meta(dir, version, bytes.len() as u64)
 }
 
 /// 更新公钥，写在 tauri.conf.json 的 plugins.updater.pubkey
@@ -309,7 +578,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
     clean_legacy_files(&dir);
 
     let current = app.package_info().version.to_string();
-    let update = match fetch_update(&app).await {
+    let update = match fetch_update(&app, &dir).await {
         Ok(update) => update,
         Err(err) => {
             log_event(&dir, format!("检查更新失败：{err}"));
@@ -317,6 +586,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
         }
     };
     let Some(update) = update else {
+        remember_update(None);
         log_event(&dir, format!("检查更新：v{current} 已是最新"));
         // 已经是最新：清掉过期的缓存；自动安装的尝试记录也清零（说明上次更新真的生效了）
         clear_cached(&dir);
@@ -333,10 +603,11 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
         });
     };
 
-    // 缓存的不是最新那个版本（比如中间跳版本发布了）就不能再用
+    // 缓存的不是最新那个版本（比如中间跳版本发布了）就不能再用。
+    // 只清完整的旧包，正在下载的断点留给下载线程处理（后台检查可能在下载途中跑）
     let cached = read_cached(&dir).filter(|c| c.version == update.version);
     if cached.is_none() {
-        clear_cached(&dir);
+        clear_complete_cached(&dir);
     }
     log_event(
         &dir,
@@ -347,6 +618,8 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
             if cached.is_some() { "更新包已经在缓存里" } else { "还没下载" }
         ),
     );
+    // 之后下载、安装都直接复用这份元数据，不再重新请求 latest.json
+    remember_update(Some(&update));
 
     Ok(UpdateCheckResult {
         current_version: update.current_version.clone(),
@@ -365,78 +638,73 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, Stri
 }
 
 /// 下载更新包并缓存，过程中通过 update-download-progress 事件推送进度。
-/// 下载完更新器已经校验过签名，校验不过不会走到写缓存那一步
+/// 已经下载过就直接复用缓存；下载失败会断点续传重试，下完自校验签名
 #[tauri::command]
 pub async fn download_update(app: AppHandle) -> Result<CachedUpdate, String> {
     ensure_supported()?;
     let dir = updates_dir(&app)?;
 
-    let mut update = match fetch_update(&app).await {
-        Ok(Some(update)) => update,
-        Ok(None) => return Err("当前已是最新版本".to_string()),
-        Err(err) => {
-            log_event(&dir, format!("下载前检查更新失败：{err}"));
-            return Err(err);
+    // 已经完整下载并校验过的包直接用：不再请求 latest.json，也不再重复下载
+    if let Some(cached) = read_cached(&dir) {
+        if remembered_update().map_or(true, |u| u.version == cached.version) {
+            log_event(
+                &dir,
+                format!("使用已缓存的更新包 v{}（{} 字节）", cached.version, cached.file_size),
+            );
+            return Ok(cached);
         }
+        clear_cached(&dir);
+    }
+
+    // 检查成功后拿到的元数据直接复用；应用刚启动、内存里还没有记录时才重新请求 latest.json
+    let update = match remembered_update() {
+        Some(update) => update,
+        None => match fetch_update(&app, &dir).await {
+            Ok(Some(update)) => update,
+            Ok(None) => return Err("当前已是最新版本".to_string()),
+            Err(err) => {
+                log_event(&dir, format!("下载前检查更新失败：{err}"));
+                return Err(err);
+            }
+        },
     };
-    update.timeout = Some(DOWNLOAD_TIMEOUT);
+    remember_update(Some(&update));
 
     let version = update.version.clone();
     let started = std::time::Instant::now();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let total = Arc::new(AtomicU64::new(0));
-    let last_percent = Arc::new(AtomicU64::new(u64::MAX));
-    let on_chunk = {
-        let app = app.clone();
-        let version = version.clone();
-        let downloaded = downloaded.clone();
-        let total = total.clone();
-        let last_percent = last_percent.clone();
-        move |chunk_len, content_length| {
-            if let Some(len) = content_length {
-                total.store(len, Ordering::SeqCst);
-            }
-            let done = downloaded.fetch_add(chunk_len as u64, Ordering::SeqCst) + chunk_len as u64;
-            let len = total.load(Ordering::SeqCst);
-            let percent = percent_of(done, len);
-            if u64::from(percent) != last_percent.swap(u64::from(percent), Ordering::SeqCst) {
-                let _ = app.emit(
-                    "update-download-progress",
-                    UpdateDownloadProgress {
-                        version: version.clone(),
-                        downloaded: done,
-                        total: len,
-                        percent,
-                    },
-                );
-            }
+    let progress_version = version.clone();
+    let mut last_percent = u64::MAX;
+    let mut on_progress = |done: u64, total: u64| {
+        let percent = percent_of(done, total);
+        if u64::from(percent) != last_percent {
+            last_percent = u64::from(percent);
+            let _ = app.emit(
+                "update-download-progress",
+                UpdateDownloadProgress {
+                    version: progress_version.clone(),
+                    downloaded: done,
+                    total,
+                    percent,
+                },
+            );
         }
     };
 
-    let bytes = match update.download(on_chunk, || {}).await {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            let err = updater_err(err);
-            log_event(&dir, format!("下载 v{version} 失败：{err}"));
-            return Err(err);
-        }
-    };
+    let cached = download_update_file(&app, &dir, &update, &version, &mut on_progress).await?;
     log_event(
         &dir,
         format!(
             "下载 v{version} 完成：{} 字节，签名校验通过，用时 {:.1} 秒",
-            bytes.len(),
+            cached.file_size,
             started.elapsed().as_secs_f32()
         ),
     );
-
-    let cached = write_cached(&dir, &bytes, &version)?;
     let _ = app.emit(
         "update-download-progress",
         UpdateDownloadProgress {
-            version: version.to_string(),
-            downloaded: bytes.len() as u64,
-            total: bytes.len() as u64,
+            version,
+            downloaded: cached.file_size,
+            total: cached.file_size,
             percent: 100,
         },
     );
@@ -456,18 +724,28 @@ pub async fn install_update(automatic: bool, app: AppHandle) -> Result<(), Strin
     let Some(cached) = read_cached(&dir) else {
         return Err("更新包还没下载好".to_string());
     };
-    let update = match fetch_update(&app).await {
-        Ok(Some(update)) => update,
-        Ok(None) => return Err("当前已是最新版本".to_string()),
-        Err(err) => {
-            log_event(&dir, format!("安装前检查更新失败：{err}"));
-            return Err(err);
-        }
+    // 下载/检查时已经拿到并记住的元数据直接用，装的时候不再联网请求 latest.json；
+    // 应用重启后内存里没有记录才去查（查失败也不清缓存，下次还能接着装）
+    let update = match remembered_update().filter(|u| u.version == cached.version) {
+        Some(update) => update,
+        None => match fetch_update(&app, &dir).await {
+            Ok(Some(update)) => update,
+            Ok(None) => {
+                clear_cached(&dir);
+                remember_update(None);
+                return Err("当前已是最新版本".to_string());
+            }
+            Err(err) => {
+                log_event(&dir, format!("安装前检查更新失败：{err}"));
+                return Err(err);
+            }
+        },
     };
     if update.version != cached.version {
         clear_cached(&dir);
         return Err(format!("有更新的版本 v{}，请重新下载", update.version));
     }
+    remember_update(Some(&update));
 
     if automatic && !count_auto_install_attempt(&dir, &update.version) {
         clear_cached(&dir);
@@ -744,5 +1022,148 @@ mod tests {
         // 测试跑在 debug profile 下，正好就是「开发构建」
         assert!(!updates_supported());
         assert!(ensure_supported().is_err());
+    }
+
+    #[test]
+    fn content_range_parses_start_and_total() {
+        assert_eq!(parse_content_range("bytes 100-199/200"), Some((100, Some(200))));
+        assert_eq!(parse_content_range("bytes 0-0/1"), Some((0, Some(1))));
+        assert_eq!(parse_content_range("bytes 100-199/*"), Some((100, None)));
+        assert_eq!(parse_content_range("garbage"), None);
+        assert_eq!(parse_content_range("bytes abc-def/200"), None);
+    }
+
+    #[test]
+    fn partial_download_is_kept_only_for_the_same_version() {
+        let dir = temp_dir("part");
+        prepare_part_file(&dir, "9.9.9").unwrap();
+        std::fs::write(part_file(&dir), b"0123456789").unwrap();
+
+        prepare_part_file(&dir, "9.9.9").unwrap();
+        assert_eq!(std::fs::read(part_file(&dir)).unwrap(), b"0123456789");
+
+        // 目标版本变了，旧断点不能接着用
+        prepare_part_file(&dir, "9.9.10").unwrap();
+        assert!(!part_file(&dir).exists());
+
+        std::fs::write(part_file(&dir), b"half").unwrap();
+        clear_cached(&dir);
+        assert!(!part_file(&dir).exists());
+        assert!(!part_meta_file(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    async fn serve_asset(
+        handler: impl Fn(Option<&str>) -> axum::response::Response + Clone + Send + Sync + 'static,
+    ) -> String {
+        use axum::{http::HeaderMap, routing::get, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/asset",
+            get(move |headers: HeaderMap| {
+                let range = headers
+                    .get("range")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let response = handler(range.as_deref());
+                async move { response }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/asset")
+    }
+
+    #[tokio::test]
+    async fn download_resumes_from_partial_file_with_range() {
+        use axum::body::Body;
+        use axum::response::Response;
+
+        const PAYLOAD: &[u8] = b"0123456789abcdefghij";
+        let url = serve_asset(|range| {
+            if range == Some("bytes=7-") {
+                Response::builder()
+                    .status(206)
+                    .header("content-range", "bytes 7-19/20")
+                    .header("content-length", "13")
+                    .body(Body::from(&PAYLOAD[7..]))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(200)
+                    .header("content-length", "20")
+                    .body(Body::from(PAYLOAD))
+                    .unwrap()
+            }
+        })
+        .await;
+
+        let dir = temp_dir("resume");
+        let part = part_file(&dir);
+        std::fs::write(&part, &PAYLOAD[..7]).unwrap();
+        let mut progress = Vec::new();
+        let client = reqwest::Client::builder().build().unwrap();
+        fetch_to_part(&client, &url, &part, &mut |done, total| progress.push((done, total)))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&part).unwrap(), PAYLOAD);
+        assert_eq!(progress.first(), Some(&(7, 20)));
+        assert_eq!(progress.last(), Some(&(20, 20)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_restarts_when_server_ignores_range() {
+        use axum::body::Body;
+        use axum::response::Response;
+
+        const PAYLOAD: &[u8] = b"0123456789abcdefghij";
+        let url = serve_asset(|range| {
+            // 不管有没有 Range 都返回完整内容（200），客户端必须清掉旧的半截文件重新写
+            let _ = range;
+            Response::builder()
+                .status(200)
+                .header("content-length", "20")
+                .body(Body::from(PAYLOAD))
+                .unwrap()
+        })
+        .await;
+
+        let dir = temp_dir("ignore-range");
+        let part = part_file(&dir);
+        std::fs::write(&part, b"stale").unwrap();
+        let client = reqwest::Client::builder().build().unwrap();
+        fetch_to_part(&client, &url, &part, &mut |_, _| {}).await.unwrap();
+
+        assert_eq!(std::fs::read(&part).unwrap(), PAYLOAD);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_reset_part_when_range_is_rejected() {
+        let url = serve_asset(|range| {
+            let _ = range;
+            axum::response::Response::builder()
+                .status(416)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        })
+        .await;
+
+        let dir = temp_dir("range-416");
+        let part = part_file(&dir);
+        std::fs::write(&part, b"too-many-bytes").unwrap();
+        let client = reqwest::Client::builder().build().unwrap();
+        let err = fetch_to_part(&client, &url, &part, &mut |_, _| {})
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("续传位置失效"), "unexpected error: {err}");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
