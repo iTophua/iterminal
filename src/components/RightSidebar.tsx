@@ -96,6 +96,7 @@ export function RightSidebar({
   // 有面板打开时 pinned 保持滑出。关闭则始终作为普通列显示。
   const autoHide = useTerminalStore(s => s.rightSidebarAutoHide)
   const rootRef = useRef<HTMLDivElement>(null)
+  const hintRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
   const [hovered, setHovered] = useState(false)
 
@@ -112,6 +113,14 @@ export function RightSidebar({
       let show = e.clientX >= window.innerWidth - NEAR_EDGE_PX && e.buttons === 0
       if (!show) {
         const el = rootRef.current
+        if (el) {
+          const r = el.getBoundingClientRect()
+          show = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+        }
+      }
+      // 收起时贴在右缘的小把手也算触发区：鼠标移到把手上就滑出，不用再往最边上挤
+      if (!show) {
+        const el = hintRef.current
         if (el) {
           const r = el.getBoundingClientRect()
           show = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
@@ -137,10 +146,22 @@ export function RightSidebar({
   const visible = !autoHide || pinned || hovered
 
   return (
-    <div
-      ref={rootRef}
-      className="right-sidebar"
-      data-auto-hide={autoHide ? 'true' : undefined}
+    <>
+      {/* 收起时在窗口右缘留一个小把手，提示这里能滑出工具栏；不拦截鼠标事件，靠边自动滑出照旧 */}
+      {autoHide && (
+        <div
+          ref={hintRef}
+          className="right-sidebar-hint"
+          data-hidden={visible ? 'true' : undefined}
+          aria-hidden="true"
+        >
+          <span className="right-sidebar-hint-arrow" />
+        </div>
+      )}
+      <div
+        ref={rootRef}
+        className="right-sidebar"
+        data-auto-hide={autoHide ? 'true' : undefined}
       style={{
         width: 34,
         height: '100%',
@@ -248,6 +269,7 @@ export function RightSidebar({
           </>
         )}
       </div>
-    </div>
+      </div>
+    </>
   )
 }

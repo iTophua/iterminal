@@ -130,15 +130,15 @@
 .ck-bcast { color: var(--ck-warn, #F5B950); display: flex; font-size: 11px; }
 .ck-win-body { flex: 1; position: relative; background: var(--ck-term-bg); min-height: 0; }
 /* xterm 容器铺满（inset:0）保证滚动条贴右贴底。注意 xterm 6 根元素 class 只有 .xterm
-   （没有 .terminal）；fit 插件会把 overviewRuler 的宽度（useTerminalInit 设为 6px）当作右侧预留
+   （没有 .terminal）；fit 插件会把 overviewRuler 的宽度（useTerminalInit 设为 8px）当作右侧滚动条预留
    从可用宽度里扣掉——左侧 padding 与它相同，文本区左右对称 */
 .ck-term { position: absolute; inset: 0; overflow: hidden; }
 .ck-term-inner { position: absolute; inset: 0; }
-/* 左侧 padding 与 fit 插件的右侧预留（overviewRuler 宽度，8px）相同，文本区左右对称。
+/* 左侧 padding 与 fit 插件的右侧滚动条预留（overviewRuler 宽度，8px）相同，文本区左右对称。
    !important 穿透 global.css
    的 .xterm{padding:0!important}（那是对所有终端实例的全局清零）。
-   留白只能放在 .xterm 上、不能放在 .ck-term-inner 上：fit 插件只扣终端元素自己的 padding，
-   容器带 padding 时它多算出的行数会被 overflow: hidden 裁掉（经典布局踩过，见 global.css 的 .term-inner）。
+   留白（左右与底部）只能放在 .xterm 上、不能放在 .ck-term-inner 上：fit 插件只扣终端元素自己的 padding，
+   容器带 padding 时它多算出的列/行会压到滚动条下或被 overflow: hidden 裁掉（经典布局同样处理）。
    底部留 8px：最后一行不再贴着窗口的 1px 边框和 12px 圆角；顶部不留白，整数行余量同经典布局
    由 --xterm-top-clip 从顶部裁掉（fitQuietly 计算，见 terminalHelpers.ts 的 terminalRowPlan） */
 .ck-term-inner .xterm {
@@ -216,6 +216,22 @@
 .ck-rail[data-auto-hide='true'] { transition: transform 0.18s ease, opacity 0.18s ease; }
 .ck-rail[data-auto-hide='true'][data-rail-hidden='true'] {
   transform: translateX(calc(100% + 18px)); opacity: 0; pointer-events: none;
+}
+/* rail 收起时贴在右缘的小把手：提示这里有可滑出的工具栏，只提示不拦截鼠标 */
+.ck-rail-hint {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  width: 13px; height: 56px; border-radius: 8px 0 0 8px;
+  background: var(--ck-panel); border: 1px solid var(--ck-line-soft); border-right: none;
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.18);
+  display: flex; align-items: center; justify-content: center;
+  color: var(--ck-t2); pointer-events: none; z-index: 40;
+  opacity: 1; transition: opacity 0.18s ease;
+}
+.ck-rail-hint[data-hidden='true'] { opacity: 0; }
+.ck-rail-hint-arrow {
+  width: 5px; height: 5px;
+  border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: translateX(1px) rotate(45deg); opacity: 0.9;
 }
 /* rail 内分隔线：抽屉入口与页面浮层入口（传输管理 / MCP 日志）之间 */
 .ck-rail-sep { width: 26px; height: 1px; background: var(--ck-line-soft); margin: 5px 0; flex: none; }
@@ -317,6 +333,22 @@
 .ck-hpreview .acts button { flex: 1; font-size: 11px; padding: 5px 0; border-radius: 6px; border: 1px solid var(--ck-line-soft); color: var(--ck-t2); }
 .ck-hpreview .acts button:hover { color: var(--ck-t1); border-color: color-mix(in srgb, var(--ck-t1) 25%, transparent); }
 .ck-hpreview .acts button.pri { background: var(--ck-accent); color: var(--ck-accent-dim); border: none; font-weight: 600; }
+
+/* 底部快捷命令栏：复用经典布局组件，浮在停靠栏上方；只让胶囊接收鼠标，空白区不挡窗口 */
+.ck-quickbar-host {
+  position: absolute;
+  left: 12px;
+  right: 66px;
+  bottom: 78px;
+  z-index: 39;
+  pointer-events: none;
+}
+.ck-quickbar-host .quick-command-bar { pointer-events: none; }
+.ck-quickbar-host .quick-command-pill { pointer-events: auto; }
+.ck-quickbar-host .quick-command-bar[data-auto-hide='hidden'] .quick-command-pill { pointer-events: none; }
+/* 快捷命令条在驾驶舱里沿用驾驶舱主题色（--color-* 已在 .ck-root 里重映射），阴影按明暗调整 */
+.ck-quickbar-host { --shadow-sm: 0 10px 30px rgba(0, 0, 0, 0.32); }
+[data-theme='light'] .ck-quickbar-host { --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.10); }
 
 /* 终端搜索浮条 */
 .ck-searchbar {

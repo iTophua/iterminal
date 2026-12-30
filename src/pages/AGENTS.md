@@ -281,11 +281,10 @@ useEffect(() => {
 ## CONVENTIONS
 
 - **xterm init:** Create XTerm instance → load FitAddon → `terminal.open(container)` → `fitAddon.fit()` in setTimeout
-- **终端留白:** 上下的留白放在 `.xterm` 元素上（经典 `.term-inner .xterm`、驾驶舱 `.ck-term-inner .xterm`），不要放在容器上。
-  FitAddon 算行数时读容器的 computed height（含 padding）却只减 `.xterm` 自己的 padding，容器带上下 padding 会让它多算行数，
-  填满后最后一行被容器的 `overflow: hidden` 裁掉一部分（窗口高度每变化一个行高就有一段尺寸中招）。
-  左右留白留在容器上：算列数时 FitAddon 会从容器总宽里预留 `overviewRuler` 的宽度（6px），容器的左 padding 不要超过它，
-  否则文字会越过容器的裁切边；把左右留白挪到 `.xterm` 上虽然也能算对，但几乎所有宽度都会少一列
+- **终端留白:** 留白（上下与左侧 8px）统一放在 `.xterm` 元素上（经典 `.term-inner .xterm`、驾驶舱 `.ck-term-inner .xterm`），容器不要带 padding。
+  FitAddon 算行列时读父容器的 computed 宽高（含 padding），却只减 `.xterm` 自己的 padding：容器带上下 padding 会多算行数，
+  最后一行被 `overflow: hidden` 裁掉；容器带左右 padding 会多算约一列，文字溢出到右侧滚动条槽里被盖住。
+  左侧 8px 与 `overviewRuler`（8px，滚动条预留）相同，右侧不写 padding（滚动条槽自己占右侧 8px），文本区左右对称。
 - **Events:** `listen("shell-output-{shellId}")` receives data from backend, no polling needed
 - **数据存储:** 通过 `database.ts` service 调用后端 SQLite，密码加密存储
 - **Navigation:** Pass connection via `navigate('/terminal', { state: { connectionId, connection } })`

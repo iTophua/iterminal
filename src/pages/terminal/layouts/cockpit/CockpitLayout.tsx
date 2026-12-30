@@ -52,6 +52,7 @@ import { ToolDrawer, type CockpitDrawerTab } from './ToolDrawer'
 import { CommandPalette } from './CommandPalette'
 import { ConnectionsOverlay } from './ConnectionsOverlay'
 import { PageOverlay } from './PageOverlay'
+import { QuickCommandBar } from '../../components/QuickCommandBar'
 import './cockpit.css'
 
 export interface CockpitLayoutProps {
@@ -69,6 +70,7 @@ export interface CockpitLayoutProps {
   terminalInstances: React.MutableRefObject<Record<string, Terminal>>
   searchAddons: React.MutableRefObject<Record<string, SearchAddon>>
   enqueueWrite: (key: string, data: string) => void
+  noteExternalWrite?: (key: string, text: string, suppress?: boolean) => void
   /** 工具抽屉状态（由 Terminal 持有，抽屉内面板的 onClose 可直接关闭） */
   drawer: { open: boolean; tab: CockpitDrawerTab }
   onDrawerChange: (d: { open: boolean; tab: CockpitDrawerTab }) => void
@@ -113,6 +115,7 @@ function OverlaySpin() {
 // 主机入口统一走 ⌘K 命令面板与连接管理浮层（主机墙已移除）
 const RAIL_W = 66    // 右侧工具栏（46 宽 + 12 右缘 + 8 间隙）
 const DOCK_H = 80    // 底部停靠栏（58 高 + 12 底缘 + 10 间隙）
+const QUICK_BAR_SPACE = 32 // 快捷命令栏常显时在画布底部预留（30 高 + 2 间隙）
 
 /** 驾驶舱布局：浮动终端窗口 + 底部停靠栏 + 右侧工具抽屉 + ⌘K 命令面板 */
 export function CockpitLayout({
@@ -130,6 +133,7 @@ export function CockpitLayout({
   terminalInstances,
   searchAddons,
   enqueueWrite,
+  noteExternalWrite,
   drawer,
   onDrawerChange,
   onSessionContextMenu,
@@ -157,6 +161,8 @@ export function CockpitLayout({
   const cockpitConnectionGeometry = useTerminalStore(s => s.cockpitConnectionGeometry)
   const cockpitFocusKey = useTerminalStore(s => s.cockpitFocusKey)
   const rightSidebarAutoHide = useTerminalStore(s => s.rightSidebarAutoHide)
+  const quickBarEnabled = useTerminalStore(s => s.quickBarEnabled)
+  const quickBarAutoHide = useTerminalStore(s => s.quickBarAutoHide)
   const setCockpitWindowGeometry = useTerminalStore(s => s.setCockpitWindowGeometry)
   const setCockpitFocusKey = useTerminalStore(s => s.setCockpitFocusKey)
   const setActiveSession = useTerminalStore(s => s.setActiveSession)
@@ -175,6 +181,7 @@ export function CockpitLayout({
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const railRef = useRef<HTMLElement>(null)
+  const railHintRef = useRef<HTMLDivElement>(null)
   const [railHovered, setRailHovered] = useState(false)
   const railHoverRef = useRef(false)
   // 右侧工具栏靠边滑出（复用外观设置「右侧图标栏鼠标靠边才滑出」）：
@@ -227,6 +234,14 @@ export function CockpitLayout({
           show = e.clientX >= r.left && e.clientX <= window.innerWidth && e.clientY >= r.top && e.clientY <= r.bottom
         }
       }
+      // 收起时贴在右缘的小把手也算触发区：鼠标移到把手上就滑出
+      if (!show) {
+        const el = railHintRef.current
+        if (el) {
+          const r = el.getBoundingClientRect()
+          show = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+        }
+      }
       if (show !== railHoverRef.current) {
         railHoverRef.current = show
         setRailHovered(show)
@@ -247,8 +262,14 @@ export function CockpitLayout({
   const bounds = useMemo(
     () => focusMode
       ? { minX: 12, minY: 8, maxX: Math.max(340, canvasSize.w - 20), maxY: Math.max(216, canvasSize.h - 20) }
-      : { minX: 12, minY: 8, maxX: Math.max(340, canvasSize.w - RAIL_W), maxY: Math.max(216, canvasSize.h - DOCK_H) },
-    [canvasSize, focusMode]
+      : {
+          minX: 12,
+          minY: 8,
+          maxX: Math.max(340, canvasSize.w - RAIL_W),
+          // 快捷命令栏常显（关闭靠底自动隐藏）时在底部多留一条，避免窗口压到胶囊下面
+          maxY: Math.max(216, canvasSize.h - DOCK_H - (quickBarEnabled && !quickBarAutoHide ? QUICK_BAR_SPACE : 0)),
+        },
+    [canvasSize, focusMode, quickBarEnabled, quickBarAutoHide]
   )
 
   // 全部会话（每会话一个浮动窗口）
@@ -717,6 +738,18 @@ export function CockpitLayout({
           </ToolDrawer>
         )}
 
+        {/* 右侧工具栏收起时贴在窗口右缘的小把手 */}
+        {!focusMode && (
+          <div
+            ref={railHintRef}
+            className="ck-rail-hint"
+            data-hidden={railVisible ? 'true' : undefined}
+            aria-hidden="true"
+          >
+            <span className="ck-rail-hint-arrow" />
+          </div>
+        )}
+
         {/* 右侧工具栏 */}
         {!focusMode && (
           <nav
@@ -845,6 +878,21 @@ export function CockpitLayout({
           </div>
         )}
       </div>
+
+      {/* 驾驶舱底部快捷命令栏：复用经典布局的同一组件/命令列表/靠底显示设置，发到当前焦点窗口 */}
+      {!focusMode && focusKey && quickBarEnabled && (
+        <div className="ck-quickbar-host">
+          <QuickCommandBar
+            activeConnectionId={focusConnId}
+            onSend={(cmd, autoEnter) => {
+              const payload = autoEnter ? `${cmd}\r` : cmd
+              enqueueWrite(focusKey, payload)
+              noteExternalWrite?.(focusKey, payload)
+              terminalInstances.current[focusKey]?.focus()
+            }}
+          />
+        </div>
+      )}
 
       {/* 连接管理浮层（驾驶舱原生，不回经典页面布局） */}
       {manageOpen && (

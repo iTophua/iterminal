@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Button, Divider, Input, Modal, Select, Switch, Tooltip, Typography } from 'antd'
-import { DeleteOutlined, PlusOutlined, UndoOutlined } from '@ant-design/icons'
+import { Button, Input, Modal, Select, Switch, Tooltip, Typography } from 'antd'
+import { DeleteOutlined, DownOutlined, PlusOutlined, UndoOutlined, UpOutlined } from '@ant-design/icons'
 import {
   HIGHLIGHT_COLOR_META,
   getHighlightRules,
@@ -25,6 +25,8 @@ export default function HighlightRulesSettings() {
   const [pattern, setPattern] = useState('')
   const [color, setColor] = useState<HighlightColor>('red')
   const [bold, setBold] = useState(true)
+  const [expanded, setExpanded] = useState(false)
+  const enabledCount = rules.filter(rule => rule.enabled).length
 
   const handleToggleEnabled = (checked: boolean) => {
     setEnabled(checked)
@@ -74,132 +76,138 @@ export default function HighlightRulesSettings() {
   }
 
   return (
-    <div style={{ marginTop: 20 }}>
-      <Divider style={{ margin: '16px 0', borderColor: 'var(--hairline-border)' }} />
-
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-        <div>
-          <Text strong style={{ color: 'var(--color-text)' }}>关键字高亮</Text>
-          <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 2 }}>
-            自动高亮终端日志中的 ERROR / WARN / INFO / IP 等关键字（vim / top 等全屏程序自动跳过）
-          </Text>
+    <div className="term-settings-section">
+      <div className="term-settings-section-title">关键字高亮</div>
+      <div className="term-settings-card">
+        <div className="term-setting-row">
+          <div className="term-setting-text">
+            <span className="term-setting-title">启用关键字高亮</span>
+            <span className="term-setting-desc">
+              自动高亮终端日志中的 ERROR / WARN / INFO / IP 等关键字（vim / top 等全屏程序自动跳过）
+            </span>
+          </div>
+          <Switch checked={enabled} onChange={handleToggleEnabled} aria-label="启用关键字高亮" />
         </div>
-        <Switch checked={enabled} onChange={handleToggleEnabled} />
-      </div>
 
-      {enabled && (
-        <div style={{ marginTop: 12 }}>
-          {/* docker 表格着色不是正则规则，单独一个开关，样式跟规则行一致 */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              padding: '6px 10px',
-              marginBottom: 12,
-              borderRadius: 6,
-              background: 'var(--color-bg-elevated)',
-              border: '1px solid var(--hairline-border)',
-            }}
-          >
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <Text style={{ fontSize: 13, color: 'var(--color-text)', display: 'block' }}>命令输出语义着色</Text>
-              <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 2, lineHeight: 1.5 }}>
-                docker ps / kubectl get 表格按状态上色；git status、systemctl status、npm / pnpm 日志与带时间戳的日志级别按语义着色（沿用终端 16 色调色板，随主题适配）
-              </Text>
+        {enabled && (
+          <>
+            <div className="term-setting-row">
+              <div className="term-setting-text">
+                <span className="term-setting-title">命令输出语义着色</span>
+                <span className="term-setting-desc">
+                  docker ps / kubectl get 表格按状态上色；git status、systemctl status、npm / pnpm 日志与带时间戳的日志级别按语义着色（沿用终端 16 色调色板，随主题适配）
+                </span>
+              </div>
+              <Switch checked={dockerPs} onChange={handleToggleDockerPs} aria-label="命令输出语义着色" />
             </div>
-            <Switch size="small" checked={dockerPs} onChange={handleToggleDockerPs} />
-          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>高亮规则（{rules.length}）</Text>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <Tooltip title="恢复默认规则">
-                <Button size="small" icon={<UndoOutlined />} onClick={handleReset}>
-                  恢复默认
-                </Button>
-              </Tooltip>
-              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
-                添加规则
-              </Button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {rules.map(rule => {
-              const meta = HIGHLIGHT_COLOR_META[rule.color]
-              return (
-                <div
-                  key={rule.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    background: 'var(--color-bg-elevated)',
-                    border: '1px solid var(--hairline-border)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        background: meta?.hex || '#888',
-                        flexShrink: 0,
-                      }}
-                    />
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <Text
-                        style={{
-                          fontSize: 13,
-                          fontWeight: rule.bold ? 600 : 400,
-                          color: 'var(--color-text)',
-                          display: 'block',
-                        }}
-                      >
-                        {rule.name}
-                      </Text>
-                      <Text
-                        type="secondary"
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          display: 'block',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {rule.pattern}
-                      </Text>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <Switch
-                      size="small"
-                      checked={rule.enabled}
-                      onChange={checked => handleToggleRule(rule.id, checked)}
-                    />
-                    <Button
-                      type="text"
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined style={{ fontSize: 12 }} />}
-                      onClick={() => handleDeleteRule(rule.id)}
-                    />
-                  </div>
+            <div className="term-setting-stack">
+              <div className="term-highlight-head">
+                <div className="term-setting-text">
+                  <span className="term-setting-title">高亮规则（{rules.length}）</span>
+                  <span className="term-setting-desc">已启用 {enabledCount} 条</span>
                 </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
+                <div className="term-highlight-actions">
+                  {expanded && (
+                    <>
+                      <Tooltip title="恢复默认规则">
+                        <Button size="small" icon={<UndoOutlined />} onClick={handleReset}>
+                          恢复默认
+                        </Button>
+                      </Tooltip>
+                      <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
+                        添加规则
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    size="small"
+                    icon={expanded ? <UpOutlined /> : <DownOutlined />}
+                    onClick={() => setExpanded(v => !v)}
+                  >
+                    {expanded ? '收起' : '展开规则'}
+                  </Button>
+                </div>
+              </div>
+
+              {expanded && (
+                <div className="term-highlight-rules">
+                  {rules.map(rule => {
+                    const meta = HIGHLIGHT_COLOR_META[rule.color]
+                    return (
+                      <div
+                        key={rule.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          background: 'var(--color-bg-elevated)',
+                          border: '1px solid var(--hairline-border)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: meta?.hex || '#888',
+                              flexShrink: 0,
+                            }}
+                          />
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                fontWeight: rule.bold ? 600 : 400,
+                                color: 'var(--color-text)',
+                                display: 'block',
+                              }}
+                            >
+                              {rule.name}
+                            </Text>
+                            <Text
+                              type="secondary"
+                              style={{
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                display: 'block',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {rule.pattern}
+                            </Text>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <Switch
+                            size="small"
+                            checked={rule.enabled}
+                            onChange={checked => handleToggleRule(rule.id, checked)}
+                          />
+                          <Button
+                            type="text"
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined style={{ fontSize: 12 }} />}
+                            onClick={() => handleDeleteRule(rule.id)}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
 
       <Modal
         title="添加关键字高亮规则"

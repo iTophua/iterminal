@@ -338,8 +338,8 @@ export function useTerminalInit({
             // 程序接管鼠标（vim / less / tmux 开了鼠标模式）时，按住 ⌥ 拖动仍然走普通选中。
             // 不开的话 ⌥+点击会被当成鼠标事件发给程序，这些程序里就没法用鼠标选文字
             macOptionClickForcesSelection: true,
-            // fit 插件把这个宽度当作右侧预留、从可用宽度里扣掉（不设时：有回滚缓冲的话默认 14px，scrollback 为 0 时不预留）。与两套布局左侧的 8px padding
-            // （经典容器 .term-inner、驾驶舱 cockpit.css 的 .ck-term-inner .xterm）相同，文本区左右对称
+            // fit 插件把这个宽度当作右侧滚动条预留、从可用宽度里扣掉（不设时：有回滚缓冲的话默认 14px，scrollback 为 0 时不预留）。
+            // 与两套布局左侧 8px 的 padding（都在 .xterm 上）相同：文本区左右对称，最右一列不会被滚动条盖住
             overviewRuler: { width: 8 },
           })
 

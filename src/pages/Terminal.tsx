@@ -2071,6 +2071,7 @@ const handlePointerUp = () => {
           drawer={cockpitDrawer}
           onDrawerChange={setCockpitDrawer}
           enqueueWrite={enqueueWrite}
+          noteExternalWrite={noteExternalWrite}
           onSessionContextMenu={openContextMenu}
           onCloseSession={(connId, sessId) => {
             // 会话可能位于经典布局分屏产生的嵌套 pane 里，找到所属 pane 再关

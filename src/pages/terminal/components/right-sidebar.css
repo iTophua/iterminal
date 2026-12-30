@@ -28,3 +28,39 @@
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
+
+/* 工具栏收起时贴在窗口右缘的小把手：提示这里有可滑出的工具栏，只提示不拦截鼠标 */
+.right-sidebar-hint {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 44;
+  width: 13px;
+  height: 56px;
+  margin-top: -28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px 0 0 8px;
+  background: color-mix(in srgb, var(--color-bg-elevated) 78%, var(--color-bg-container));
+  border: 1px solid var(--hairline-border);
+  border-right: none;
+  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.08);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.18s ease;
+}
+
+.right-sidebar-hint[data-hidden='true'] {
+  opacity: 0;
+}
+
+.right-sidebar-hint-arrow {
+  width: 5px;
+  height: 5px;
+  border-left: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateX(1px) rotate(45deg);
+  opacity: 0.9;
+}

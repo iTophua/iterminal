@@ -64,24 +64,22 @@ function renderPane(): HTMLElement {
 }
 
 /**
- * 终端容器的留白约定。FitAddon 算行数时读容器的 computed height（box-sizing: border-box 下含 padding），
- * 却只减 .xterm 自己的 padding：容器一旦带上 / 下 padding，它就会多算行数，填满后最后一行被容器的
- * overflow: hidden 裁掉（窗口高度每变化一个行高就有一段尺寸中招）。上下留白由 global.css 的
- * .term-inner .xterm 承担；左右留白留在容器上没问题——算列数时 FitAddon 会先预留滚动条宽度
+ * 终端容器的留白约定。FitAddon 算行列时读父容器的 computed 宽高（box-sizing: border-box 下含 padding），
+ * 却只减 .xterm 自己的 padding：容器带上下 padding 会多算行数被裁掉，带左右 padding 会多算一列、
+ * 文字溢出到右侧滚动条槽里被盖住。留白（上下与左侧 8px）全部由 global.css 的 .term-inner .xterm 承担。
  */
 describe('LeafPane · 终端容器的留白', () => {
-  it('上下不留 padding，并带上把留白放到 .xterm 上的 class', () => {
+  it('容器不带 padding，并带上把留白放到 .xterm 上的 class', () => {
     const container = renderPane()
     expect(container.classList.contains('term-inner')).toBe(true)
-    expect(parseFloat(container.style.paddingTop)).toBe(0)
-    expect(parseFloat(container.style.paddingBottom)).toBe(0)
+    expect(container.style.padding).toBe('')
     // 容器自己裁切：多出来的行不会画到下面的快捷命令条上
     expect(container.style.overflow).toBe('hidden')
   })
 
-  it('左右仍由容器留白（与 overviewRuler 的 8px 右侧预留对称）', () => {
+  it('左右也不在容器上留白（否则 FitAddon 不扣容器 padding，会多算一列压到滚动条下）', () => {
     const container = renderPane()
-    expect(parseFloat(container.style.paddingLeft)).toBe(8)
-    expect(parseFloat(container.style.paddingRight)).toBe(8)
+    expect(container.style.paddingLeft).toBe('')
+    expect(container.style.paddingRight).toBe('')
   })
 })

@@ -272,7 +272,9 @@ interface TerminalState {
   sidebarCollapsed: boolean
   // 经典布局右侧图标栏：默认靠边滑出（平时收起，鼠标移到右边缘时滑出）；关闭则始终显示
   rightSidebarAutoHide: boolean
-  // 经典布局底部快捷命令栏：默认鼠标靠底才显示（平时收起，把高度让给终端）；关闭则始终显示
+  // 底部快捷命令栏总开关（经典布局与驾驶舱）：关闭后不显示快捷命令栏
+  quickBarEnabled: boolean
+  // 底部快捷命令栏（经典布局与驾驶舱）：默认鼠标靠底才显示（平时收起成迷你提示）；关闭则始终显示
   quickBarAutoHide: boolean
   // 输入广播：开启后，在一个终端的输入会同步发送到所有其它活跃终端
   broadcastEnabled: boolean
@@ -350,6 +352,8 @@ interface TerminalState {
   setSidebarCollapsed: (collapsed: boolean) => void
   // 设置右侧图标栏「靠边滑出」
   setRightSidebarAutoHide: (autoHide: boolean) => void
+  // 设置底部快捷命令栏总开关
+  setQuickBarEnabled: (enabled: boolean) => void
   // 设置底部快捷命令栏「靠底显示」
   setQuickBarAutoHide: (autoHide: boolean) => void
   // 切换输入广播开关
@@ -553,6 +557,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   rightSidebarAutoHide: (() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.RIGHT_SIDEBAR_AUTO_HIDE)
+      return raw === null ? true : raw === 'true'
+    } catch {
+      return true
+    }
+  })(),
+  quickBarEnabled: (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.QUICK_BAR_ENABLED)
       return raw === null ? true : raw === 'true'
     } catch {
       return true
@@ -1073,6 +1085,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ rightSidebarAutoHide: autoHide })
     try {
       localStorage.setItem(STORAGE_KEYS.RIGHT_SIDEBAR_AUTO_HIDE, String(autoHide))
+    } catch {
+      // ignore
+    }
+  },
+  setQuickBarEnabled: (enabled: boolean) => {
+    set({ quickBarEnabled: enabled })
+    try {
+      localStorage.setItem(STORAGE_KEYS.QUICK_BAR_ENABLED, String(enabled))
     } catch {
       // ignore
     }

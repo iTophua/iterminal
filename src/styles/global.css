@@ -824,16 +824,18 @@ body {
   background: var(--color-bg-container) !important;
 }
 
-/* 经典布局终端的留白（容器 class 见 LeafPane；左右留白在容器上，底部 4px 留白在 .xterm 上）。
-   底部留白必须放在 .xterm 上，不能放在它的父容器上：FitAddon 算行数时读父容器的 computed height
-   （box-sizing: border-box 下含 padding），却只减 .xterm 自己的 padding。留白放在容器上时它会多算行数，
-   行数填满后最后一行超出容器、被 overflow: hidden 裁掉一部分——窗口高度每变化一个行高就有一段尺寸中招。
-   顶部不放留白：FitAddon 只能放整数行，凑不满一行的余量由 fitQuietly 多做一行后从顶部裁掉
-   （--xterm-top-clip，由 terminalHelpers.ts 的 terminalRowPlan / syncTerminalTopClip 控制，详见那里），
-   配合 height 加长 + translateY 上移，底部最后一行贴住 4px 留白、工具栏不变，顶部被裁的是最老的一行。
+/* 经典布局终端的留白（容器 class 见 LeafPane；左右 8px 和底部 4px 都在 .xterm 上，容器自己不带 padding）。
+   留白必须放在 .xterm 上，不能放在它的父容器上：FitAddon 算尺寸时读父容器的 computed 宽高
+   （box-sizing: border-box 下含 padding），却只减 .xterm 自己的 padding。
+   - 上下：留白放在容器上时它会多算行数，行数填满后最后一行超出容器、被 overflow: hidden 裁掉。
+     顶部不放留白：FitAddon 只能放整数行，凑不满一行的余量由 fitQuietly 多做一行后从顶部裁掉
+     （--xterm-top-clip，由 terminalHelpers.ts 的 terminalRowPlan / syncTerminalTopClip 控制，详见那里）。
+   - 左右：fit 插件把 overviewRuler（8px，见 useTerminalInit）当作滚动条预留从可用宽度里扣掉，
+     所以左边 padding 也写成 8px、右边不写（滚动条槽自己占右侧 8px）：文字区左右对称，最右一列落在滚动条左边而不是被它盖住。
+   height 加长 + translateY 上移，底部最后一行贴住 4px 留白、工具栏不变，顶部被裁的是最老的一行。
    驾驶舱同理，见 cockpit.css 的 .ck-term-inner .xterm */
 .term-inner .xterm {
-  padding: 0 0 4px 0 !important;
+  padding: 0 0 4px 8px !important;
   height: calc(100% + var(--xterm-top-clip, 0px)) !important;
   transform: translateY(calc(-1 * var(--xterm-top-clip, 0px)));
 }
@@ -2946,6 +2948,36 @@ body {
 }
 
 /* ==================== 终端底部快捷命令条 ==================== */
+/* 收起时贴在底部的迷你提示，鼠标靠底/移到提示附近即滑出完整命令条 */
+.quick-command-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-border);
+  background: color-mix(in srgb, var(--color-bg-elevated) 72%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.quick-command-hint-icon {
+  font-size: 11px;
+  color: var(--color-primary);
+}
+
+.quick-command-hint-arrow {
+  font-size: 8px;
+  opacity: 0.8;
+}
+
 .quick-cmd-toggle {
   display: inline-flex;
   align-items: center;
@@ -3130,6 +3162,174 @@ body {
 .settings-modal .ant-modal-close {
   top: 12px;
   inset-inline-end: 14px;
+}
+
+/* ==================== 终端设置页：分区卡片布局 ==================== */
+.term-settings-root {
+  padding: 0 16px;
+}
+
+.term-settings-page-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: 12px;
+}
+
+.term-settings-section {
+  margin-bottom: 16px;
+}
+
+.term-settings-section:last-child {
+  margin-bottom: 0;
+}
+
+.term-settings-section-title {
+  margin: 0 0 6px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.2px;
+  color: var(--color-text-secondary);
+}
+
+.term-settings-card {
+  padding: 2px 14px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 10px;
+  background: var(--color-bg-container);
+}
+
+.term-settings-card > * + * {
+  border-top: 1px solid var(--hairline-border);
+}
+
+.term-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 0;
+}
+
+.term-setting-stack {
+  padding: 9px 0;
+}
+
+.term-setting-stack .term-setting-row {
+  padding: 0;
+}
+
+.term-setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.term-setting-title {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text);
+}
+
+.term-setting-subtitle {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.term-setting-desc,
+.term-setting-hint {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.term-setting-hint {
+  margin-top: 6px;
+}
+
+.term-setting-label-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.term-settings-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.term-settings-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  align-items: stretch;
+  gap: 18px;
+  padding: 12px 0;
+}
+
+.term-settings-hero-fields {
+  min-width: 0;
+}
+
+.term-settings-hero .ant-segmented-item-label {
+  padding-inline: 4px;
+}
+
+.term-settings-preview-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.term-settings-preview {
+  flex: 1;
+  min-height: 170px;
+  max-height: 280px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg-elevated);
+  color: var(--color-text);
+  white-space: pre-wrap;
+  line-height: 1.5;
+  overflow: auto;
+}
+
+.term-highlight-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.term-highlight-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.term-highlight-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+@media (max-width: 840px) {
+  .term-settings-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .term-settings-preview {
+    min-height: 140px;
+  }
 }
 
 /* SFTP 本地-远程双栏视图 */

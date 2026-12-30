@@ -102,6 +102,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
   const [autoEnter, setAutoEnter] = useState(true)
 
   // 靠底才显示：平时收起把高度让给终端，鼠标移到窗口底部（或光标在栏上）时滑出
+  const quickBarEnabled = useTerminalStore(s => s.quickBarEnabled)
   const autoHide = useTerminalStore(s => s.quickBarAutoHide)
   const [revealed, setRevealed] = useState(false)
   const barRef = useRef<HTMLDivElement>(null)
@@ -113,7 +114,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
   }, [revealed, modalOpen])
 
   useEffect(() => {
-    if (!autoHide) {
+    if (!autoHide || !quickBarEnabled) {
       setRevealed(false)
       return
     }
@@ -170,7 +171,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [autoHide])
+  }, [autoHide, quickBarEnabled])
 
   const hidden = autoHide && !revealed
 
@@ -237,6 +238,8 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
     setCommands(getDefaultCommands(isWindowsLocalTerminalTarget(activeConnectionId) ? 'Win32' : undefined))
   }
 
+  if (!quickBarEnabled) return null
+
   return (
     <>
       <div
@@ -249,17 +252,23 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
           alignItems: 'center',
           justifyContent: 'center',
           padding: hidden ? 0 : '2px 8px',
+          // 收起时不彻底消失：留一条迷你提示（20px），让人知道底部有快捷命令；鼠标靠底滑出完整条
           ...(autoHide
-            ? { height: hidden ? 0 : (collapsed ? 22 : 30), minHeight: 0 }
+            ? { height: hidden ? 20 : (collapsed ? 22 : 30), minHeight: 0 }
             : { minHeight: collapsed ? 22 : 30 }),
           overflow: hidden ? 'hidden' : 'visible',
-          opacity: hidden ? 0 : 1,
-          visibility: hidden ? 'hidden' : 'visible',
           pointerEvents: hidden ? 'none' : undefined,
-          transition: 'opacity 0.14s ease',
+          transition: 'height 0.14s ease',
         }}
       >
-        {/* 悬浮胶囊：半透明毛玻璃底 + 圆角，居中浮在终端底部上方（占位高度不变，不遮住终端行） */}
+        {hidden ? (
+          <div className="quick-command-hint" aria-hidden="true">
+            <ThunderboltOutlined className="quick-command-hint-icon" />
+            <span>快捷命令</span>
+            <UpOutlined className="quick-command-hint-arrow" />
+          </div>
+        ) : (
+        /* 悬浮胶囊：半透明毛玻璃底 + 圆角，居中浮在终端底部上方（占位高度不变，不遮住终端行） */
         <div
           className="quick-command-pill"
           style={{
@@ -391,6 +400,7 @@ export function QuickCommandBar({ onSend, activeConnectionId }: QuickCommandBarP
           </>
         )}
         </div>
+        )}
       </div>
 
       <Modal

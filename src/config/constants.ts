@@ -76,6 +76,7 @@ export const STORAGE_KEYS = {
   MCP_ENABLED: 'iterminal_mcp_enabled',
   AUTO_HIDE_TOOLBAR: 'iterminal_auto_hide_toolbar',
   RIGHT_SIDEBAR_AUTO_HIDE: 'iterminal_right_sidebar_auto_hide',
+  QUICK_BAR_ENABLED: 'iterminal_quick_bar_enabled',
   QUICK_BAR_AUTO_HIDE: 'iterminal_quick_bar_auto_hide',
 } as const
 

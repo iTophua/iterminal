@@ -32,10 +32,10 @@ interface SettingsPanelProps {
 
 const PREVIEW_TEXT = `$ ls -la
 total 48
-drwxr-xr-x  12 user  staff   384 Mar 14 10:00 .
--rw-r--r--   1 user  staff  1234 Mar 14 10:00 config.json
-[INFO] Server started on port 8080
-user@server:~$ echo "Hello, Terminal!"
+drwxr-xr-x 12 user staff 384 .
+-rw-r--r-- 1 user staff 1.2K app.ts
+[INFO] Server ready on :8080
+user@server:~$ echo "Hello!"
 Hello, Terminal!`
 
 type SettingCategory = 'appearance' | 'terminal' | 'security' | 'sync' | 'mcp' | 'ai' | 'license' | 'shortcuts' | 'about'
@@ -50,6 +50,29 @@ const SETTING_CATEGORIES = [
   { key: 'shortcuts', label: '快捷键', icon: <KeyOutlined /> },
   { key: 'about', label: '关于', icon: <InfoCircleOutlined /> },
 ]
+
+/** 终端设置里的开关行：左侧标题 + 说明，右侧开关；分组卡片内的统一行样式 */
+function TerminalSettingSwitchRow({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: string
+  description?: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <div className="term-setting-row">
+      <div className="term-setting-text">
+        <span className="term-setting-title">{label}</span>
+        {description && <span className="term-setting-desc">{description}</span>}
+      </div>
+      <Switch checked={checked} onChange={onChange} aria-label={label} />
+    </div>
+  )
+}
 
 export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) {
   const terminalSettings = useTerminalStore(state => state.terminalSettings)
@@ -71,6 +94,8 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   const setCockpitFontSize = useTerminalStore(state => state.setCockpitFontSize)
   const rightSidebarAutoHide = useTerminalStore(state => state.rightSidebarAutoHide)
   const setRightSidebarAutoHide = useTerminalStore(state => state.setRightSidebarAutoHide)
+  const quickBarEnabled = useTerminalStore(state => state.quickBarEnabled)
+  const setQuickBarEnabled = useTerminalStore(state => state.setQuickBarEnabled)
   const quickBarAutoHide = useTerminalStore(state => state.quickBarAutoHide)
   const setQuickBarAutoHide = useTerminalStore(state => state.setQuickBarAutoHide)
 
@@ -376,344 +401,311 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
   }
 
   const renderTerminalSettings = () => (
-    <div style={{ padding: '0 16px' }}>
-      <Text strong style={{ color: 'var(--color-text)', display: 'block', marginBottom: 16 }}>
-        终端设置
-      </Text>
+    <div className="term-settings-root">
+      <div className="term-settings-page-title">终端设置</div>
 
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          回滚缓冲区: {(scrollbackDraft ?? terminalSettings.scrollback).toLocaleString()} 行
-        </Text>
-        <Slider
-          min={100}
-          max={100000}
-          step={100}
-          value={scrollbackDraft ?? terminalSettings.scrollback}
-          onChange={value => setScrollbackDraft(value)}
-          onChangeComplete={handleScrollbackChange}
-          marks={{ 100: '100', 10000: '1万', 50000: '5万', 100000: '10万' }}
-        />
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>选中即复制</Text>
-          <Switch
-            checked={terminalSettings.copyOnSelect}
-            onChange={handleCopyOnSelectChange}
-          />
+      <section className="term-settings-section">
+        <div className="term-settings-section-title">字体与预览</div>
+        <div className="term-settings-card">
+          <div className="term-settings-hero">
+            <div className="term-settings-hero-fields">
+              <div className="term-setting-label-row">
+                <span className="term-setting-title">字体</span>
+                {fontsLoading && <Spin size="small" />}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <Select
+                  value={terminalSettings.fontFamily}
+                  onChange={handleFontChange}
+                  options={availableFonts.map(font => ({
+                    value: font,
+                    label: font,
+                  }))}
+                  style={{ flex: 1 }}
+                  popupMatchSelectWidth
+                  disabled={fontsLoading || availableFonts.length === 0}
+                  showSearch
+                  filterOption={(input, option) =>
+                    (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                  }
+                />
+                <Tooltip title="重新加载字体列表">
+                  <Button
+                    icon={<ReloadOutlined />}
+                    loading={fontsLoading}
+                    onClick={() => reloadFonts()}
+                  />
+                </Tooltip>
+              </div>
+              <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
+                <div style={{ flex: 1 }}>
+                  <span className="term-setting-subtitle">字重</span>
+                  <Segmented
+                    block
+                    value={terminalSettings.fontWeight}
+                    onChange={(v) => updateTerminalSettings({ fontWeight: v as TerminalSettings['fontWeight'] })}
+                    options={[
+                      { value: 'light', label: '细' },
+                      { value: 'normal', label: '常规' },
+                      { value: 'medium', label: '中等' },
+                    ]}
+                    style={{ marginTop: 4 }}
+                  />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <span className="term-setting-subtitle">字距</span>
+                  <Segmented
+                    block
+                    value={terminalSettings.letterSpacing}
+                    onChange={(v) => updateTerminalSettings({ letterSpacing: v as TerminalSettings['letterSpacing'] })}
+                    options={[
+                      { value: 'tight', label: '紧凑' },
+                      { value: 'normal', label: '标准' },
+                      { value: 'loose', label: '宽松' },
+                    ]}
+                    style={{ marginTop: 4 }}
+                  />
+                </div>
+              </div>
+              <div className="term-setting-hint">
+                字重和字距对本地已装的字体同样生效；所选字体没有「细」或「中等」字重时按常规显示
+              </div>
+              <div style={{ marginTop: 10 }}>
+                {layoutMode !== 'cockpit' ? (
+                  <>
+                    <div className="term-setting-label-row">
+                      <span className="term-setting-title">
+                        字体大小: {(fontSizeDraft ?? terminalSettings.fontSize)}px
+                      </span>
+                    </div>
+                    <Slider
+                      min={10}
+                      max={24}
+                      value={fontSizeDraft ?? terminalSettings.fontSize}
+                      onChange={value => setFontSizeDraft(value)}
+                      onChangeComplete={handleFontSizeChange}
+                      marks={{ 10: '10', 14: '14', 18: '18', 24: '24' }}
+                      style={{ marginTop: 4 }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <div className="term-setting-label-row">
+                      <span className="term-setting-title">终端字号（驾驶舱）: {cockpitFontSize}px</span>
+                    </div>
+                    <Slider
+                      min={10}
+                      max={18}
+                      value={cockpitFontSize}
+                      onChange={(v) => setCockpitFontSize(v)}
+                      marks={{ 10: '10', 12: '12', 14: '14', 18: '18' }}
+                      style={{ marginTop: 4 }}
+                    />
+                    <div className="term-setting-hint">
+                      驾驶舱布局使用独立终端字号（浮动窗口更小）；全局字号在经典布局下生效
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="term-settings-preview-col">
+              <span className="term-setting-title">预览</span>
+              <div
+                className="term-font-preview term-settings-preview"
+                style={{
+                  fontFamily: terminalFontStack(terminalSettings.fontFamily),
+                  fontWeight: FONT_WEIGHT_VALUE[terminalSettings.fontWeight],
+                  letterSpacing: `${LETTER_SPACING_PX[terminalSettings.letterSpacing]}px`,
+                  fontSize: layoutMode === 'cockpit' ? cockpitFontSize : terminalSettings.fontSize,
+                }}
+              >
+                {PREVIEW_TEXT}
+              </div>
+            </div>
+          </div>
         </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          选中终端文本时自动复制到剪贴板
-        </Text>
-      </div>
+      </section>
 
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          光标样式
-        </Text>
-        <Select
-          value={terminalSettings.cursorStyle}
-          onChange={handleCursorStyleChange}
-          options={[
-            { value: 'block', label: '块状' },
-            { value: 'underline', label: '下划线' },
-            { value: 'bar', label: '竖线' },
-          ]}
-          style={{ width: '100%' }}
-        />
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          未聚焦时的光标
-        </Text>
-        <Segmented
-          block
-          value={terminalSettings.cursorInactiveStyle}
-          onChange={(v) => updateTerminalSettings({ cursorInactiveStyle: v as TerminalSettings['cursorInactiveStyle'] })}
-          options={[
-            { value: 'bar', label: '细线' },
-            { value: 'outline', label: '空心框' },
-            { value: 'none', label: '不显示' },
-          ]}
-        />
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          分屏或驾驶舱里没选中的终端不再画空心方块，只留一条细线（或不显示）
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>光标闪烁</Text>
-          <Switch
+      <section className="term-settings-section">
+        <div className="term-settings-section-title">光标</div>
+        <div className="term-settings-card">
+          <div className="term-setting-stack">
+            <div className="term-settings-cols">
+              <div>
+                <span className="term-setting-subtitle">光标样式</span>
+                <Select
+                  value={terminalSettings.cursorStyle}
+                  onChange={handleCursorStyleChange}
+                  options={[
+                    { value: 'block', label: '块状' },
+                    { value: 'underline', label: '下划线' },
+                    { value: 'bar', label: '竖线' },
+                  ]}
+                  style={{ width: '100%', marginTop: 4 }}
+                />
+              </div>
+              <div>
+                <span className="term-setting-subtitle">未聚焦时的光标</span>
+                <Segmented
+                  block
+                  value={terminalSettings.cursorInactiveStyle}
+                  onChange={(v) => updateTerminalSettings({ cursorInactiveStyle: v as TerminalSettings['cursorInactiveStyle'] })}
+                  options={[
+                    { value: 'bar', label: '细线' },
+                    { value: 'outline', label: '空心框' },
+                    { value: 'none', label: '不显示' },
+                  ]}
+                  style={{ marginTop: 4 }}
+                />
+              </div>
+            </div>
+            <div className="term-setting-hint">
+              分屏或驾驶舱里没选中的终端不再画空心方块，只留一条细线（或不显示）
+            </div>
+          </div>
+          <TerminalSettingSwitchRow
+            label="光标闪烁"
             checked={terminalSettings.cursorBlink}
             onChange={handleCursorBlinkChange}
           />
         </div>
-      </div>
+      </section>
 
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>加粗文字显示为亮色</Text>
-          <Switch
+      <section className="term-settings-section">
+        <div className="term-settings-section-title">显示与输出</div>
+        <div className="term-settings-card">
+          <div className="term-setting-stack">
+            <div className="term-setting-label-row">
+              <span className="term-setting-title">
+                回滚缓冲区: {(scrollbackDraft ?? terminalSettings.scrollback).toLocaleString()} 行
+              </span>
+            </div>
+            <Slider
+              min={100}
+              max={100000}
+              step={100}
+              value={scrollbackDraft ?? terminalSettings.scrollback}
+              onChange={value => setScrollbackDraft(value)}
+              onChangeComplete={handleScrollbackChange}
+              marks={{ 100: '100', 10000: '1万', 50000: '5万', 100000: '10万' }}
+              style={{ marginTop: 4 }}
+            />
+          </div>
+          <TerminalSettingSwitchRow
+            label="加粗文字显示为亮色"
+            description="传统终端行为：加粗的同时把颜色换成调色板里的亮色。关掉后加粗只是变粗，颜色和普通文字一致，日志级别颜色更统一"
             checked={terminalSettings.boldAsBright}
             onChange={(checked) => updateTerminalSettings({ boldAsBright: checked })}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          传统终端行为：加粗的同时把颜色换成调色板里的亮色。关掉后加粗只是变粗，颜色和普通文字一致，日志级别颜色更统一
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>颜色太暗时自动提亮</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="颜色太暗时自动提亮"
+            description="文字和背景对比度不足时自动把文字调亮到能看清为止（会改动主题原本的颜色，略增开销）"
             checked={terminalSettings.minContrast}
             onChange={(checked) => updateTerminalSettings({ minContrast: checked })}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          文字和背景对比度不足时自动把文字调亮到能看清为止（会改动主题原本的颜色，略增开销）
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>平滑滚动</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="平滑滚动"
+            description="滚轮滚动带一小段过渡动画。快速翻长日志时会略显拖沓，觉得不跟手就关掉"
             checked={terminalSettings.smoothScroll}
             onChange={(checked) => updateTerminalSettings({ smoothScroll: checked })}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          滚轮滚动带一小段过渡动画。快速翻长日志时会略显拖沓，觉得不跟手就关掉
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>宽度超出时缩小字符</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="宽度超出时缩小字符"
+            description="中文等宽字符或图标超出格子时自动缩小塞进去，避免相邻字符被盖住。只在 GPU 渲染下生效"
             checked={terminalSettings.rescaleWideGlyphs}
             onChange={(checked) => updateTerminalSettings({ rescaleWideGlyphs: checked })}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          中文等宽字符或图标超出格子时自动缩小塞进去，避免相邻字符被盖住。只在 GPU 渲染下生效
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>重复日志行折叠计数</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="重复日志行折叠计数"
+            description="连续完全相同的非空输出行折叠成一行并标 ×N，点击折叠处可展开看原文；只影响显示，复制、搜索仍是完整内容。全屏程序（vim、less 等）不生效"
             checked={terminalSettings.repeatLineFold}
             onChange={(checked) => updateTerminalSettings({ repeatLineFold: checked })}
           />
         </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          连续完全相同的非空输出行折叠成一行并标 ×N，点击折叠处可展开看原文；只影响显示，复制、搜索仍是完整内容。全屏程序（vim、less 等）不生效
-        </Text>
-      </div>
+      </section>
 
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>命令提示：输入时给出灰字建议</Text>
-          <Switch
+      <section className="term-settings-section">
+        <div className="term-settings-section-title">输入与集成</div>
+        <div className="term-settings-card">
+          <TerminalSettingSwitchRow
+            label="选中即复制"
+            description="选中终端文本时自动复制到剪贴板"
+            checked={terminalSettings.copyOnSelect}
+            onChange={handleCopyOnSelectChange}
+          />
+          <TerminalSettingSwitchRow
+            label="命令提示：输入时给出灰字建议"
+            description="→ 接受建议，⌥↑ / ⌥↓ 切换候选，Esc 隐藏。Tab 仍是服务器自带的补全"
             checked={terminalSettings.commandSuggestions}
             onChange={handleCommandSuggestionsChange}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          → 接受建议，⌥↑ / ⌥↓ 切换候选，Esc 隐藏。Tab 仍是服务器自带的补全
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>命令提示：导入服务器历史</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="命令提示：导入服务器历史"
+            description="连接时读取服务器上的 shell 历史（~/.bash_history 等）作为命令提示的候选，不写入本地历史"
             checked={terminalSettings.importServerHistory}
             onChange={handleImportServerHistoryChange}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          连接时读取服务器上的 shell 历史（~/.bash_history 等）作为命令提示的候选，不写入本地历史
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>命令耗时与退出码（Shell 集成）</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="命令耗时与退出码（Shell 集成）"
+            description="识别终端 OSC 133 序列，命令完成后轻提示耗时与非零退出码，不改动远端 Shell 配置"
             checked={terminalSettings.shellIntegration}
             onChange={(checked) => updateTerminalSettings({ shellIntegration: checked })}
           />
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          识别终端 OSC 133 序列，命令完成后轻提示耗时与非零退出码，不改动远端 Shell 配置
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>远程复制同步到本机剪贴板</Text>
-          <Switch
+          <TerminalSettingSwitchRow
+            label="远程复制同步到本机剪贴板"
+            description="在远程 tmux、vim 等程序里复制的内容直接进本机剪贴板（OSC 52），不用再拖选。只接收写入；仅当应用在前台、且该终端正在输入时生效，后台会话不会覆盖你正在用的剪贴板。远程程序读不到本机剪贴板"
             checked={terminalSettings.osc52Clipboard}
             onChange={(checked) => updateTerminalSettings({ osc52Clipboard: checked })}
           />
+          <div className="term-setting-stack">
+            <div className="term-setting-row">
+              <div className="term-setting-text">
+                <span className="term-setting-title">会话日志：把终端输出记录到本地文件</span>
+              </div>
+              <Switch
+                checked={terminalSettings.sessionLogEnabled}
+                onChange={handleSessionLogEnabledChange}
+                aria-label="会话日志：把终端输出记录到本地文件"
+              />
+            </div>
+            {terminalSettings.sessionLogEnabled && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <Input
+                  value={terminalSettings.sessionLogDir}
+                  onChange={(e) => handleSessionLogDirChange(e.target.value)}
+                  placeholder="~/iTerminal/logs"
+                  style={{ fontFamily: 'monospace' }}
+                />
+                <Button onClick={() => void handleOpenSessionLogDir()}>打开目录</Button>
+              </div>
+            )}
+            <div className="term-setting-hint">
+              每个会话一个文本文件（去掉颜色等转义序列，保留命令输出），文件名含连接名和时间。开启后从当前还在输出的会话开始记录，关掉立即停止。
+              日志里可能有命令输出带出的敏感信息，注意保管。
+            </div>
+          </div>
         </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          在远程 tmux、vim 等程序里复制的内容直接进本机剪贴板（OSC 52），不用再拖选。只接收写入；仅当应用在前台、且该终端正在输入时生效，后台会话不会覆盖你正在用的剪贴板。远程程序读不到本机剪贴板
-        </Text>
-      </div>
+      </section>
 
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: 'var(--color-text-secondary)' }}>会话日志：把终端输出记录到本地文件</Text>
-          <Switch
-            checked={terminalSettings.sessionLogEnabled}
-            onChange={handleSessionLogEnabledChange}
+      <section className="term-settings-section">
+        <div className="term-settings-section-title">快捷命令栏</div>
+        <div className="term-settings-card">
+          <TerminalSettingSwitchRow
+            label="启用快捷命令栏"
+            description="在终端底部显示常用命令快捷条，点击直接发送到当前会话；经典布局与驾驶舱共用同一份命令列表"
+            checked={quickBarEnabled}
+            onChange={setQuickBarEnabled}
           />
-        </div>
-        {terminalSettings.sessionLogEnabled && (
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <Input
-              value={terminalSettings.sessionLogDir}
-              onChange={(e) => handleSessionLogDirChange(e.target.value)}
-              placeholder="~/iTerminal/logs"
-              style={{ fontFamily: 'monospace' }}
+          {quickBarEnabled && (
+            <TerminalSettingSwitchRow
+              label="鼠标靠近底部时才显示"
+              description="开启后平时收起成底部迷你提示，鼠标移到窗口底部时滑出；关闭则始终显示"
+              checked={quickBarAutoHide}
+              onChange={setQuickBarAutoHide}
             />
-            <Button onClick={() => void handleOpenSessionLogDir()}>打开目录</Button>
-          </div>
-        )}
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          每个会话一个文本文件（去掉颜色等转义序列，保留命令输出），文件名含连接名和时间。开启后从当前还在输出的会话开始记录，关掉立即停止。
-          日志里可能有命令输出带出的敏感信息，注意保管。
-        </Text>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          字体 {fontsLoading && <Spin size="small" />}
-        </Text>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Select
-            value={terminalSettings.fontFamily}
-            onChange={handleFontChange}
-            options={availableFonts.map(font => ({
-              value: font,
-              label: font,
-            }))}
-            style={{ flex: 1 }}
-            popupMatchSelectWidth
-            disabled={fontsLoading || availableFonts.length === 0}
-            showSearch
-            filterOption={(input, option) =>
-              (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-            }
-          />
-          <Tooltip title="重新加载字体列表">
-            <Button
-              icon={<ReloadOutlined />}
-              loading={fontsLoading}
-              onClick={() => reloadFonts()}
-            />
-          </Tooltip>
+          )}
         </div>
-        <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
-          <div style={{ flex: 1 }}>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>字重</Text>
-            <Segmented
-              block
-              value={terminalSettings.fontWeight}
-              onChange={(v) => updateTerminalSettings({ fontWeight: v as TerminalSettings['fontWeight'] })}
-              options={[
-                { value: 'light', label: '细' },
-                { value: 'normal', label: '常规' },
-                { value: 'medium', label: '中等' },
-              ]}
-            />
-          </div>
-          <div style={{ flex: 1 }}>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>字距</Text>
-            <Segmented
-              block
-              value={terminalSettings.letterSpacing}
-              onChange={(v) => updateTerminalSettings({ letterSpacing: v as TerminalSettings['letterSpacing'] })}
-              options={[
-                { value: 'tight', label: '紧凑' },
-                { value: 'normal', label: '标准' },
-                { value: 'loose', label: '宽松' },
-              ]}
-            />
-          </div>
-        </div>
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
-          字重和字距对本地已装的字体同样生效；所选字体没有「细」或「中等」字重时按常规显示
-        </Text>
-      </div>
-
-      {layoutMode !== 'cockpit' ? (
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          字体大小: {(fontSizeDraft ?? terminalSettings.fontSize)}px
-        </Text>
-        <Slider
-          min={10}
-          max={24}
-          value={fontSizeDraft ?? terminalSettings.fontSize}
-          onChange={value => setFontSizeDraft(value)}
-          onChangeComplete={handleFontSizeChange}
-          marks={{ 10: '10', 14: '14', 18: '18', 24: '24' }}
-        />
-      </div>
-      ) : (
-      <div style={{ marginBottom: 20 }}>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          终端字号（驾驶舱）: {cockpitFontSize}px
-        </Text>
-        <Slider
-          min={10}
-          max={18}
-          value={cockpitFontSize}
-          onChange={(v) => setCockpitFontSize(v)}
-          marks={{ 10: '10', 12: '12', 14: '14', 18: '18' }}
-        />
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          驾驶舱布局使用独立终端字号（浮动窗口更小）；全局字号在经典布局下生效
-        </Text>
-      </div>
-      )}
-
-      <div>
-        <Text style={{ color: 'var(--color-text-secondary)', display: 'block', marginBottom: 8 }}>
-          预览
-        </Text>
-        <div
-          className="term-font-preview"
-          style={{
-            background: 'var(--color-bg-container)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 6,
-            padding: 12,
-            fontFamily: terminalFontStack(terminalSettings.fontFamily),
-            fontWeight: FONT_WEIGHT_VALUE[terminalSettings.fontWeight],
-            letterSpacing: `${LETTER_SPACING_PX[terminalSettings.letterSpacing]}px`,
-            fontSize: terminalSettings.fontSize,
-            color: 'var(--color-text)',
-            whiteSpace: 'pre-wrap',
-            lineHeight: 1.5,
-            overflow: 'auto',
-            maxHeight: 200,
-          }}
-        >
-          {PREVIEW_TEXT}
-        </div>
-      </div>
+      </section>
 
       <HighlightRulesSettings />
     </div>
@@ -1022,20 +1014,6 @@ export default function SettingsPanel({ visible, onClose }: SettingsPanelProps) 
           </Text>
         </div>
         <Switch checked={rightSidebarAutoHide} onChange={setRightSidebarAutoHide} />
-      </div>
-
-      <Divider style={{ margin: '16px 0', borderColor: 'var(--color-border)' }} />
-
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div>
-          <Text style={{ color: 'var(--color-text-secondary)', display: 'block' }}>
-            底部快捷命令栏鼠标靠底才显示
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-            开启后平时收起，把高度让给终端，鼠标移到窗口底部时滑出；关闭则始终显示（经典布局）
-          </Text>
-        </div>
-        <Switch checked={quickBarAutoHide} onChange={setQuickBarAutoHide} />
       </div>
       </>
     </div>
